@@ -61,7 +61,7 @@ Key fact: the whole `crates/app` crate (UI, file handling, device selection) has
 | # | Promise (source) | Code | Test | Status |
 |---|---|---|---|---|
 | B1 | Step grid with 8/16/32 steps per bar, on/off and velocity (README) | `model.rs` `Pattern::set_step`, `set_steps_per_bar`; `compile.rs:108-114` | `model::tests::pattern_lengths_and_resolution_change`, `compile::tests::pattern_mode_events_sorted_with_gates`. Velocity is covered only indirectly by the RMS golden `golden_swing_all_presets` (steps at 0.8, notes at 0.6, `tests/render.rs:99-100`). | IMPLEMENTED |
-| B2 | Channel volume, pan, mute, solo (README) | `compile.rs:74-95` | `compile::tests::mute_solo_and_missing` covers mute and solo. **No test calls `pan_gains` or asserts the stereo balance.** | PARTIAL (pan untested) |
+| B2 | Channel volume, pan, mute, solo (README) | `compile.rs:74-95` | `compile::tests::mute_solo_and_missing`, `channel_pan_hard_left_and_right`, `channel_volume_up_to_200_percent` | IMPLEMENTED (closed by gap-5) |
 | B3 | Piano roll, C0–B8, start/length/velocity (README) | `model.rs` `Note`; `time.rs` PITCH_MIN/MAX; `piano_roll.rs` | `time::tests::conversions` asserts C0/B8. `compile::tests::pattern_mode_events_sorted_with_gates` asserts that the note gate equals its length. Editing gestures are untested. | IMPLEMENTED (core) / NEEDS-MANUAL-CHECK (UI) |
 | B4 | Snap 1/4–1/32, default 1/16, Alt disables snap (README) | `piano_roll.rs:11`, `:154`, `:175`; `state.rs` default snap 24 | none | NEEDS-MANUAL-CHECK |
 | B5 | Playlist: repeat, make unique, loop region, pattern/song mode (README) | `compile.rs:138-179`, `playlist.rs` | `compile::tests::song_mode_repeats_clips_and_loop_region`, `model::tests::clone_and_song_bars`, `loop_wraps_in_pattern_mode` | IMPLEMENTED |
@@ -104,7 +104,7 @@ Fix these first. They are promises the repository makes about itself.
 
 | # | Debt | Evidence | What closes it | Effort |
 |---|---|---|---|---|
-| D1 | Channel **pan** has no test (matrix #5, B2) | `compile.rs:74` `pan_gains` is never called from a test | A unit test for `pan_gains(1.0, ±1.0)`, plus an engine test that renders a hard-left channel and asserts the right channel is ≈0 | S |
+| D1 | ✅ **Closed (gap-5).** Channel **pan** had no test (matrix #5, B2) | `compile.rs:74` `pan_gains` is never called from a test | A unit test for `pan_gains(1.0, ±1.0)`, plus an engine test that renders a hard-left channel and asserts the right channel is ≈0 | S |
 | D2 | **MP3/OGG/FLAC decoding** is promised but has no positive test (matrix #28, B8) | `sample.rs` tests cover only WAV and a garbage `.mp3` | Add tiny fixture files, or generate a FLAC; assert frames and sample rate. Today a broken symphonia feature flag would ship silently. | S |
 | D3 | **Synth tune/decay/tone** have no test (B14) | `synth.rs:256` always uses `SynthParams::default()` | A test that tune +12 doubles the pitch, decay changes the tail length, and tone changes spectral content (zero-crossing rate) | S |
 | D4 | **Export cancel** is untested (B17) | `render.rs:224` branch never exercised | A test that sets the `AtomicBool` and asserts `render_song` returns `None` | S |
@@ -182,7 +182,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 2 | Graph editor (CR "Graph Editor & Step/Piano roll View") | Per-step Velocity, Release, Fine pitch, Mod X/Y, Shift, Rep, Pan | PARTIAL | `model.rs` `Step{on, velocity}`; `rack.rs:139-155` (Shift-click and wheel edit velocity) | Only velocity exists. Release, fine pitch, pan, mod X/Y, shift and repeat per step are missing, and there is no graph-editor lane. | P1 | M |
 | 3 | Global swing (CR "Global Swing") | Delays odd steps | IMPLEMENTED | `time.rs` `swing_offset`; `time::tests::swing_only_offbeats`, `compile::tests::swing_delays_offbeat_steps` | Only 16th off-beats swing, so 1/32 grids get no swing on odd 32nds | P0 | — |
 | 4 | Per-channel swing mix (MISC "Time") | Channel multiplier on global swing | MISSING | not found in `model.rs` `Channel` | No per-channel swing field | P2 | S |
-| 5 | Channel volume & pan (CR "Pan & Volume") | Per-channel pan and volume knobs | PARTIAL | `compile.rs:74-95`; `rack.rs:99-106`; volume is covered only via RMS goldens | **Pan is untested** (D1). Volume range is 0–125 % vs FL's 0–200 % (MISC "Levels Adjustment"). | P0 | S |
+| 5 | Channel volume & pan (CR "Pan & Volume") | Per-channel pan and volume knobs | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-5)` on branch `gap-closure` (base `0a117d7`).** `compile.rs:74-95`; `model.rs` `MAX_CHANNEL_VOLUME = 2.0`; `rack.rs:100` slider 0–200. Tests: `channel_pan_hard_left_and_right` (mutation-checked: fails if `pan_gains` ignores pan), `channel_volume_up_to_200_percent`, `model::tests::sanitize_fixes_garbage`. | None in logic. Slider look and feel: §9 R5. | P0 | S |
 | 6 | Channel mute / solo (CR "Channel Options Menu", "Mute Control" †) | Mute or solo channels | IMPLEMENTED | `compile.rs:92-93`; `compile::tests::mute_solo_and_missing` | No group mute/solo with Alt-click | P0 | — |
 | 7 | Channel → Mixer track routing (CR overview) | Choose which mixer track a channel feeds | NOT-IN-SCOPE | `research.md` "no mixer insert or effect routing" | No routing at all | P2 | L |
 | 8 | Cut / Cut-by groups (MISC "Cut Groups") | Cut sends note-off to channels whose Cut-by matches | IMPLEMENTED | `engine.rs:302-310`; `choke_group_stops_first_channel_instantly` | One symmetric group number instead of separate Cut and Cut-by. A channel always chokes itself (like FL's "cut itself"). | P0 | — |
@@ -332,7 +332,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - R2. Shift-click a lit step repeatedly. The velocity bar cycles 100 → 75 → 50 → 25 → 100 % and the playback level follows.
 - R3. Hover a lit step and scroll the mouse wheel. The velocity changes in 5 % steps.
 - R4. Click the green LED on Kick: it mutes. Click S on Clap: only Clap is audible.
-- R5. Set the Closed Hat pan slider fully left and confirm the hats come only from the left ear. Do the same on the right. This is D1 territory.
+- R5. Set the Closed Hat pan slider fully left and confirm the hats come only from the left ear. Do the same on the right. Then drag the volume slider to its maximum: the tooltip reads "Volume 200%" and the hats are clearly louder than at 100 %.
 
 **Channel settings (B9, B10, B11, B12, B14)**
 - C1. Select Bass and set Pitch to +12. ▶ Preview sounds one octave higher.

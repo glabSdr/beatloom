@@ -17,6 +17,8 @@ pub const DEFAULT_POLYPHONY: u8 = 8;
 pub const MAX_POLYPHONY: u8 = 64;
 pub const MAX_CHOKE_GROUP: u8 = 16;
 pub const ALLOWED_STEP_RES: [u32; 3] = [8, 16, 32];
+/// Channel volume ceiling (200 %, as in FL Studio's channel level knob).
+pub const MAX_CHANNEL_VOLUME: f32 = 2.0;
 
 /// Procedural synth presets (no sample files).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -135,7 +137,7 @@ pub struct Channel {
     pub id: ChannelId,
     pub name: String,
     pub kind: ChannelKind,
-    /// Linear gain 0..=1.25.
+    /// Linear gain 0..=2.0 (200 %).
     #[serde(default = "one")]
     pub volume: f32,
     /// -1 (left) ..= 1 (right).
@@ -211,7 +213,7 @@ impl Channel {
 
     fn sanitize(&mut self) {
         let fin = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
-        self.volume = fin(self.volume, 0.0, 1.25, 0.8);
+        self.volume = fin(self.volume, 0.0, MAX_CHANNEL_VOLUME, 0.8);
         self.pan = fin(self.pan, -1.0, 1.0, 0.0);
         self.pitch = fin(self.pitch, -48.0, 48.0, 0.0);
         self.adsr = self.adsr.sanitized();
@@ -684,7 +686,7 @@ mod tests {
         let p = Project::from_json(json).unwrap();
         assert_eq!(p.bpm, 999.0);
         assert_eq!(p.swing, 1.0);
-        assert_eq!(p.channels[0].volume, 1.25);
+        assert_eq!(p.channels[0].volume, MAX_CHANNEL_VOLUME);
         assert_eq!(p.channels[0].polyphony, 1);
         assert_eq!(p.patterns[0].steps_per_bar, 16);
         assert_eq!(p.patterns[0].length_steps, MAX_PATTERN_STEPS);

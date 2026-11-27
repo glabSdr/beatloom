@@ -252,3 +252,59 @@ fn metronome_and_audition_and_preview_note() {
     c.send(Command::NoteOn { channel: 99, pitch: 60, velocity: 1.0, gate_secs: 0.1 });
     render(&mut e, 64);
 }
+
+fn right(v: &[f32]) -> Vec<f32> {
+    v.iter().skip(1).step_by(2).copied().collect()
+}
+
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+}
+
+/// gap-5: channel pan places the sound in the stereo field.
+#[test]
+fn channel_pan_hard_left_and_right() {
+    for (pan, silent_side) in [(-1.0f32, "right"), (1.0, "left")] {
+        let mut p = sampler_project("s.wav", 0.0);
+        p.channels[0].pan = pan;
+        p.channels[0].volume = 0.5; // stay below the soft-clip knee
+        let lib = lib_with("s.wav", sine_sample(441.0, 0.5));
+        let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+        e.play();
+        let out = render(&mut e, SR as usize / 4);
+        let (l, r) = (peak(&left(&out)), peak(&right(&out)));
+        let (loud, quiet) = if silent_side == "right" { (l, r) } else { (r, l) };
+        assert!(loud > 0.1, "pan {pan}: audible side peak {loud}");
+        assert!(quiet < 1e-6, "pan {pan}: {silent_side} side must be silent, got {quiet}");
+    }
+    // Centre: both sides equal.
+    let mut p = sampler_project("s.wav", 0.0);
+    p.channels[0].volume = 0.5;
+    let lib = lib_with("s.wav", sine_sample(441.0, 0.5));
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+    e.play();
+    let out = render(&mut e, SR as usize / 4);
+    assert_eq!(left(&out), right(&out));
+}
+
+/// gap-5: channel volume reaches 200 % (FL: Miscellaneous Channel Settings › Levels Adjustment).
+#[test]
+fn channel_volume_up_to_200_percent() {
+    let json = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"synth","preset":"kick"},"volume":2.0}]}"#;
+    let p = Project::from_json(json).unwrap();
+    assert_eq!(p.channels[0].volume, 2.0, "200 % is kept");
+    let p = Project::from_json(&json.replace("2.0", "9.0")).unwrap();
+    assert_eq!(p.channels[0].volume, 2.0, "clamped to 200 %");
+    // 200 % is twice as loud as 100 % below the master soft-clip knee.
+    let render_at = |vol: f32| {
+        let mut p = sampler_project("s.wav", 0.0);
+        p.channels[0].volume = vol;
+        p.master_volume = 0.5;
+        let lib = lib_with("s.wav", Arc::new(SampleData::mono(vec![0.3; 4410], SR)));
+        let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+        e.play();
+        peak(&left(&render(&mut e, 2000)))
+    };
+    let (a, b) = (render_at(1.0), render_at(2.0));
+    assert!((b / a - 2.0).abs() < 1e-3, "{a} → {b}");
+}
