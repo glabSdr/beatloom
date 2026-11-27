@@ -658,6 +658,10 @@ pub struct Note {
     /// starting a new note (Piano roll › "How slide notes work").
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slide: bool,
+    /// Porta note: glides from the previous note's pitch even when channel porta is off
+    /// (Piano roll › "How portamento notes work").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub porta: bool,
     /// Colour group 0..=MAX_NOTE_COLOR (Piano roll › Color Groups).
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub color: u8,
@@ -672,7 +676,7 @@ fn is_zero_u8(v: &u8) -> bool {
 
 impl Default for Note {
     fn default() -> Self {
-        Note { channel: 0, pitch: ROOT_PITCH, start: 0, length: TICKS_PER_BAR / 16, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE, muted: false, slide: false, color: 0 }
+        Note { channel: 0, pitch: ROOT_PITCH, start: 0, length: TICKS_PER_BAR / 16, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE, muted: false, slide: false, porta: false, color: 0 }
     }
 }
 

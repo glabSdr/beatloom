@@ -927,3 +927,25 @@ fn slide_notes_bend_without_retrigger() {
     e.play();
     assert!(peak(&left(&render(&mut e, SR as usize))) < 1e-6);
 }
+
+/// gap-33: a porta note glides from the previous note even with channel porta off.
+#[test]
+fn porta_notes_glide_individually() {
+    let run = |porta_note: bool| {
+        let mut p = plain_sampler();
+        p.master_volume = 0.5;
+        let id = p.channels[0].id;
+        p.channels[0].slide_time = 0.3;
+        p.patterns[0].steps.clear();
+        p.patterns[0].notes.push(Note { channel: id, pitch: 60, start: 0, length: 96, velocity: 1.0, ..Note::default() });
+        p.patterns[0].notes.push(Note { channel: id, pitch: 72, start: 96, length: 96, velocity: 1.0, porta: porta_note, ..Note::default() });
+        let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib_with("s.wav", sine_sample(441.0, 4.0))));
+        e.play();
+        left(&render(&mut e, SR as usize * 2))
+    };
+    let s = SR as usize;
+    let early = |o: &[f32]| zc_rate(&o[s + 200..s + 2400]);
+    assert!(early(&run(true)) < 700.0, "porta note starts near the previous pitch: {}", early(&run(true)));
+    assert!((early(&run(false)) - 882.0).abs() < 40.0, "plain note jumps straight to its pitch");
+    assert!((zc_rate(&run(true)[s + 22050..s + 33075]) - 882.0).abs() < 20.0, "arrives after the slide time");
+}

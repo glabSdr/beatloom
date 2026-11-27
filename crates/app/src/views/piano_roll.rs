@@ -228,6 +228,8 @@ pub fn PianoRoll() -> Element {
                 Label { "Slide" }
                 Switch { checked: slide_mode(), title: "New notes are slide notes (they bend the sounding note instead of starting one)", onchange: move |v| slide_mode.set(v) }
                 if n_sel > 0 {
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Toggle portamento on the selected notes (glide from the previous note)",
+                        onclick: move |_| { let sel = multi.peek().clone(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { for i in sel { if let Some(n) = pt.notes.get_mut(i) { n.porta = !n.porta } } }) }, "Porta sel." }
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Toggle slide on the selected notes",
                         onclick: move |_| { let sel = multi.peek().clone(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { for i in sel { if let Some(n) = pt.notes.get_mut(i) { n.slide = !n.slide } } }) }, "Slide sel." }
                 }
@@ -477,7 +479,7 @@ pub fn PianoRoll() -> Element {
                                             s.preview_note(ch_id, n.pitch);
                                         },
                                         oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
-                                        span { class: "pointer-events-none pl-0.5", if n.slide { "↗" } if w > 26.0 { "{note_name(n.pitch)}" } }
+                                        span { class: "pointer-events-none pl-0.5", if n.slide { "↗" } if n.porta { "⌒" } if w > 26.0 { "{note_name(n.pitch)}" } }
                                         div {
                                             class: "absolute right-0 top-0 h-full w-1.5 cursor-ew-resize bg-white/30",
                                             onmousedown: move |e: MouseEvent| {

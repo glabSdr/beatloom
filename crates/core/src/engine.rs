@@ -154,6 +154,8 @@ pub struct Engine {
     last_pitch: Box<[i16]>,
     /// Frames until automation is evaluated again.
     auto_countdown: u32,
+    /// Set while firing a porta note: glide even if the channel's porta is off.
+    porta_note: bool,
 }
 
 /// Automation is evaluated every this many frames.
@@ -195,6 +197,7 @@ impl Engine {
             shared: Arc::new(Shared::default()),
             last_pitch: vec![-1i16; MAX_TRACKED_CHANNELS].into_boxed_slice(),
             auto_countdown: 0,
+            porta_note: false,
         }
     }
 
@@ -388,7 +391,7 @@ impl Engine {
         };
         let (pan_l, pan_r) = crate::compile::pan_gains(1.0, if pan.is_finite() { pan } else { 0.0 });
         // Porta: start at the channel's previous pitch and glide over the slide time.
-        let (mono, porta, slide) = (ch.mono, ch.porta, ch.slide_secs);
+        let (mono, porta, slide) = (ch.mono, ch.porta || self.porta_note, ch.slide_secs);
         let last = self.last_pitch.get(channel as usize).copied().unwrap_or(-1);
         let glide = if porta && last >= 0 { last as f32 - pitch as f32 } else { 0.0 };
         let glide_step = if glide != 0.0 { glide / (slide.max(0.0) * self.sr).max(1.0) } else { 0.0 };
@@ -429,7 +432,9 @@ impl Engine {
         if e.slide {
             return self.slide_to(e.channel, e.pitch, gate);
         }
+        self.porta_note = e.porta;
         self.trigger_with(e.channel, e.pitch, e.velocity, gate, e.pan, e.detune, e.release);
+        self.porta_note = false;
     }
 
     fn poll_commands(&mut self) {

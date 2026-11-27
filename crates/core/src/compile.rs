@@ -34,12 +34,14 @@ pub struct Event {
     pub release: f32,
     /// Slide note: bend sounding voices to `pitch` over `gate` ticks instead of triggering.
     pub slide: bool,
+    /// Porta note: glide from the channel's previous pitch.
+    pub porta: bool,
 }
 
 impl Event {
     /// A plain note event with neutral pan, pitch and release.
     pub fn note(tick: f64, channel: u16, pitch: u8, velocity: f32, gate: f32) -> Self {
-        Event { tick, channel, pitch, velocity, gate, pan: 0.0, detune: 0.0, release: crate::model::NEUTRAL_RELEASE, slide: false }
+        Event { tick, channel, pitch, velocity, gate, pan: 0.0, detune: 0.0, release: crate::model::NEUTRAL_RELEASE, slide: false, porta: false }
     }
 }
 
@@ -212,6 +214,7 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
                             detune: s.fine_pitch / 100.0,
                             release: s.release,
                             slide: false,
+                            porta: false,
                         });
                     }
                 }
@@ -224,7 +227,7 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
             if n.velocity > 0.0 {
                 let mix = project.channels[idx].swing_mix;
                 let e = Event::note(n.start as f64 + swing_offset(n.start, project.swing * mix), idx as u16, n.pitch, n.velocity, n.length.max(1) as f32);
-                out.push(Event { pan: n.pan, release: n.release, slide: n.slide, ..e });
+                out.push(Event { pan: n.pan, release: n.release, slide: n.slide, porta: n.porta, ..e });
             }
         }
     }
