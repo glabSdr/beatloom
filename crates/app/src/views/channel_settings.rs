@@ -1,6 +1,7 @@
 //! Right-hand panel: settings of the selected channel.
 
 use beatloom_core::model::{ChannelKind, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
+use beatloom_core::time::{note_name, PITCH_MAX, PITCH_MIN};
 use dioxus::prelude::*;
 
 use crate::state::studio;
@@ -86,8 +87,17 @@ pub fn ChannelSettings() -> Element {
             }
             div { class: "flex flex-col gap-2 rounded-md border p-2", {kind_block} }
             div { class: "flex flex-col gap-2 rounded-md border p-2",
-                Param { label: "Pitch", value: ch.pitch as f64, min: -24.0, max: 24.0, step: 1.0, unit: " st",
+                Param { label: "Pitch", value: ch.pitch as f64, min: -48.0, max: 48.0, step: 1.0, unit: " st",
                     oninput: move |v: f64| edit(Box::new(move |c| c.pitch = v as f32)) }
+                div { class: "flex items-center justify-between gap-2",
+                    Label { "Root note" }
+                    Select {
+                        class: "h-7 w-24",
+                        value: ch.root_note.to_string(),
+                        options: (PITCH_MIN..=PITCH_MAX).rev().map(|n| (n.to_string(), note_name(n))).collect::<Vec<_>>(),
+                        onchange: move |v: String| if let Ok(n) = v.parse::<u8>() { edit(Box::new(move |c| c.root_note = n)) },
+                    }
+                }
                 Param { label: "Attack", value: ch.adsr.attack as f64, min: 0.0, max: 2.0, step: 0.001, unit: " s",
                     oninput: move |v: f64| edit(Box::new(move |c| c.adsr.attack = v as f32)) }
                 Param { label: "Decay", value: ch.adsr.decay as f64, min: 0.0, max: 2.0, step: 0.001, unit: " s",

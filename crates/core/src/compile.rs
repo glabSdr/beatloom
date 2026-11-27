@@ -91,7 +91,9 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
             };
             let audible = !c.mute && (!any_solo || c.solo);
             let (gain_l, gain_r) = if audible { pan_gains(c.volume, c.pan) } else { (0.0, 0.0) };
-            ChannelRt { instrument, gain_l, gain_r, choke_group: c.choke_group, polyphony: c.polyphony.max(1), adsr: c.adsr, transpose: c.pitch }
+            // Notes are played relative to the channel's root key: the root plays at native pitch.
+            let transpose = c.pitch + (ROOT_PITCH as f32 - c.root_note as f32);
+            ChannelRt { instrument, gain_l, gain_r, choke_group: c.choke_group, polyphony: c.polyphony.max(1), adsr: c.adsr, transpose }
         })
         .collect()
 }

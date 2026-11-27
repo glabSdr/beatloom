@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::envelope::Adsr;
-use crate::time::{clamp_bpm, PITCH_MAX, PITCH_MIN, TICKS_PER_BAR};
+use crate::time::{clamp_bpm, PITCH_MAX, PITCH_MIN, ROOT_PITCH, TICKS_PER_BAR};
 
 pub type ChannelId = u32;
 pub type PatternId = u32;
@@ -157,6 +157,9 @@ pub struct Channel {
     pub choke_group: u8,
     #[serde(default = "default_poly")]
     pub polyphony: u8,
+    /// Root key: the note that plays the sample (or synth) at its native pitch. MIDI, C4 = 60.
+    #[serde(default = "default_root")]
+    pub root_note: u8,
     /// Set when the sample file could not be loaded. Never persisted.
     #[serde(skip)]
     pub missing: bool,
@@ -167,6 +170,9 @@ fn one() -> f32 {
 }
 fn default_poly() -> u8 {
     DEFAULT_POLYPHONY
+}
+fn default_root() -> u8 {
+    ROOT_PITCH
 }
 
 impl Channel {
@@ -183,6 +189,7 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            root_note: ROOT_PITCH,
             missing: false,
         }
     }
@@ -200,6 +207,7 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            root_note: ROOT_PITCH,
             missing: false,
         }
     }
@@ -219,6 +227,7 @@ impl Channel {
         self.adsr = self.adsr.sanitized();
         self.choke_group = self.choke_group.min(MAX_CHOKE_GROUP);
         self.polyphony = self.polyphony.clamp(1, MAX_POLYPHONY);
+        self.root_note = self.root_note.clamp(PITCH_MIN, PITCH_MAX);
         if let ChannelKind::Synth { params, .. } = &mut self.kind {
             *params = params.sanitized();
         }

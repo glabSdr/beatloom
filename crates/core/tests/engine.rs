@@ -308,3 +308,35 @@ fn channel_volume_up_to_200_percent() {
     let (a, b) = (render_at(1.0), render_at(2.0));
     assert!((b / a - 2.0).abs() < 1e-3, "{a} → {b}");
 }
+
+/// gap-11: per-channel root note. The root key plays the sample at its native speed.
+#[test]
+fn root_note_maps_sample_native_pitch() {
+    let len_at = |root: u8, note: Option<u8>| {
+        let mut p = sampler_project("s.wav", 0.0);
+        p.channels[0].root_note = root;
+        if let Some(pitch) = note {
+            p.patterns[0].steps.clear();
+            p.patterns[0].notes.push(Note { channel: p.channels[0].id, pitch, start: 0, length: 384, velocity: 1.0 });
+        }
+        let lib = lib_with("s.wav", sine_sample(441.0, 1.0));
+        let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+        e.play();
+        last_nonzero(&left(&render(&mut e, SR as usize * 3)))
+    };
+    let native = len_at(60, Some(60)) as i64;
+    assert!((native - 44_100).abs() < 50, "root C4 + note C4 = native, got {native}");
+    // Root C3 (48): C4 is an octave above the root → twice as fast.
+    assert!((len_at(48, Some(60)) as i64 - 22_050).abs() < 50);
+    // Root C5 (72): C4 is an octave below → half speed.
+    assert!((len_at(72, Some(60)) as i64 - 88_200).abs() < 100);
+    // Playing the root note itself is always native speed.
+    assert!((len_at(48, Some(48)) as i64 - 44_100).abs() < 50);
+    // Step triggers play C4, like FL's default step note, so they follow the root too.
+    assert!((len_at(48, None) as i64 - 22_050).abs() < 50);
+    // Old project files without the field default to C4, and the value is clamped.
+    let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"sampler","path":"x.wav"}}]}"#;
+    assert_eq!(Project::from_json(j).unwrap().channels[0].root_note, 60);
+    let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"sampler","path":"x.wav"},"root_note":200}]}"#;
+    assert_eq!(Project::from_json(j).unwrap().channels[0].root_note, beatloom_core::time::PITCH_MAX);
+}
