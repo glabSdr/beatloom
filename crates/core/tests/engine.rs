@@ -184,9 +184,14 @@ fn rapid_play_stop_no_leak_no_deadlock() {
             ctrl.send(Command::SetSong(Box::new(song)));
         }
     }
-    ctrl.send(Command::Stop);
     let mut engine = audio.join().unwrap();
     let mut buf = vec![0.0f32; 256 * 2];
+    // The flood above can fill the bounded queue once the audio thread has stopped
+    // draining it; `send` then reports `false`. Keep rendering until the final Stop
+    // is actually accepted, otherwise the last delivered command may be a Play.
+    while !ctrl.send(Command::Stop) {
+        engine.render(&mut buf, 2);
+    }
     for _ in 0..1000 {
         engine.render(&mut buf, 2);
     }
