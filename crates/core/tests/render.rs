@@ -14,7 +14,7 @@ fn tmpdir(tag: &str) -> std::path::PathBuf {
 fn four_bar_project(bpm: f64) -> Project {
     let mut p = Project::starter();
     p.bpm = bpm;
-    p.playlist.clips = vec![Clip { pattern: 1, track: 0, start_bar: 0, offset: 0, repeat: 4 }];
+    p.playlist.clips = vec![Clip { pattern: 1, track: 0, start_bar: 0, offset: 0, repeat: 4, ..Clip::default() }];
     p
 }
 

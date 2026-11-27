@@ -197,10 +197,18 @@ fn arrangement_events(project: &Project, out: &mut Vec<Event>) {
         let Some(pat) = project.pattern(clip.pattern) else { continue };
         scratch.clear();
         pattern_events(project, pat, &mut scratch);
-        let bars = pat.bars();
-        for r in 0..clip.repeat.max(1) {
-            let offset = (clip.start_tick() + r * bars * TICKS_PER_BAR) as f64;
-            out.extend(scratch.iter().map(|e| Event { tick: e.tick + offset, ..*e }));
+        // The pattern loops inside the clip; the clip shows `len` ticks of it from `slip` on.
+        let plen = (pat.bars() * TICKS_PER_BAR) as f64;
+        let (slip, len) = (clip.slip as f64, clip.len_ticks(pat.bars()) as f64);
+        let start = clip.start_tick() as f64;
+        let (k0, k1) = ((slip / plen).floor() as u64, ((slip + len) / plen).ceil() as u64);
+        for k in k0..k1 {
+            for e in &scratch {
+                let c = k as f64 * plen + e.tick;
+                if c >= slip && c < slip + len {
+                    out.push(Event { tick: start + c - slip, ..*e });
+                }
+            }
         }
     }
 }
@@ -264,7 +272,7 @@ mod tests {
     #[test]
     fn song_mode_repeats_clips_and_loop_region() {
         let mut p = proj();
-        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 2, offset: 0, repeat: 3 });
+        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 2, offset: 0, repeat: 3, ..Clip::default() });
         let s = compile(&p, PlayMode::Song, &SampleLibrary::default());
         assert_eq!(s.events.len(), 9);
         assert_eq!(s.length_ticks, 5.0 * 384.0);
@@ -307,7 +315,7 @@ mod tests {
     #[test]
     fn clip_sub_bar_offset_positions_events() {
         let mut p = proj();
-        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 1, offset: 96, repeat: 2 });
+        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 1, offset: 96, repeat: 2, ..Clip::default() });
         let s = compile(&p, PlayMode::Song, &SampleLibrary::default());
         assert_eq!(s.events[0].tick, 384.0 + 96.0, "bar 2, beat 2");
         assert_eq!(s.events[3].tick, 384.0 + 96.0 + 384.0, "second repeat one pattern-length later");
@@ -353,9 +361,9 @@ mod tests {
     #[test]
     fn playlist_track_mute_and_solo() {
         let mut p = proj();
-        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 0, offset: 0, repeat: 1 });
-        p.playlist.clips.push(Clip { pattern: 1, track: 1, start_bar: 1, offset: 0, repeat: 1 });
-        p.playlist.clips.push(Clip { pattern: 1, track: 2, start_bar: 2, offset: 0, repeat: 1 });
+        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 0, offset: 0, repeat: 1, ..Clip::default() });
+        p.playlist.clips.push(Clip { pattern: 1, track: 1, start_bar: 1, offset: 0, repeat: 1, ..Clip::default() });
+        p.playlist.clips.push(Clip { pattern: 1, track: 2, start_bar: 2, offset: 0, repeat: 1, ..Clip::default() });
         let bars = |p: &Project| {
             let s = compile(p, PlayMode::Song, &SampleLibrary::default());
             let mut b: Vec<u32> = s.events.iter().map(|e| e.tick as u32 / 384).collect();
@@ -373,6 +381,41 @@ mod tests {
         // Survives save/load.
         let q = Project::from_json(&p.to_json()).unwrap();
         assert_eq!(bars(&q), vec![2]);
+    }
+
+    /// gap-49: clip resize (custom length), slip-edit, slice and chop (FL Playlist › Universal Clip Editing).
+    #[test]
+    fn clip_length_slip_slice_and_chop() {
+        // One-bar pattern with a kick on every beat.
+        let mut p = Project::empty();
+        let k = p.add_channel(|id| Channel::synth(id, "k", SynthPreset::Kick));
+        for i in [0, 4, 8, 12] {
+            p.patterns[0].set_step(k, i, Step { on: true, velocity: 1.0, ..Step::default() });
+        }
+        let ticks = |p: &Project| compile(p, PlayMode::Song, &SampleLibrary::default()).events.iter().map(|e| e.tick as u32).collect::<Vec<_>>();
+        // Resized to 1.5 bars: the pattern loops inside the clip and is cut at the clip end.
+        p.playlist.clips = vec![Clip { pattern: 1, length: Some(576), ..Clip::default() }];
+        assert_eq!(ticks(&p), vec![0, 96, 192, 288, 384, 480]);
+        assert_eq!(p.song_bars(), 2);
+        // Slip-edit: content starts one beat in (left edge dragged right keeps the content in place).
+        p.playlist.clips = vec![Clip { pattern: 1, start_bar: 1, length: Some(288), slip: 96, ..Clip::default() }];
+        assert_eq!(ticks(&p), vec![384, 480, 576], "beats 2-4 of the pattern from bar 2");
+        // Slice at tick 192: two clips that together play exactly what the original played.
+        p.playlist.clips = vec![Clip { pattern: 1, repeat: 2, ..Clip::default() }];
+        let before = ticks(&p);
+        let right = p.playlist_slice_clip(0, 192).unwrap();
+        assert_eq!(p.playlist.clips.len(), 2);
+        assert_eq!((p.playlist.clips[0].length, p.playlist.clips[right].start_tick(), p.playlist.clips[right].slip), (Some(192), 192, 192));
+        assert_eq!(ticks(&p), before);
+        assert!(p.playlist_slice_clip(0, 0).is_none() && p.playlist_slice_clip(0, 5000).is_none(), "slice must be inside the clip");
+        // Chop into beats: four clips per bar, same events.
+        p.playlist.clips = vec![Clip { pattern: 1, ..Clip::default() }];
+        assert_eq!(p.playlist_chop_clip(0, 96), 4);
+        assert_eq!(p.playlist.clips.len(), 4);
+        assert_eq!(ticks(&p), vec![0, 96, 192, 288]);
+        // Old files: no length → bars × repeat.
+        let q = Project::from_json(r#"{"bpm":120,"patterns":[{"id":1,"name":"P"}],"playlist":{"clips":[{"pattern":1,"track":0,"start_bar":0,"repeat":3}]}}"#).unwrap();
+        assert_eq!((q.playlist.clips[0].length, q.song_bars()), (None, 3));
     }
 
     #[test]

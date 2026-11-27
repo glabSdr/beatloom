@@ -18,6 +18,17 @@ struct ClipDrag {
     y0: f64,
     tick0: u32,
     track0: u32,
+    mode: EdgeDrag,
+}
+
+/// What a clip drag changes (FL Playlist "Resizing & Slip-editing Clips").
+#[derive(Clone, Copy, PartialEq)]
+enum EdgeDrag {
+    Move,
+    /// Right edge: clip length.
+    Right { len0: u32 },
+    /// Left edge: start and slip move together, the content stays in place.
+    Left { slip0: u32, len0: u32 },
 }
 
 fn hue(id: u32) -> u32 {
@@ -81,9 +92,13 @@ pub fn Playlist() -> Element {
                     div { class: "flex items-center gap-1.5 rounded-md border px-2 py-0.5",
                         span { class: "text-xs", {let (b, bt, st) = bar_beat(clip.start_tick() as f64); format!("{name} @ {b}:{bt}:{st:02}")} }
                         Label { "Repeat" }
-                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, onclick: move |_| s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(idx) { c.repeat = c.repeat.saturating_sub(1).max(1) }), "−" }
+                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, onclick: move |_| s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(idx) { c.repeat = c.repeat.saturating_sub(1).max(1); c.length = None; c.slip = 0; }), "−" }
                         span { class: "font-mono text-xs w-5 text-center", "{clip.repeat}" }
-                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, onclick: move |_| s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(idx) { c.repeat = (c.repeat + 1).min(1000) }), "+" }
+                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, onclick: move |_| s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(idx) { c.repeat = (c.repeat + 1).min(1000); c.length = None; c.slip = 0; }), "+" }
+                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Chop the clip into one-bar clips",
+                            onclick: move |_| s.edit(|p| { p.playlist_chop_clip(idx, TICKS_PER_BAR); }), "Chop bars" }
+                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Chop the clip into one-beat clips",
+                            onclick: move |_| s.edit(|p| { p.playlist_chop_clip(idx, PPQ); }), "Chop beats" }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Clone the pattern and point this clip to the copy",
                             onclick: move |_| {
                                 let mut newp = None;
@@ -167,7 +182,7 @@ pub fn Playlist() -> Element {
                                 let track = (c.y / TRACK_H).floor().max(0.0) as u32;
                                 let pat = s.current_pattern();
                                 let mut idx = 0;
-                                let mut clip = Clip { pattern: pat, track, start_bar: 0, offset: 0, repeat: 1 };
+                                let mut clip = Clip { pattern: pat, track, start_bar: 0, offset: 0, repeat: 1, ..Clip::default() };
                                 clip.set_start_tick(tick);
                                 s.edit(|p| { p.playlist.clips.push(clip); idx = p.playlist.clips.len() - 1; });
                                 ui.write().selected_clip = Some(idx);
@@ -176,23 +191,45 @@ pub fn Playlist() -> Element {
                                 let Some(d) = drag() else { return };
                                 let cc = e.client_coordinates();
                                 let q = if e.modifiers().alt() { 1 } else { snap };
-                                let raw = (d.tick0 as f64 + (cc.x - d.x0) / px_per_tick).max(0.0) as u32;
+                                let dt = (cc.x - d.x0) / px_per_tick;
                                 // Round to the nearest grid line so small drags don't jump a whole cell.
-                                let nt_tick = snap_tick(raw + q / 2, q);
-                                let nt = (d.track0 as i64 + ((cc.y - d.y0) / TRACK_H).round() as i64).clamp(0, tracks as i64 - 1) as u32;
-                                s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(d.idx) { c.set_start_tick(nt_tick); c.track = nt; });
+                                let near = |v: f64| snap_tick(v.max(0.0) as u32 + q / 2, q);
+                                match d.mode {
+                                    EdgeDrag::Move => {
+                                        let nt_tick = near(d.tick0 as f64 + dt);
+                                        let nt = (d.track0 as i64 + ((cc.y - d.y0) / TRACK_H).round() as i64).clamp(0, tracks as i64 - 1) as u32;
+                                        s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(d.idx) { c.set_start_tick(nt_tick); c.track = nt; });
+                                    }
+                                    EdgeDrag::Right { len0 } => {
+                                        let nl = near(len0 as f64 + dt).max(q.max(1));
+                                        s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(d.idx) { c.length = Some(nl); });
+                                    }
+                                    EdgeDrag::Left { slip0, len0 } => {
+                                        let ns = near(d.tick0 as f64 + dt);
+                                        let delta = (ns as i64 - d.tick0 as i64).clamp(-(slip0.min(d.tick0) as i64), len0 as i64 - q.max(1) as i64);
+                                        s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(d.idx) {
+                                            c.set_start_tick((d.tick0 as i64 + delta) as u32);
+                                            c.slip = (slip0 as i64 + delta) as u32;
+                                            c.length = Some((len0 as i64 - delta) as u32);
+                                        });
+                                    }
+                                }
                             },
                             onmouseup: move |_| drag.set(None),
                             onmouseleave: move |_| drag.set(None),
                             for (idx, clip, name, bars) in clips.clone() {
                                 {
                                     let left = clip.start_tick() as f64 * px_per_tick;
-                                    let w = (bars * clip.repeat.max(1)) as f64 * bar_w;
+                                    let len = clip.len_ticks(bars);
+                                    let w = len as f64 * px_per_tick;
                                     let top = clip.track as f64 * TRACK_H;
                                     let h = hue(clip.pattern);
                                     let is_sel = sel_clip == Some(idx);
                                     let dim = if track_state.2.track_audible(clip.track) { "" } else { " opacity: 0.35;" };
-                                    let repeat_marks: Vec<u32> = (1..clip.repeat).collect();
+                                    // Pattern boundaries inside the clip (the pattern loops; slip shifts them).
+                                    let plen = bars * TICKS_PER_BAR;
+                                    let first = plen - clip.slip % plen;
+                                    let repeat_marks: Vec<u32> = (0..).map(|k| first + k * plen).take_while(|x| *x < len).filter(|x| *x > 0).collect();
                                     rsx! {
                                         div {
                                             key: "{idx}",
@@ -207,14 +244,42 @@ pub fn Playlist() -> Element {
                                                     return;
                                                 }
                                                 { let mut u = ui.write(); u.selected_clip = Some(idx); u.pattern = clip.pattern; }
+                                                if e.modifiers().ctrl() || e.modifiers().meta() {
+                                                    // Ctrl+click: slice the clip here (FL Slice tool).
+                                                    let q = if e.modifiers().alt() { 1 } else { snap };
+                                                    let rel = snap_tick((e.element_coordinates().x / px_per_tick).max(0.0) as u32 + q / 2, q);
+                                                    let mut ok = None;
+                                                    s.edit(|p| ok = p.playlist_slice_clip(idx, clip.start_tick() + rel));
+                                                    if ok.is_none() { s.notify("Slice point must be inside the clip (check the snap)", true) }
+                                                    return;
+                                                }
                                                 let cc = e.client_coordinates();
-                                                drag.set(Some(ClipDrag { idx, x0: cc.x, y0: cc.y, tick0: clip.start_tick(), track0: clip.track }));
+                                                drag.set(Some(ClipDrag { idx, x0: cc.x, y0: cc.y, tick0: clip.start_tick(), track0: clip.track, mode: EdgeDrag::Move }));
                                             },
                                             ondoubleclick: move |_| { let mut u = ui.write(); u.pattern = clip.pattern; u.view = View::PianoRoll; },
                                             oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
                                             span { class: "pointer-events-none px-1 font-medium", "{name}" }
                                             for r in repeat_marks {
-                                                div { key: "{r}", class: "pointer-events-none absolute top-0 h-full w-px bg-black/40", style: "left: {(r * bars) as f64 * bar_w}px" }
+                                                div { key: "{r}", class: "pointer-events-none absolute top-0 h-full w-px bg-black/40", style: "left: {r as f64 * px_per_tick}px" }
+                                            }
+                                            // Edge handles: left = slip-edit, right = resize.
+                                            div { class: "absolute left-0 top-0 h-full w-1.5 cursor-ew-resize bg-black/20 hover:bg-white/50",
+                                                title: "Drag: slip-edit the start (content stays in place)",
+                                                onmousedown: move |e: MouseEvent| {
+                                                    e.stop_propagation();
+                                                    ui.write().selected_clip = Some(idx);
+                                                    let cc = e.client_coordinates();
+                                                    drag.set(Some(ClipDrag { idx, x0: cc.x, y0: cc.y, tick0: clip.start_tick(), track0: clip.track, mode: EdgeDrag::Left { slip0: clip.slip, len0: len } }));
+                                                },
+                                            }
+                                            div { class: "absolute right-0 top-0 h-full w-1.5 cursor-ew-resize bg-black/20 hover:bg-white/50",
+                                                title: "Drag: resize the clip (the pattern loops inside it)",
+                                                onmousedown: move |e: MouseEvent| {
+                                                    e.stop_propagation();
+                                                    ui.write().selected_clip = Some(idx);
+                                                    let cc = e.client_coordinates();
+                                                    drag.set(Some(ClipDrag { idx, x0: cc.x, y0: cc.y, tick0: clip.start_tick(), track0: clip.track, mode: EdgeDrag::Right { len0: len } }));
+                                                },
                                             }
                                         }
                                     }

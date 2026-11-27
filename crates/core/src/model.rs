@@ -746,9 +746,25 @@ pub struct Clip {
     /// Ticks after `start_bar` (sub-bar placement; kept below one bar by `sanitize`).
     #[serde(default)]
     pub offset: u32,
-    /// Times the pattern plays back-to-back (>= 1).
+    /// Times the pattern plays back-to-back (>= 1). Ignored when `length` is set.
     #[serde(default = "one_u32")]
     pub repeat: u32,
+    /// Custom clip length in ticks (resized clip); the pattern loops inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<u32>,
+    /// Slip: ticks into the (looping) pattern content where the clip starts playing.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub slip: u32,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Clip { pattern: 0, track: 0, start_bar: 0, offset: 0, repeat: 1, length: None, slip: 0 }
+    }
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 fn one_u32() -> u32 {
@@ -764,6 +780,11 @@ impl Clip {
     pub fn set_start_tick(&mut self, tick: u32) {
         self.start_bar = tick / TICKS_PER_BAR;
         self.offset = tick % TICKS_PER_BAR;
+    }
+
+    /// Length in ticks for a pattern that is `pattern_bars` long.
+    pub fn len_ticks(&self, pattern_bars: u32) -> u32 {
+        self.length.unwrap_or(pattern_bars.max(1) * self.repeat.max(1) * TICKS_PER_BAR).max(1)
     }
 }
 
@@ -909,7 +930,7 @@ impl Project {
         for (i, pitch) in [(0u32, 36u8), (6, 36), (10, 39), (14, 41)] {
             pat.notes.push(Note { channel: bass, pitch, start: i * 24, length: 36, velocity: 0.9, ..Note::default() });
         }
-        p.playlist.clips.push(Clip { pattern: pat.id, track: 0, start_bar: 0, offset: 0, repeat: 4 });
+        p.playlist.clips.push(Clip { pattern: pat.id, track: 0, start_bar: 0, offset: 0, repeat: 4, ..Clip::default() });
         p
     }
 
@@ -1018,6 +1039,40 @@ impl Project {
         Some(slices.len())
     }
 
+    /// Slice clip `idx` at absolute tick `at` (FL Playlist "Slicing Clips"): the clip ends at
+    /// `at` and a new clip continues from there with the matching slip. Returns the new index.
+    pub fn playlist_slice_clip(&mut self, idx: usize, at: u32) -> Option<usize> {
+        let c = *self.playlist.clips.get(idx)?;
+        let len = c.len_ticks(self.pattern(c.pattern)?.bars());
+        let rel = at.checked_sub(c.start_tick()).filter(|r| *r > 0 && *r < len)?;
+        let mut right = Clip { length: Some(len - rel), slip: c.slip + rel, ..c };
+        right.set_start_tick(at);
+        self.playlist.clips[idx].length = Some(rel);
+        self.playlist.clips.push(right);
+        Some(self.playlist.clips.len() - 1)
+    }
+
+    /// Chop clip `idx` into pieces `every` ticks long (FL "Chop (Clips)"). Returns the piece count.
+    pub fn playlist_chop_clip(&mut self, idx: usize, every: u32) -> usize {
+        let Some(c) = self.playlist.clips.get(idx).copied() else { return 0 };
+        let Some(len) = self.pattern(c.pattern).map(|p| c.len_ticks(p.bars())) else { return 0 };
+        let every = every.max(1);
+        let mut cur = idx;
+        let mut pieces = 1;
+        let mut at = c.start_tick() + every;
+        while at < c.start_tick() + len {
+            match self.playlist_slice_clip(cur, at) {
+                Some(next) => {
+                    cur = next;
+                    pieces += 1;
+                }
+                None => break,
+            }
+            at += every;
+        }
+        pieces
+    }
+
     /// Removes the pattern and its clips. Keeps at least one pattern.
     pub fn remove_pattern(&mut self, id: PatternId) {
         if self.patterns.len() <= 1 {
@@ -1036,7 +1091,7 @@ impl Project {
         self.playlist
             .clips
             .iter()
-            .filter_map(|c| self.pattern(c.pattern).map(|p| (c.start_tick() + p.bars() * c.repeat.max(1) * TICKS_PER_BAR).div_ceil(TICKS_PER_BAR)))
+            .filter_map(|c| self.pattern(c.pattern).map(|p| (c.start_tick() + c.len_ticks(p.bars())).div_ceil(TICKS_PER_BAR)))
             .max()
             .unwrap_or(0)
     }
@@ -1067,6 +1122,7 @@ impl Project {
         self.playlist.clips.retain(|c| pids.contains(&c.pattern));
         for c in &mut self.playlist.clips {
             c.repeat = c.repeat.clamp(1, 1000);
+            c.length = c.length.filter(|l| *l > 0).map(|l| l.min(1000 * TICKS_PER_BAR));
             let t = c.start_tick();
             c.set_start_tick(t);
             c.start_bar = c.start_bar.min(10_000);
@@ -1254,7 +1310,7 @@ mod tests {
         let c = p.clone_pattern(1).unwrap();
         assert_ne!(c, 1);
         assert_eq!(p.pattern(c).unwrap().name, "Pattern 1 copy");
-        p.playlist.clips.push(Clip { pattern: c, track: 1, start_bar: 10, offset: 0, repeat: 2 });
+        p.playlist.clips.push(Clip { pattern: c, track: 1, start_bar: 10, offset: 0, repeat: 2, ..Clip::default() });
         assert_eq!(p.song_bars(), 12);
         p.remove_pattern(c);
         assert_eq!(p.song_bars(), 4);
@@ -1309,7 +1365,7 @@ mod tests {
     /// gap-48: clip start in ticks; offsets are normalised into whole bars; old files load.
     #[test]
     fn clip_start_tick_and_normalisation() {
-        let mut c = Clip { pattern: 1, track: 0, start_bar: 0, offset: 0, repeat: 1 };
+        let mut c = Clip { pattern: 1, track: 0, start_bar: 0, offset: 0, repeat: 1, ..Clip::default() };
         c.set_start_tick(384 * 3 + 24);
         assert_eq!((c.start_bar, c.offset, c.start_tick()), (3, 24, 1176));
         let j = r#"{"bpm":120,"patterns":[{"id":1,"name":"P"}],
