@@ -478,6 +478,11 @@ impl Engine {
             let Some(v) = lane.value_at(tick) else { continue };
             match lane.target {
                 LaneTarget::Master => song.master = v,
+                LaneTarget::Pitch(i) => {
+                    if let Some(c) = song.channels.get_mut(i as usize) {
+                        c.bend = v;
+                    }
+                }
                 LaneTarget::Volume(i) | LaneTarget::Pan(i) | LaneTarget::Cutoff(i) => {
                     let Some(c) = song.channels.get_mut(i as usize) else { continue };
                     match lane.target {
@@ -556,7 +561,7 @@ impl Engine {
                     v.bend_step = 0.0;
                 }
             }
-            v.state.pitch_mod += v.bend;
+            v.state.pitch_mod += v.bend + c.bend;
             // LFO: one value per frame, phase restarted at each note.
             let lfo = if c.lfo.enabled {
                 let l = lfo_value(c.lfo.shape, v.lfo_phase);

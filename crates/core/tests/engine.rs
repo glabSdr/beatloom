@@ -949,3 +949,45 @@ fn porta_notes_glide_individually() {
     assert!((early(&run(false)) - 882.0).abs() < 40.0, "plain note jumps straight to its pitch");
     assert!((zc_rate(&run(true)[s + 22050..s + 33075]) - 882.0).abs() < 20.0, "arrives after the slide time");
 }
+
+/// gap-39: event editor — note-property lanes and pattern controller lanes (pitch, cutoff).
+#[test]
+fn event_editor_lanes() {
+    // Note-property lane: a click at a tick edits the note under it.
+    let mut pat = Pattern::new(1, "x");
+    pat.notes = vec![Note { channel: 1, start: 0, length: 96, ..Note::default() }, Note { channel: 1, start: 192, length: 96, ..Note::default() }];
+    assert_eq!(pat.note_at_tick(1, 50), Some(0));
+    assert_eq!(pat.note_at_tick(1, 150), Some(0), "between notes: the nearest earlier start");
+    assert_eq!(pat.note_at_tick(1, 200), Some(1));
+    assert_eq!(pat.note_at_tick(2, 50), None);
+    // Pitch lane: +1.0 = +2 semitones, bending the sounding note.
+    let mut p = plain_sampler();
+    p.master_volume = 0.5;
+    let id = p.channels[0].id;
+    p.patterns[0].steps.clear();
+    p.patterns[0].notes.push(Note { channel: id, pitch: 60, start: 0, length: 384, velocity: 1.0, ..Note::default() });
+    p.patterns[0].ctrl.push(CtrlPoint { channel: id, param: CtrlParam::Pitch, tick: 0, value: 0.5 });
+    p.patterns[0].ctrl.push(CtrlPoint { channel: id, param: CtrlParam::Pitch, tick: 96, value: 1.0 });
+    let lib = lib_with("s.wav", sine_sample(441.0, 4.0));
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+    e.play();
+    let out = left(&render(&mut e, SR as usize * 2));
+    assert!((zc_rate(&out[2000..10_000]) - 441.0).abs() < 8.0, "centre = no bend");
+    assert!((zc_rate(&out[SR as usize + 2000..SR as usize + 20_000]) - 495.0).abs() < 8.0, "+2 semitones after the ramp");
+    // Song mode: controller points move with each clip.
+    let mut q = p.clone();
+    q.playlist.clips = vec![Clip { pattern: 1, start_bar: 2, ..Clip::default() }];
+    let s = compile(&q, PlayMode::Song, &lib);
+    let lane = s.automation.iter().find(|l| l.target == beatloom_core::compile::LaneTarget::Pitch(0)).expect("pitch lane");
+    assert_eq!(lane.points.first().unwrap().0, 768.0, "offset to the clip at bar 3");
+    // Cutoff lane drives the filter like an automation clip.
+    let mut c = plain_sampler();
+    let id = c.channels[0].id;
+    c.channels[0].filter.enabled = true;
+    c.patterns[0].ctrl.push(CtrlPoint { channel: id, param: CtrlParam::Cutoff, tick: 0, value: 1.0 });
+    c.patterns[0].ctrl.push(CtrlPoint { channel: id, param: CtrlParam::Cutoff, tick: 384, value: 0.2 });
+    let mut e = Engine::offline(SR, compile(&c, PlayMode::Pattern(1), &lib_with("s.wav", noise_sample())));
+    e.play();
+    let out = left(&render(&mut e, SR as usize * 4));
+    assert!(brightness(&out[1000..12_000]) > brightness(&out[150_000..161_000]) * 2.0, "cutoff lane closes the filter");
+}

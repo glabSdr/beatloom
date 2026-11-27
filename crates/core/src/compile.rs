@@ -59,6 +59,8 @@ pub struct ChannelRt {
     pub slide_secs: f32,
     pub filter: crate::model::FilterOpts,
     pub lfo: crate::model::LfoOpts,
+    /// Current pitch bend in semitones (pitch lane), applied to every voice of the channel.
+    pub bend: f32,
     /// Static volume / pan / audibility (automation recomputes the gains from these).
     pub volume: f32,
     pub pan: f32,
@@ -71,6 +73,8 @@ pub enum LaneTarget {
     Volume(u16),
     Pan(u16),
     Cutoff(u16),
+    /// Channel pitch bend in semitones (event-editor pitch lane).
+    Pitch(u16),
     Master,
 }
 
@@ -178,6 +182,7 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                 slide_secs: c.slide_time,
                 filter: c.filter,
                 lfo: c.lfo,
+                bend: 0.0,
                 volume: c.volume,
                 pan: c.pan,
                 audible,
@@ -291,6 +296,7 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
         PlayMode::Pattern(id) => {
             let Some(pat) = project.pattern(id).or(project.patterns.first()) else { return song };
             pattern_events(project, pat, &mut song.events);
+            song.automation = ctrl_lanes(project, &[(pat, 0.0, 0.0, f64::INFINITY)]);
             // Exact length, so odd lengths (e.g. 12 steps) loop where they end.
             let len = pat.length_ticks() as f64;
             song.loop_end = len;
@@ -299,6 +305,15 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
         PlayMode::Song => {
             arrangement_events(project, &mut song.events);
             song.automation = automation_lanes(project);
+            // Event-editor controller lanes of every audible clip, placed like its notes.
+            let placements: Vec<(&Pattern, f64, f64, f64)> = project
+                .playlist
+                .clips
+                .iter()
+                .filter(|c| project.playlist.track_audible(c.track))
+                .filter_map(|c| project.pattern(c.pattern).map(|p| (p, c.start_tick() as f64, c.slip as f64, c.len_ticks(p.bars()) as f64)))
+                .collect();
+            song.automation.extend(ctrl_lanes(project, &placements));
             let bars = project.song_bars().max(1);
             song.length_ticks = (bars * TICKS_PER_BAR) as f64;
             song.loop_end = song.length_ticks;
@@ -364,6 +379,44 @@ fn expand_layers(project: &Project, events: &mut Vec<Event>) {
         }
     }
     *events = out;
+}
+
+/// Pattern controller lanes → automation lanes. Each placement is (pattern, start tick, slip,
+/// length): the pattern loops inside its clip, as its notes do (pattern mode: start 0, no end).
+fn ctrl_lanes(project: &Project, placements: &[(&Pattern, f64, f64, f64)]) -> Vec<AutoLane> {
+    use crate::model::CtrlParam;
+    let mut lanes: Vec<AutoLane> = Vec::new();
+    for &(pat, start, slip, len) in placements {
+        if pat.ctrl.is_empty() {
+            continue;
+        }
+        let plen = (pat.bars() * TICKS_PER_BAR) as f64;
+        let (k0, k1) = if len.is_finite() { ((slip / plen).floor() as u64, ((slip + len) / plen).ceil() as u64) } else { (0, 1) };
+        for c in &pat.ctrl {
+            let Some(idx) = project.channels.iter().position(|ch| ch.id == c.channel) else { continue };
+            let target = match c.param {
+                CtrlParam::Pitch => LaneTarget::Pitch(idx as u16),
+                CtrlParam::Cutoff => LaneTarget::Cutoff(idx as u16),
+            };
+            let lane = match lanes.iter().position(|l| l.target == target) {
+                Some(i) => &mut lanes[i],
+                None => {
+                    lanes.push(AutoLane { target, points: Vec::new() });
+                    lanes.last_mut().expect("just pushed")
+                }
+            };
+            for k in k0..k1 {
+                let at = k as f64 * plen + c.tick as f64;
+                if at >= slip && at < slip + len {
+                    lane.points.push((start + at - slip, c.param.map(c.value)));
+                }
+            }
+        }
+    }
+    for l in &mut lanes {
+        l.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    lanes
 }
 
 /// Automation clips on audible tracks → one lane per target. Between clips of the same target

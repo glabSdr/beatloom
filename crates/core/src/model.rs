@@ -782,9 +782,51 @@ pub struct Pattern {
     /// Piano-roll time markers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+    /// Event-editor controller lanes (pitch bend, cutoff) for this pattern's channels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ctrl: Vec<CtrlPoint>,
     /// Clip colour as a hue 0..360 (Picker panel recolor); `None` = derived from the id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u16>,
+}
+
+/// Controller lane parameters in the piano-roll event editor (FL Piano roll › Event Editor).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CtrlParam {
+    /// Channel pitch bend, value 0..1 → ±[`PITCH_BEND_RANGE`] semitones (0.5 = centre).
+    Pitch,
+    /// Channel filter cutoff (normalised, as `FilterOpts::cutoff`; needs the filter on).
+    Cutoff,
+}
+
+/// Pitch-lane range in semitones (like a pitch wheel).
+pub const PITCH_BEND_RANGE: f32 = 2.0;
+
+impl CtrlParam {
+    pub fn label(self) -> &'static str {
+        match self {
+            CtrlParam::Pitch => "Pitch",
+            CtrlParam::Cutoff => "Cutoff",
+        }
+    }
+    /// Parameter value for a lane value 0..1.
+    pub fn map(self, v: f32) -> f32 {
+        let v = v.clamp(0.0, 1.0);
+        match self {
+            CtrlParam::Pitch => (v * 2.0 - 1.0) * PITCH_BEND_RANGE,
+            CtrlParam::Cutoff => v,
+        }
+    }
+}
+
+/// One controller-lane point inside a pattern (pattern-relative tick, value 0..1).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CtrlPoint {
+    pub channel: ChannelId,
+    pub param: CtrlParam,
+    pub tick: u32,
+    pub value: f32,
 }
 
 /// A named time marker (piano roll or playlist), at an absolute tick.
@@ -825,7 +867,7 @@ fn default_res() -> u32 {
 
 impl Pattern {
     pub fn new(id: PatternId, name: impl Into<String>) -> Self {
-        Pattern { id, name: name.into(), steps_per_bar: 16, length_steps: 16, steps: BTreeMap::new(), notes: Vec::new(), markers: Vec::new(), color: None }
+        Pattern { id, name: name.into(), steps_per_bar: 16, length_steps: 16, steps: BTreeMap::new(), notes: Vec::new(), markers: Vec::new(), ctrl: Vec::new(), color: None }
     }
 
     /// Hue (0..360) of this pattern's clips in the playlist.
@@ -1062,6 +1104,15 @@ impl Pattern {
         let first = self.notes.len();
         self.notes.extend(new_notes);
         (first..self.notes.len()).collect()
+    }
+
+    /// Event editor: the note of channel `ch` under `tick` (or the nearest one starting before it).
+    pub fn note_at_tick(&self, ch: ChannelId, tick: u32) -> Option<usize> {
+        let mine = || self.notes.iter().enumerate().filter(|(_, n)| n.channel == ch);
+        mine()
+            .find(|(_, n)| n.start <= tick && tick < n.start + n.length)
+            .or_else(|| mine().filter(|(_, n)| n.start <= tick).max_by_key(|(_, n)| n.start))
+            .map(|(i, _)| i)
     }
 
     /// Notes of every channel except `ch`: drawn as "ghost notes" in the piano roll (FL Ghost channels).
@@ -1515,6 +1566,7 @@ impl Project {
         for p in &mut self.patterns {
             p.steps.remove(&id);
             p.notes.retain(|n| n.channel != id);
+            p.ctrl.retain(|c| c.channel != id);
         }
     }
 
@@ -1746,6 +1798,11 @@ impl Project {
             p.sanitize();
             p.steps.retain(|k, _| ids.contains(k));
             p.notes.retain(|n| ids.contains(&n.channel));
+            p.ctrl.retain(|c| ids.contains(&c.channel) && c.value.is_finite());
+            for c in &mut p.ctrl {
+                c.value = c.value.clamp(0.0, 1.0);
+            }
+            p.ctrl.sort_by_key(|c| c.tick);
         }
         self.playlist.audio_clips.retain(|a| ids.contains(&a.channel));
         self.playlist.automation.retain(|a| a.target.channel().is_none_or(|c| ids.contains(&c)) && !a.points.is_empty());

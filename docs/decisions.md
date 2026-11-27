@@ -65,3 +65,6 @@
   - **When it runs:** it is applied when the song is compiled, not in real time, so live playback and export stay identical and deterministic. Beatloom has no live MIDI input that would need a real-time arpeggiator.
   - **What it has:** direction (up, down, up & down, deterministic random), step time, gate, 1–4 octave range and repeat.
   - **Not done:** FL's Slide option and its chord modes (classic / template).
+- **Event editor (gap 39, 2026-11-27).**
+  - **Note lanes:** Velocity, Pan and Release edit the notes' own properties.
+  - **Controller lanes:** Pitch and Cutoff are new per-pattern controller points, compiled into automation lanes that loop with the pattern and follow each clip, including slip and length. Pitch is a channel bend of ±2 semitones, pitch-wheel style, on every sounding voice. Cutoff acts only when the channel filter is on.

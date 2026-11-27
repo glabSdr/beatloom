@@ -1,6 +1,6 @@
 //! Piano roll: note grid for the selected channel in the current pattern.
 
-use beatloom_core::model::{ChannelId, Note, MAX_NOTE_COLOR};
+use beatloom_core::model::{ChannelId, CtrlParam, Note, MAX_NOTE_COLOR};
 use beatloom_core::time::{is_black_key, note_name, Chord, Scale, PITCH_MAX, PITCH_MIN, PPQ, TICKS_PER_BAR};
 use dioxus::prelude::*;
 
@@ -8,6 +8,29 @@ use crate::state::studio;
 use crate::ui::*;
 
 const ROW_H: f64 = 14.0;
+/// Event-editor lane height.
+const LANE_H: f64 = 64.0;
+
+/// What the event-editor lane edits.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Lane {
+    Velocity,
+    Pan,
+    Release,
+    Ctrl(CtrlParam),
+}
+
+impl Lane {
+    const ALL: [Lane; 5] = [Lane::Velocity, Lane::Pan, Lane::Release, Lane::Ctrl(CtrlParam::Pitch), Lane::Ctrl(CtrlParam::Cutoff)];
+    fn label(self) -> &'static str {
+        match self {
+            Lane::Velocity => "Velocity",
+            Lane::Pan => "Pan",
+            Lane::Release => "Release",
+            Lane::Ctrl(p) => p.label(),
+        }
+    }
+}
 const SNAPS: [(u32, &str); 5] = [(96, "1/4"), (48, "1/8"), (24, "1/16"), (12, "1/32"), (1, "None")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -81,6 +104,9 @@ pub fn PianoRoll() -> Element {
     let mut stamp = use_signal(|| None::<Chord>);
     let mut color = use_signal(|| 0u8);
     let mut slide_mode = use_signal(|| false);
+    let mut lane = use_signal(|| Lane::Velocity);
+    // Index of the controller point being dragged in the lane.
+    let mut lane_drag = use_signal(|| None::<usize>);
 
     let (notes, pat_bars, ch_name) = {
         let p = s.project.read();
@@ -249,6 +275,10 @@ pub fn PianoRoll() -> Element {
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Toggle slide on the selected notes",
                         onclick: move |_| { let sel = multi.peek().clone(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { for i in sel { if let Some(n) = pt.notes.get_mut(i) { n.slide = !n.slide } } }) }, "Slide sel." }
                 }
+                Label { "Lane" }
+                Select { class: "h-7 w-24", value: lane().label().to_string(), title: "Event editor lane under the grid",
+                    options: Lane::ALL.iter().map(|l| (l.label().to_string(), l.label().to_string())).collect::<Vec<_>>(),
+                    onchange: move |v: String| if let Some(l) = Lane::ALL.iter().copied().find(|l| l.label() == v) { lane.set(l) } }
                 Label { "Ghosts" }
                 Switch { checked: show_ghosts(), title: "Show other channels' notes (ghost channels)", onchange: move |v| show_ghosts.set(v) }
                 Label { "New velocity" }
@@ -529,6 +559,92 @@ pub fn PianoRoll() -> Element {
                             style: "left: {pat_bars as f64 * TICKS_PER_BAR as f64 * px}px; width: {TICKS_PER_BAR as f64 * px}px" }
                         if let Some(x) = playhead {
                             div { class: "pointer-events-none absolute top-0 h-full w-px bg-accent", style: "left: {x}px" }
+                        }
+                    }
+                }
+                // Event editor lane (sticky at the bottom, scrolls horizontally with the grid).
+                {
+                    let l = lane();
+                    let ctrl_pts: Vec<(usize, u32, f32)> = match l {
+                        Lane::Ctrl(param) => s.project.read().pattern(pat_id).map(|pt| pt.ctrl.iter().enumerate().filter(|(_, c)| c.channel == ch_id && c.param == param).map(|(i, c)| (i, c.tick, c.value)).collect()).unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    let curve: String = ctrl_pts.iter().map(|(_, t, v)| format!("{:.1},{:.1}", *t as f64 * px, (1.0 - *v as f64) * LANE_H)).collect::<Vec<_>>().join(" ");
+                    let mut set_from = move |x: f64, y: f64, drag_existing: bool| {
+                        let tick = (x / px).max(0.0) as u32;
+                        let v = (1.0 - y / LANE_H).clamp(0.0, 1.0) as f32;
+                        match lane() {
+                            Lane::Ctrl(param) => {
+                                let t = ((tick + 6) / 12) * 12; // 1/32 grid
+                                let mut target = if drag_existing { lane_drag() } else { None };
+                                s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) {
+                                    match target.and_then(|i| pt.ctrl.get_mut(i)) {
+                                        Some(c) => { c.tick = t; c.value = v; }
+                                        None => { pt.ctrl.push(beatloom_core::model::CtrlPoint { channel: ch_id, param, tick: t, value: v }); target = Some(pt.ctrl.len() - 1); }
+                                    }
+                                });
+                                lane_drag.set(target);
+                            }
+                            other => s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) {
+                                if let Some(i) = pt.note_at_tick(ch_id, tick) {
+                                    let n = &mut pt.notes[i];
+                                    match other { Lane::Velocity => n.velocity = v.max(0.02), Lane::Pan => n.pan = v * 2.0 - 1.0, _ => n.release = v }
+                                }
+                            }),
+                        }
+                    };
+                    rsx! {
+                        div { class: "sticky bottom-0 z-30 flex border-t bg-card/95", style: "width: {width + 56.0}px; height: {LANE_H}px;",
+                            div { class: "sticky left-0 z-10 flex w-14 shrink-0 items-center justify-center border-r bg-card text-[10px] text-muted-foreground", "{l.label()}" }
+                            div { class: "relative", style: "width: {width}px; height: {LANE_H}px;",
+                                oncontextmenu: move |e: MouseEvent| e.prevent_default(),
+                                onmousedown: move |e: MouseEvent| {
+                                    let c = e.element_coordinates();
+                                    if let Lane::Ctrl(_) = lane() {
+                                        // Grab the nearest point (within 8 px) or add one; right-click deletes.
+                                        let near = ctrl_pts.iter().map(|(i, t, v)| (*i, ((*t as f64 * px - c.x).powi(2) + ((1.0 - *v as f64) * LANE_H - c.y).powi(2)).sqrt())).min_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, d)| *d < 8.0).map(|(i, _)| i);
+                                        if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
+                                            if let Some(i) = near { s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { if i < pt.ctrl.len() { pt.ctrl.remove(i); } }); }
+                                            return;
+                                        }
+                                        lane_drag.set(near);
+                                        set_from(c.x, c.y, near.is_some());
+                                    } else {
+                                        set_from(c.x, c.y, false);
+                                    }
+                                },
+                                onmousemove: move |e: MouseEvent| {
+                                    if e.held_buttons().contains(dioxus::html::input_data::MouseButton::Primary) {
+                                        let c = e.element_coordinates();
+                                        set_from(c.x, c.y, true);
+                                    }
+                                },
+                                onmouseup: move |_| {
+                                    lane_drag.set(None);
+                                    s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.ctrl.sort_by_key(|c| c.tick) });
+                                },
+                                if matches!(l, Lane::Pan | Lane::Ctrl(CtrlParam::Pitch)) {
+                                    div { class: "pointer-events-none absolute left-0 right-0 h-px bg-foreground/20", style: "top: {LANE_H / 2.0}px" }
+                                }
+                                if let Lane::Ctrl(_) = l {
+                                    svg { class: "pointer-events-none absolute inset-0", width: "{width}", height: "{LANE_H}",
+                                        polyline { points: "{curve}", fill: "none", stroke: "rgb(250,204,21)", stroke_width: "1.5" }
+                                        for (k, (_, t, v)) in ctrl_pts.iter().enumerate() {
+                                            circle { key: "{k}", cx: "{*t as f64 * px}", cy: "{(1.0 - *v as f64) * LANE_H}", r: "3", fill: "white" }
+                                        }
+                                    }
+                                } else {
+                                    for (idx, n) in notes.clone() {
+                                        {
+                                            let v = match l { Lane::Velocity => n.velocity as f64, Lane::Pan => (n.pan as f64 + 1.0) / 2.0, _ => n.release as f64 };
+                                            let (top, h) = if l == Lane::Pan { if v >= 0.5 { ((1.0 - v) * LANE_H, (v - 0.5) * LANE_H) } else { (LANE_H / 2.0, (0.5 - v) * LANE_H) } } else { ((1.0 - v) * LANE_H, v * LANE_H) };
+                                            rsx! {
+                                                div { key: "ev-{idx}", class: "pointer-events-none absolute w-1 rounded-t bg-primary", style: "left: {n.start as f64 * px}px; top: {top}px; height: {h.max(1.0)}px;" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
