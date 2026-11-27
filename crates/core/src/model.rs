@@ -636,6 +636,9 @@ pub struct Pattern {
     /// Piano-roll time markers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+    /// Clip colour as a hue 0..360 (Picker panel recolor); `None` = derived from the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u16>,
 }
 
 /// A named time marker (piano roll or playlist), at an absolute tick.
@@ -676,7 +679,12 @@ fn default_res() -> u32 {
 
 impl Pattern {
     pub fn new(id: PatternId, name: impl Into<String>) -> Self {
-        Pattern { id, name: name.into(), steps_per_bar: 16, length_steps: 16, steps: BTreeMap::new(), notes: Vec::new(), markers: Vec::new() }
+        Pattern { id, name: name.into(), steps_per_bar: 16, length_steps: 16, steps: BTreeMap::new(), notes: Vec::new(), markers: Vec::new(), color: None }
+    }
+
+    /// Hue (0..360) of this pattern's clips in the playlist.
+    pub fn clip_hue(&self) -> u32 {
+        self.color.map_or((self.id.wrapping_mul(67) + 30) % 360, |h| h as u32 % 360)
     }
 
     pub fn step_ticks(&self) -> u32 {
@@ -1444,6 +1452,11 @@ impl Project {
         pieces
     }
 
+    /// Patterns no playlist clip uses (Picker panel "Select unused").
+    pub fn unused_patterns(&self) -> Vec<PatternId> {
+        self.patterns.iter().map(|p| p.id).filter(|id| !self.playlist.clips.iter().any(|c| c.pattern == *id)).collect()
+    }
+
     /// Removes the pattern and its clips. Keeps at least one pattern.
     pub fn remove_pattern(&mut self, id: PatternId) {
         if self.patterns.len() <= 1 {
@@ -2060,6 +2073,20 @@ mod tests {
         assert_eq!(p.playlist.marker_after(384 * 5).map(|m| m.name.as_str()), Some("Chorus"));
         assert_eq!(p.playlist.marker_before(384 * 5).map(|m| m.name.as_str()), Some("Verse"));
         assert_eq!(Project::from_json(&p.to_json()).unwrap().playlist.markers, p.playlist.markers);
+    }
+
+    /// gap-53: Picker panel helpers — unused patterns and pattern colours.
+    #[test]
+    fn picker_unused_patterns_and_colors() {
+        let mut p = Project::starter(); // Pattern 1 is used by a clip
+        let a = p.add_pattern();
+        let b = p.add_pattern();
+        p.playlist.clips.push(Clip { pattern: b, start_bar: 8, ..Clip::default() });
+        assert_eq!(p.unused_patterns(), vec![a]);
+        p.pattern_mut(b).unwrap().color = Some(200);
+        assert_eq!(p.pattern(b).unwrap().clip_hue(), 200);
+        assert_eq!(p.pattern(1).unwrap().clip_hue(), (1u32.wrapping_mul(67) + 30) % 360, "default hue from the id");
+        assert_eq!(Project::from_json(&p.to_json()).unwrap().pattern(b).unwrap().color, Some(200));
     }
 
     #[test]

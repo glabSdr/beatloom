@@ -55,9 +55,6 @@ enum AutoDrag {
 /// Height of the curve area inside an automation clip.
 const AUTO_BODY_H: f64 = TRACK_H - 14.0;
 
-fn hue(id: u32) -> u32 {
-    (id.wrapping_mul(67) + 30) % 360
-}
 
 #[component]
 pub fn Playlist() -> Element {
@@ -68,6 +65,7 @@ pub fn Playlist() -> Element {
     let px_per_tick = bar_w / TICKS_PER_BAR as f64;
     let snap = ui.read().playlist_snap;
     let mut drag = use_signal(|| None::<ClipDrag>);
+    let mut picker = use_signal(|| false);
     let mut adrag = use_signal(|| None::<AudioDrag>);
     let mut autodrag = use_signal(|| None::<AutoDrag>);
     let autos: Vec<(usize, beatloom_core::model::AutomationClip, String)> = {
@@ -130,7 +128,15 @@ pub fn Playlist() -> Element {
     );
 
     rsx! {
-        div { class: "flex h-full flex-col",
+        div { class: "flex h-full flex-col outline-none",
+            tabindex: 0,
+            onkeydown: move |e: KeyboardEvent| {
+                if e.modifiers().alt() && matches!(e.key(), Key::Character(ref c) if c.eq_ignore_ascii_case("p")) {
+                    e.prevent_default();
+                    let v = !picker();
+                    picker.set(v);
+                }
+            },
             div { class: "flex items-center gap-3 whitespace-nowrap border-b bg-card/40 px-3 py-1.5 text-sm",
                 span { class: "text-xs text-muted-foreground", "Painting:" }
                 Badge { variant: BadgeVariant::Default, "{cur_name}" }
@@ -193,11 +199,16 @@ pub fn Playlist() -> Element {
                         }
                     },
                 }
+                Button { variant: if picker() { ButtonVariant::Secondary } else { ButtonVariant::Ghost }, size: ButtonSize::Xs, title: "Picker panel: patterns, audio and automation clips (Alt+P)",
+                    onclick: move |_| { let v = !picker(); picker.set(v) }, "Picker" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Add a track",
                     onclick: move |_| s.edit(|p| p.playlist.tracks = (p.playlist.tracks + 1).min(64)), "+ Track" }
                 span { class: "min-w-0 truncate text-xs text-muted-foreground", title: "Click: place · Drag: move · Right-click: delete · Double-click: edit · Ruler: click = loop start, Shift+click = loop end", "Click: place · Drag: move · Right-click: delete · Double-click: edit · Ruler: click = loop start, Shift+click = loop end" }
             }
+            div { class: "flex min-h-0 flex-1",
+            if picker() { PickerPanel {} }
             div { class: "relative flex-1 overflow-auto",
+                tabindex: 0,
                 div { style: "width: {width + 96.0}px;",
                     // Ruler
                     div { class: "sticky top-0 z-20 flex h-6 border-b bg-card",
@@ -395,7 +406,7 @@ pub fn Playlist() -> Element {
                                     let len = clip.len_ticks(bars);
                                     let w = len as f64 * px_per_tick;
                                     let top = clip.track as f64 * TRACK_H;
-                                    let h = hue(clip.pattern);
+                                    let h = s.project.read().pattern(clip.pattern).map(|p| p.clip_hue()).unwrap_or(0);
                                     let is_sel = sel_clip == Some(idx);
                                     let dim = if track_state.2.track_audible(clip.track) { "" } else { " opacity: 0.35;" };
                                     // Pattern boundaries inside the clip (the pattern loops; slip shifts them).
@@ -568,6 +579,57 @@ pub fn Playlist() -> Element {
                         }
                     }
                 }
+            }
+            }
+        }
+    }
+}
+
+/// FL "Picker Panel": every pattern, audio source and automation clip, with rename,
+/// recolor and "unused" handling. Click a pattern to paint with it.
+#[component]
+fn PickerPanel() -> Element {
+    let s = studio();
+    let mut ui = s.ui;
+    let (pats, unused, audio, autos) = {
+        let p = s.project.read();
+        let pats: Vec<(u32, String, u32)> = p.patterns.iter().map(|x| (x.id, x.name.clone(), x.clip_hue())).collect();
+        let mut audio: Vec<String> = p.playlist.audio_clips.iter().filter_map(|a| p.channel(a.channel).map(|c| c.name.clone())).collect();
+        audio.sort();
+        audio.dedup();
+        let autos: Vec<String> = p
+            .playlist
+            .automation
+            .iter()
+            .map(|a| format!("{}{}", a.target.channel().and_then(|c| p.channel(c)).map(|c| format!("{} · ", c.name)).unwrap_or_default(), a.target.param_label()))
+            .collect();
+        (pats, p.unused_patterns(), audio, autos)
+    };
+    let cur = s.current_pattern();
+    rsx! {
+        aside { class: "w-52 shrink-0 overflow-y-auto border-r bg-card/60 p-2 text-xs",
+            div { class: "flex items-center justify-between pb-1",
+                Label { "Patterns" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, disabled: unused.is_empty(), title: "Delete every pattern that no clip uses",
+                    onclick: move |_| s.edit(|p| { for id in p.unused_patterns() { if p.patterns.len() > 1 { p.remove_pattern(id) } } }), "Delete unused" }
+            }
+            for (id, name, h) in pats {
+                div { key: "{id}", class: if id == cur { "flex items-center gap-1 rounded bg-primary/20 px-1 py-0.5" } else { "flex items-center gap-1 rounded px-1 py-0.5 hover:bg-secondary" },
+                    button { class: "h-3.5 w-3.5 shrink-0 rounded-sm border border-black/40", style: "background: oklch(0.74 0.12 {h});", title: "Recolor",
+                        onclick: move |_| s.edit(|p| if let Some(pt) = p.pattern_mut(id) { pt.color = Some(((h + 40) % 360) as u16) }) }
+                    input { class: "min-w-0 flex-1 bg-transparent outline-none", value: "{name}",
+                        onfocus: move |_| { ui.write().pattern = id; },
+                        onchange: move |e: FormEvent| { let v = e.value().trim().to_string(); if !v.is_empty() { s.edit(|p| if let Some(pt) = p.pattern_mut(id) { pt.name = v }) } } }
+                    if unused.contains(&id) { Badge { variant: BadgeVariant::Outline, "unused" } }
+                }
+            }
+            if !audio.is_empty() {
+                div { class: "pt-3 pb-1", Label { "Audio clips" } }
+                for a in audio { div { key: "{a}", class: "truncate px-1 py-0.5", "♪ {a}" } }
+            }
+            if !autos.is_empty() {
+                div { class: "pt-3 pb-1", Label { "Automation clips" } }
+                for (i, a) in autos.into_iter().enumerate() { div { key: "{i}", class: "truncate px-1 py-0.5", "∿ {a}" } }
             }
         }
     }
