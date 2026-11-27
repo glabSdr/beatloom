@@ -401,3 +401,27 @@ fn note_pan_and_release_in_engine() {
     let (short, long) = (render_note(0.0, 0.0), render_note(0.0, 1.0));
     assert!(last_nonzero(&left(&short)) < last_nonzero(&left(&long)), "note release velocity lengthens the release");
 }
+
+/// gap-26: a sampler channel's declick mode reaches the engine (default: Out only).
+#[test]
+fn sampler_channel_declick_end_to_end() {
+    let tail = |mode: Option<DeclickMode>| {
+        let mut p = sampler_project("s.wav", 0.0);
+        if let Some(m) = mode {
+            p.channels[0].declick = m;
+        }
+        let lib = lib_with("s.wav", Arc::new(SampleData::mono(vec![0.5; 4410], SR)));
+        let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+        e.play();
+        let l = left(&render(&mut e, 6000));
+        (l[0], l[4409])
+    };
+    let (first, last) = tail(None);
+    assert!(first > 0.3 && last.abs() < 0.01, "default Out only: attack kept, end faded ({first}, {last})");
+    let (_, last) = tail(Some(DeclickMode::None));
+    assert!(last > 0.3, "None: hard end ({last})");
+    let (first, _) = tail(Some(DeclickMode::Generic));
+    assert!(first.abs() < 0.01, "Generic: faded attack ({first})");
+    let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"sampler","path":"x.wav"}}]}"#;
+    assert_eq!(Project::from_json(j).unwrap().channels[0].declick, DeclickMode::OutOnly, "old files → Out only");
+}

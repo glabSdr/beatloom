@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::envelope::{Adsr, EnvState};
-use crate::model::SynthParams;
+use crate::model::{DeclickMode, SynthParams};
 use crate::sample::SampleData;
 use crate::synth::SynthInstrument;
 use crate::time::ROOT_PITCH;
@@ -61,10 +61,14 @@ pub fn semitone_ratio(semis: f64) -> f64 {
     (semis / 12.0).exp2()
 }
 
+/// Length of the declick fades, in seconds of output time.
+pub const DECLICK_SECS: f32 = 0.002;
+
 /// Plays an in-memory sample, pitch-shifted by resampling (linear interpolation).
 #[derive(Clone, Debug)]
 pub struct Sampler {
     pub sample: Arc<SampleData>,
+    pub declick: DeclickMode,
 }
 
 impl Instrument for Sampler {
@@ -87,7 +91,17 @@ impl Instrument for Sampler {
         let frac = (v.pos - i as f64) as f32;
         let (l0, r0) = self.sample.frame(i);
         let (l1, r1) = if i + 1 < frames { self.sample.frame(i + 1) } else { (0.0, 0.0) };
-        let g = v.env.next() * v.vel;
+        let mut g = v.env.next() * v.vel;
+        if self.declick != DeclickMode::None {
+            // Fade window in output frames; positions measured in output frames too.
+            let fade = (DECLICK_SECS * v.sr).max(1.0) as f64;
+            let rate = v.rate.max(1e-9);
+            let remaining = (frames as f64 - v.pos) / rate;
+            g *= (remaining / fade).min(1.0) as f32;
+            if self.declick == DeclickMode::Generic {
+                g *= ((v.pos / rate + 1.0) / fade).min(1.0) as f32;
+            }
+        }
         out[0] = (l0 + (l1 - l0) * frac) * g;
         out[1] = (r0 + (r1 - r0) * frac) * g;
         v.pos += v.rate;
@@ -153,7 +167,7 @@ mod tests {
     #[test]
     fn octave_up_is_twice_as_fast() {
         let data: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.1).sin()).collect();
-        let s = Sampler { sample: Arc::new(SampleData::mono(data, 44_100)) };
+        let s = Sampler { sample: Arc::new(SampleData::mono(data, 44_100)), declick: DeclickMode::None };
         let base = run(&s, ctx(60, 0.0, 44_100.0));
         let up = run(&s, ctx(60, 12.0, 44_100.0));
         assert_eq!(base.len(), 44_100);
@@ -164,15 +178,40 @@ mod tests {
 
     #[test]
     fn device_rate_differs_from_file_rate() {
-        let s = Sampler { sample: Arc::new(SampleData::mono(vec![0.5; 11_025], 22_050)) };
+        let s = Sampler { sample: Arc::new(SampleData::mono(vec![0.5; 11_025], 22_050)), declick: DeclickMode::None };
         // 0.5 s file at 48 kHz output → 24 000 frames.
         let out = run(&s, ctx(60, 0.0, 48_000.0));
         assert!((out.len() as i64 - 24_000).abs() <= 2);
     }
 
+    /// gap-26: declicking fades the sample edges (FL Sampler Channel Settings › Declicking).
+    #[test]
+    fn declick_modes_fade_sample_edges() {
+        let data = vec![0.5f32; 44_100];
+        let run_mode = |mode: DeclickMode| run(&Sampler { sample: Arc::new(SampleData::mono(data.clone(), 44_100)), declick: mode }, ctx(60, 0.0, 44_100.0));
+        let none = run_mode(DeclickMode::None);
+        let out_only = run_mode(DeclickMode::OutOnly);
+        let generic = run_mode(DeclickMode::Generic);
+        for v in [&none, &out_only, &generic] {
+            assert_eq!(v.len(), 44_100, "declicking never changes the length");
+        }
+        let mid = 22_050;
+        assert_eq!((none[0], none[mid], none[44_099]), (0.5, 0.5, 0.5), "None: hard edges");
+        assert_eq!(out_only[0], 0.5, "Out only keeps the attack");
+        assert!(out_only[44_099] < 0.01, "Out only fades the end: {}", out_only[44_099]);
+        assert!(generic[0] < 0.01 && generic[44_099] < 0.01, "Generic fades both ends");
+        assert_eq!((out_only[mid], generic[mid]), (0.5, 0.5), "body untouched");
+        // The fade is short (≈ 2 ms) and monotonic.
+        let fade = &out_only[44_100 - 200..];
+        assert!(fade.windows(2).all(|w| w[1] <= w[0]));
+        assert_eq!(out_only[44_100 - 200], 0.5, "fade starts within the last ~2 ms");
+        // Default for sampler channels is Out only.
+        assert_eq!(DeclickMode::default(), DeclickMode::OutOnly);
+    }
+
     #[test]
     fn extreme_pitch_does_not_hang() {
-        let s = Sampler { sample: Arc::new(SampleData::mono(vec![0.1; 1000], 44_100)) };
+        let s = Sampler { sample: Arc::new(SampleData::mono(vec![0.1; 1000], 44_100)), declick: DeclickMode::None };
         assert!(!run(&s, ctx(119, 48.0, 44_100.0)).is_empty());
         assert!(run(&s, ctx(12, -48.0, 44_100.0)).len() > 1000);
     }

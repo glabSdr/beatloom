@@ -1,6 +1,6 @@
 //! Right-hand panel: settings of the selected channel.
 
-use beatloom_core::model::{ChannelKind, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
+use beatloom_core::model::{ChannelKind, DeclickMode, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
 use beatloom_core::time::{note_name, PITCH_MAX, PITCH_MIN};
 use dioxus::prelude::*;
 
@@ -72,6 +72,15 @@ pub fn ChannelSettings() -> Element {
                             if w.is_empty() { s.notify("Samples reloaded", false) } else { s.notify(w.join("; "), true) }
                         },
                         "Reload"
+                    }
+                }
+                div { class: "flex items-center justify-between gap-2",
+                    Label { "Declick" }
+                    Select {
+                        class: "h-7 w-36",
+                        value: ch.declick.id().to_string(),
+                        options: DeclickMode::ALL.iter().map(|m| (m.id().to_string(), m.label().to_string())).collect::<Vec<_>>(),
+                        onchange: move |v: String| if let Some(m) = DeclickMode::ALL.iter().copied().find(|m| m.id() == v) { edit(Box::new(move |c| c.declick = m)) },
                     }
                 }
                 p { class: "text-[11px] text-muted-foreground", "Pick a file in the browser and press “→ Selected” to assign it." }

@@ -284,7 +284,7 @@ impl Engine {
     }
 
     fn audition(&mut self, s: Option<Arc<SampleData>>) {
-        let old = std::mem::replace(&mut self.preview.sampler, s.map(|sample| Sampler { sample }));
+        let old = std::mem::replace(&mut self.preview.sampler, s.map(|sample| Sampler { sample, declick: crate::model::DeclickMode::OutOnly }));
         if let Some(old) = old {
             self.dispose(Garbage::Sample(old.sample));
         }

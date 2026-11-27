@@ -101,6 +101,39 @@ impl SynthPreset {
     }
 }
 
+/// Sampler edge fades against clicks (FL Studio "Sampler Channel Settings" › Declicking).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclickMode {
+    /// Hard sample edges.
+    None,
+    /// Fade out the last ~2 ms only; keeps the attack intact (default).
+    #[default]
+    OutOnly,
+    /// Fade in the first ~2 ms and fade out the last ~2 ms.
+    Generic,
+}
+
+impl DeclickMode {
+    pub const ALL: [DeclickMode; 3] = [DeclickMode::None, DeclickMode::OutOnly, DeclickMode::Generic];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            DeclickMode::None => "none",
+            DeclickMode::OutOnly => "out_only",
+            DeclickMode::Generic => "generic",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DeclickMode::None => "None",
+            DeclickMode::OutOnly => "Out only",
+            DeclickMode::Generic => "Generic (in + out)",
+        }
+    }
+}
+
 /// The small fixed parameter set every synth preset exposes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SynthParams {
@@ -157,6 +190,9 @@ pub struct Channel {
     pub choke_group: u8,
     #[serde(default = "default_poly")]
     pub polyphony: u8,
+    /// Sampler edge fades (ignored by synth channels).
+    #[serde(default)]
+    pub declick: DeclickMode,
     /// Root key: the note that plays the sample (or synth) at its native pitch. MIDI, C4 = 60.
     #[serde(default = "default_root")]
     pub root_note: u8,
@@ -189,6 +225,7 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            declick: DeclickMode::OutOnly,
             root_note: ROOT_PITCH,
             missing: false,
         }
@@ -207,6 +244,7 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            declick: DeclickMode::OutOnly,
             root_note: ROOT_PITCH,
             missing: false,
         }

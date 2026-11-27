@@ -98,7 +98,7 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
             let instrument = match &c.kind {
                 ChannelKind::Synth { preset, params } => InstrumentSlot::Synth(SynthInstrument { preset: *preset, params: *params }),
                 ChannelKind::Sampler { path } => match (c.missing, lib.get(path)) {
-                    (false, Some(sample)) => InstrumentSlot::Sampler(Sampler { sample }),
+                    (false, Some(sample)) => InstrumentSlot::Sampler(Sampler { sample, declick: c.declick }),
                     _ => InstrumentSlot::Silent,
                 },
             };
