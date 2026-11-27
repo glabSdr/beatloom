@@ -602,6 +602,25 @@ impl Pattern {
         self.notes.iter().filter(move |n| n.channel != ch)
     }
 
+    /// Quantize channel `ch`'s notes to `grid` ticks (FL Piano roll › Tools: Quick quantize /
+    /// Quantize start times / Quantize strength). Each start moves `strength` (0..1) of the way
+    /// to the nearest grid line; unless `starts_only`, lengths are quantized the same way
+    /// (never below one grid step).
+    pub fn quantize(&mut self, ch: ChannelId, grid: u32, strength: f32, starts_only: bool) {
+        if grid == 0 {
+            return;
+        }
+        let k = if strength.is_finite() { strength.clamp(0.0, 1.0) as f64 } else { 1.0 };
+        let towards = |v: u32, target: u32| (v as f64 + (target as f64 - v as f64) * k).round().max(0.0) as u32;
+        let nearest = |v: u32| ((v as f64 / grid as f64).round() as u32) * grid;
+        for n in self.notes.iter_mut().filter(|n| n.channel == ch) {
+            n.start = towards(n.start, nearest(n.start));
+            if !starts_only {
+                n.length = towards(n.length, nearest(n.length).max(grid)).max(1);
+            }
+        }
+    }
+
     /// FL "Fill each N steps": turn on every `n`-th step of channel `ch` (from the first),
     /// turn the others off. Steps that stay on keep their values.
     pub fn fill_each(&mut self, ch: ChannelId, n: u32) {
@@ -1224,6 +1243,36 @@ mod tests {
         let g: Vec<(ChannelId, u8)> = p.ghost_notes(1).map(|n| (n.channel, n.pitch)).collect();
         assert_eq!(g, vec![(2, 64), (3, 67)]);
         assert_eq!(p.ghost_notes(9).count(), 3);
+    }
+
+    /// gap-36: quantize notes of one channel to a grid (FL Piano roll › Tools › Quantize).
+    #[test]
+    fn quantize_notes() {
+        let mk = || {
+            let mut p = Pattern::new(1, "x");
+            p.notes.push(Note { channel: 1, start: 30, length: 20, ..Note::default() });
+            p.notes.push(Note { channel: 1, start: 50, length: 40, ..Note::default() });
+            p.notes.push(Note { channel: 2, start: 31, length: 5, ..Note::default() });
+            p
+        };
+        // Quick quantize: starts and lengths to the grid (1/16 = 24 ticks).
+        let mut p = mk();
+        p.quantize(1, 24, 1.0, false);
+        let got: Vec<(u32, u32)> = p.notes.iter().map(|n| (n.start, n.length)).collect();
+        assert_eq!(got, vec![(24, 24), (48, 48), (31, 5)], "nearest grid line; other channels untouched");
+        // Start times only.
+        let mut p = mk();
+        p.quantize(1, 24, 1.0, true);
+        assert_eq!((p.notes[0].start, p.notes[0].length), (24, 20));
+        // Strength 50 %: half-way towards the grid.
+        let mut p = mk();
+        p.quantize(1, 24, 0.5, true);
+        assert_eq!(p.notes[0].start, 27);
+        assert_eq!(p.notes[1].start, 49);
+        // Grid 0 is a no-op.
+        let mut p = mk();
+        p.quantize(1, 0, 1.0, false);
+        assert_eq!(p.notes, mk().notes);
     }
 
     #[test]

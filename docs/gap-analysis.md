@@ -229,7 +229,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 33 | Porta notes (PR "How portamento notes work") | Glide between consecutive notes | MISSING | not found | — | P2 | M |
 | 34 | Ghost channels (PR "Ghost Notes"; PRM View) | Other channels' notes shown greyed out | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-34)` on `missing-closure`.** `model.rs` `Pattern::ghost_notes`; `piano_roll.rs` draws them grey and non-interactive behind the channel's own notes, with a Ghosts switch (on by default). Test: `model::tests::ghost_notes_are_other_channels`. | None in logic. The look is visual: §9 M34. | P1 | S |
 | 35 | Multi-select, copy/paste, duplicate (PR "Selecting…", "Copy & Paste", "Duplicate selection") | Lasso, Ctrl+C/V, Ctrl+B | MISSING | `piano_roll.rs:65` holds a single `selected` index | — | P1 | M |
-| 36 | Quantize (PRM Tools) | Quick quantize, quantize start times, Quantizer dialog | MISSING | not found | — | P1 | S |
+| 36 | Quantize (PRM Tools) | Quick quantize, quantize start times, Quantizer dialog | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-36)` on `missing-closure`.** `model.rs` `Pattern::quantize(ch, grid, strength, starts_only)`; `piano_roll.rs` Quantize (starts and lengths) and Q starts buttons using the snap grid (1/16 when snap is None), plus a strength selector (100/75/50/25 %). Test: `model::tests::quantize_notes` (nearest grid, starts only, 50 % strength, other channels untouched, grid 0 no-op). | None in logic. UI: §9 M36. | P1 | S |
 | 37 | Chop / Strum / Arpeggiate (PRM Tools) | Note-transform tools | MISSING | not found | — | P2 | M |
 | 38 | Scale highlighting / Stamp (PRM View › Helpers; toolbar Stamp) | Scale guides and chord stamping | MISSING | black-key shading only (`piano_roll.rs:29-50`) | — | P2 | S |
 | 39 | Event editor (PR "Event Editor") | Velocity, pan, pitch, cutoff lanes | MISSING | not found | — | P2 | M |
@@ -399,6 +399,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M25. Load a drum break and press Auto: the slice count roughly matches the hits. Turn on Slice map and play C4, C#4, D4… (root C4): each key plays one hit. Press Chop → pattern: the pattern now holds one note per slice and plays the break back. Change BPM: the hits follow the new tempo (each slice keeps its own length).
 - M13. Select Kick and press Fill each 4: steps 1, 5, 9 and 13 light up and every other step clears. Press 2: every other step is on.
 - M34. In the starter project, open the piano roll on Keys: the Bass notes show as faint grey bars that can't be clicked or dragged. Turn Ghosts off and they disappear.
+- M36. Draw notes off-grid with Alt held, set Snap to 1/8 and press Quantize: the notes jump to the 1/8 grid and their lengths become whole eighths. Undo-free check: draw again, choose 50 % and Q starts: the starts move half-way and the lengths are unchanged.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 

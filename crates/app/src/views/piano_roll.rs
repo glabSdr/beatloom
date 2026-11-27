@@ -66,6 +66,7 @@ pub fn PianoRoll() -> Element {
     let mut last_len = use_signal(|| 24u32);
     let mut moved = use_signal(|| false);
     let mut show_ghosts = use_signal(|| true);
+    let mut q_strength = use_signal(|| 100u32);
 
     let (notes, pat_bars, ch_name) = {
         let p = s.project.read();
@@ -114,6 +115,13 @@ pub fn PianoRoll() -> Element {
                     onchange: move |v: String| if let Ok(t) = v.parse() { ui.write().snap = t } }
                 Label { "Zoom" }
                 div { class: "w-24 shrink-0", Slider { min: 0.4, max: 3.0, step: 0.1, value: zoom(), oninput: move |v| zoom.set(v) } }
+                Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Quantize starts and lengths of this channel's notes to the snap grid",
+                    onclick: move |_| { let g = if snap > 1 { snap } else { 24 }; let k = q_strength() as f32 / 100.0; s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.quantize(ch_id, g, k, false) }) }, "Quantize" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Quantize start times only",
+                    onclick: move |_| { let g = if snap > 1 { snap } else { 24 }; let k = q_strength() as f32 / 100.0; s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.quantize(ch_id, g, k, true) }) }, "Q starts" }
+                Select { class: "h-7 w-20", value: q_strength().to_string(), title: "Quantize strength",
+                    options: [100u32, 75, 50, 25].iter().map(|v| (v.to_string(), format!("{v}%"))).collect::<Vec<_>>(),
+                    onchange: move |v: String| if let Ok(x) = v.parse() { q_strength.set(x) } }
                 Label { "Ghosts" }
                 Switch { checked: show_ghosts(), title: "Show other channels' notes (ghost channels)", onchange: move |v| show_ghosts.set(v) }
                 Label { "New velocity" }
