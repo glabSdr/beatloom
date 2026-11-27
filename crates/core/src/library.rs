@@ -91,10 +91,92 @@ impl SampleLibrary {
     }
 }
 
+/// Substring match where `*` matches any run of characters: the pieces between `*`
+/// must occur in `text` in order (e.g. `h*open` matches `hat_open.ogg`).
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let mut pos = 0;
+    for part in pattern.split('*').filter(|p| !p.is_empty()) {
+        match text[pos..].find(part) {
+            Some(at) => pos += at + part.len(),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Does a file name match a browser query? Terms separated by spaces must all match (AND);
+/// `a|b` matches either (OR); a leading `-` excludes (NOT); `*` is a wildcard.
+pub fn query_matches(query: &str, name: &str) -> bool {
+    let name = name.to_lowercase();
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    !terms.is_empty()
+        && terms.iter().all(|t| match t.strip_prefix('-') {
+            Some(neg) if !neg.is_empty() => !neg.split('|').any(|alt| glob_match(alt, &name)),
+            _ => t.split('|').any(|alt| !alt.is_empty() && glob_match(alt, &name)),
+        })
+}
+
+/// Browser search (FL "Browser" › Search): find supported audio files under `root` whose
+/// names match `query` (see [`query_matches`]). Skips hidden entries; depth ≤ 12; at most `limit`.
+pub fn search_samples(root: &Path, query: &str, limit: usize) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if query.trim().is_empty() {
+        return out;
+    }
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = e.path();
+            if path.is_dir() {
+                if depth < 12 {
+                    stack.push((path, depth + 1));
+                }
+            } else if crate::sample::is_supported(&path) && query_matches(query, &name) {
+                out.push(path);
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Channel;
+
+    /// gap-57: browser search — recursive, case-insensitive, wildcards, AND / OR (|) / NOT (-).
+    #[test]
+    fn search_samples_by_name() {
+        let root = std::env::temp_dir().join(format!("beatloom-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in ["drums/Kick 808.wav", "drums/kick acoustic.flac", "drums/Snare 808.wav", "drums/deep/hat_open.ogg", "fx/riser.mp3", "notes.txt", ".hidden/kick.wav"] {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+        }
+        let names = |q: &str| -> Vec<String> {
+            let mut v: Vec<String> = search_samples(&root, q, 100).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names("kick"), vec!["Kick 808.wav", "kick acoustic.flac"], "case-insensitive, recursive, audio only, no hidden");
+        assert_eq!(names("808 kick"), vec!["Kick 808.wav"], "AND");
+        assert_eq!(names("kick|snare 808"), vec!["Kick 808.wav", "Snare 808.wav"], "OR within a term");
+        assert_eq!(names("kick -808"), vec!["kick acoustic.flac"], "NOT");
+        assert_eq!(names("h*open"), vec!["hat_open.ogg"], "wildcard, found in a sub-sub-folder");
+        assert!(names("").is_empty() && names("txt").is_empty());
+        assert_eq!(search_samples(&root, "8", 1).len(), 1, "result limit");
+    }
 
     #[test]
     fn missing_sample_marks_channel_but_loads() {

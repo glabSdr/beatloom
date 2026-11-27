@@ -93,6 +93,30 @@ pub fn Browser() -> Element {
         st.save();
     };
     let parent = Path::new(&folder2).parent().map(Path::to_path_buf);
+    // Search (FL Browser › Search): words = AND, a|b = OR, -word = NOT, * = wildcard.
+    let mut query = use_signal(String::new);
+    let mut results = use_signal(|| None::<Vec<PathBuf>>);
+    let run_search = move |_| {
+        let q = query.peek().trim().to_string();
+        if q.is_empty() {
+            results.set(None);
+            return;
+        }
+        let root = PathBuf::from(settings.peek().browser_folder.clone().unwrap_or_else(|| home_dir().display().to_string()));
+        spawn(async move {
+            let found = background(move || beatloom_core::library::search_samples(&root, &q, 500)).await;
+            results.set(Some(found));
+        });
+    };
+    let mut audition = move |p: PathBuf| {
+        selected.set(Some(p.clone()));
+        spawn(async move {
+            match load_sample(s, p).await {
+                Ok(d) => { let mut a = s.audio; a.write().send(Command::Audition(Some(d))); }
+                Err(err) => s.notify(err, true),
+            }
+        });
+    };
 
     rsx! {
         aside { class: "w-64 shrink-0 flex flex-col border-r bg-card/50",
@@ -111,7 +135,44 @@ pub fn Browser() -> Element {
                         if p.is_dir() { go(p) } else { s.notify(format!("Not a folder: {}", p.display()), true) }
                     },
                 }
+                Input {
+                    class: "h-7 text-xs",
+                    value: query(),
+                    placeholder: "Search (Enter) — kick 808, kick|snare, -loop, h*open",
+                    oninput: move |v: String| { if v.trim().is_empty() { results.set(None); } query.set(v) },
+                    onenter: run_search,
+                }
             }
+            if let Some(found) = results() {
+                div { class: "flex-1 overflow-y-auto py-1 text-sm",
+                    div { class: "flex items-center justify-between px-3 pb-1 text-[11px] text-muted-foreground",
+                        span { "{found.len()} result(s)" }
+                        button { class: "hover:text-foreground", onclick: move |_| { results.set(None); query.set(String::new()); }, "✕ clear" }
+                    }
+                    for f in found {
+                        {
+                            let is_sel = selected.read().as_ref() == Some(&f);
+                            let (p1, p2, p3) = (f.clone(), f.clone(), f.clone());
+                            let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                            let full = f.display().to_string();
+                            rsx! {
+                                button {
+                                    key: "{full}",
+                                    class: if is_sel { "flex w-full items-center gap-2 px-3 py-0.5 text-left bg-primary/20 text-foreground" } else { "flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-secondary" },
+                                    title: "{full}",
+                                    draggable: "true",
+                                    onclick: move |_| audition(p1.clone()),
+                                    ondoubleclick: move |_| assign(s, p2.clone(), s.selected_channel()),
+                                    ondragstart: move |_| { let mut ui = s.ui; ui.write().dragged_sample = Some(p3.clone()); },
+                                    ondragend: move |_| { let mut ui = s.ui; ui.write().dragged_sample = None; },
+                                    span { class: "text-accent", "♪" }
+                                    span { class: "truncate", "{name}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
             div { class: "flex-1 overflow-y-auto py-1 text-sm",
                 if let Some(par) = parent {
                     button { class: "flex w-full items-center gap-2 px-3 py-0.5 text-left text-muted-foreground hover:bg-secondary",
@@ -158,6 +219,7 @@ pub fn Browser() -> Element {
                         }
                     },
                 }
+            }
             }
             div { class: "flex gap-1 border-t p-2",
                 Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, class: "flex-1", disabled: selected.read().is_none(),

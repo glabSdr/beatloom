@@ -260,7 +260,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 |---|---|---|---|---|---|---|---|
 | 55 | Audition on click (BR "Preview Player") | Click a sample to preview it | IMPLEMENTED | `engine.rs:283`; `browser.rs` onclick; `metronome_and_audition_and_preview_note` | The UI click path needs §9 B1 | P0 | — |
 | 56 | Tags (BR "Tags") | Tag files and filter by tag | MISSING | not found | — | P2 | M |
-| 57 | Search (BR "Search") | Find with wildcards and AND/OR/NOT | MISSING | `browser.rs` lists one folder only | No search, not even by filename | P1 | S |
+| 57 | Search (BR "Search") | Find with wildcards and AND/OR/NOT | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-57)` on `missing-closure`.** `library.rs` `search_samples` (recursive, hidden entries skipped, depth ≤ 12, limit) and `query_matches` (spaces = AND, `a|b` = OR, `-x` = NOT, `*` wildcard, case-insensitive); `browser.rs` search box (Enter runs it in the background), results list with click to audition, double-click to assign and drag to the rack. Test: `library::tests::search_samples_by_name`. | None in logic. No F2/F3 previous/next hotkeys. UI: §9 M57. | P1 | S |
 
 ### 7.6 Transport & project
 
@@ -401,6 +401,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M34. In the starter project, open the piano roll on Keys: the Bass notes show as faint grey bars that can't be clicked or dragged. Turn Ghosts off and they disappear.
 - M36. Draw notes off-grid with Alt held, set Snap to 1/8 and press Quantize: the notes jump to the 1/8 grid and their lengths become whole eighths. Undo-free check: draw again, choose 50 % and Q starts: the starts move half-way and the lengths are unchanged.
 - M47. Put clips on tracks 1–3 and play in SONG mode. Click M on track 2: its clips dim and fall silent. Click S on track 3: only track 3 plays. Clear the solo: tracks 1 and 3 play again.
+- M57. In the browser search box, type `kick -loop` and press Enter: matching kicks from all sub-folders are listed. Click one to audition it, double-click to assign it, or drag it onto the rack. Press ✕ clear to return to the folder view.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 
