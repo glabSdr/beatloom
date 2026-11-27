@@ -65,6 +65,7 @@ pub fn PianoRoll() -> Element {
     let mut selected = use_signal(|| None::<usize>);
     let mut last_len = use_signal(|| 24u32);
     let mut moved = use_signal(|| false);
+    let mut show_ghosts = use_signal(|| true);
 
     let (notes, pat_bars, ch_name) = {
         let p = s.project.read();
@@ -73,6 +74,12 @@ pub fn PianoRoll() -> Element {
             .map(|pt| pt.notes.iter().copied().enumerate().filter(|(_, n)| n.channel == ch_id).collect())
             .unwrap_or_default();
         (notes, p.pattern(pat_id).map(|p| p.bars()).unwrap_or(1), p.channel(ch_id).map(|c| c.name.clone()).unwrap_or_default())
+    };
+    // Ghost channels: the other channels' notes, greyed out and not editable.
+    let ghosts: Vec<Note> = if show_ghosts() {
+        s.project.read().pattern(pat_id).map(|pt| pt.ghost_notes(ch_id).copied().collect()).unwrap_or_default()
+    } else {
+        Vec::new()
     };
     let channels: Vec<(String, String)> = s.project.read().channels.iter().map(|c| (c.id.to_string(), c.name.clone())).collect();
     let show_bars = pat_bars + 1;
@@ -107,6 +114,8 @@ pub fn PianoRoll() -> Element {
                     onchange: move |v: String| if let Ok(t) = v.parse() { ui.write().snap = t } }
                 Label { "Zoom" }
                 div { class: "w-24 shrink-0", Slider { min: 0.4, max: 3.0, step: 0.1, value: zoom(), oninput: move |v| zoom.set(v) } }
+                Label { "Ghosts" }
+                Switch { checked: show_ghosts(), title: "Show other channels' notes (ghost channels)", onchange: move |v| show_ghosts.set(v) }
                 Label { "New velocity" }
                 div { class: "w-24 shrink-0", Slider { min: 0.05, max: 1.0, step: 0.05, value: new_vel as f64, oninput: move |v: f64| ui.write().new_note_velocity = v as f32 } }
                 if let (Some(n), Some(idx)) = (sel_note, selected()) {
@@ -206,6 +215,13 @@ pub fn PianoRoll() -> Element {
                         },
                         onmouseleave: move |_| drag.set(Drag::None),
                         oncontextmenu: move |e: MouseEvent| e.prevent_default(),
+                        for (gi, g) in ghosts.iter().enumerate() {
+                            div {
+                                key: "ghost-{gi}",
+                                class: "pointer-events-none absolute rounded-[3px] border border-white/20 bg-white/15",
+                                style: "left: {g.start as f64 * px}px; top: {(PITCH_MAX - g.pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H + 1.0}px; width: {(g.length as f64 * px).max(3.0)}px; height: {ROW_H - 2.0}px;",
+                            }
+                        }
                         for (idx, n) in notes.clone() {
                             {
                                 let left = n.start as f64 * px;

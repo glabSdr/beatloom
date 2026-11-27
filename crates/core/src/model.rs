@@ -597,6 +597,11 @@ impl Pattern {
         }
     }
 
+    /// Notes of every channel except `ch`: drawn as "ghost notes" in the piano roll (FL Ghost channels).
+    pub fn ghost_notes(&self, ch: ChannelId) -> impl Iterator<Item = &Note> {
+        self.notes.iter().filter(move |n| n.channel != ch)
+    }
+
     /// FL "Fill each N steps": turn on every `n`-th step of channel `ch` (from the first),
     /// turn the others off. Steps that stay on keep their values.
     pub fn fill_each(&mut self, ch: ChannelId, n: u32) {
@@ -1207,6 +1212,18 @@ mod tests {
         p.set_length_steps(12);
         p.fill_each(7, 8);
         assert_eq!((0..12).filter(|&i| p.step(7, i).on).collect::<Vec<_>>(), vec![0, 8], "respects odd lengths");
+    }
+
+    /// gap-34: ghost notes are the other channels' notes in the same pattern.
+    #[test]
+    fn ghost_notes_are_other_channels() {
+        let mut p = Pattern::new(1, "x");
+        p.notes.push(Note { channel: 1, pitch: 60, ..Note::default() });
+        p.notes.push(Note { channel: 2, pitch: 64, ..Note::default() });
+        p.notes.push(Note { channel: 3, pitch: 67, ..Note::default() });
+        let g: Vec<(ChannelId, u8)> = p.ghost_notes(1).map(|n| (n.channel, n.pitch)).collect();
+        assert_eq!(g, vec![(2, 64), (3, 67)]);
+        assert_eq!(p.ghost_notes(9).count(), 3);
     }
 
     #[test]

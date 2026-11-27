@@ -227,7 +227,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 31 | Snap with Alt bypass (PRM "Snap"; PR "Moving & resizing notes") | Snap to Main, Line, Cell, steps, beats, bar…; Alt sets no snap | NEEDS-MANUAL-CHECK | `piano_roll.rs:11` (1/4, 1/8, 1/16, 1/32, None), `:154`, `:175` (Alt) | No triplet, beat, bar or cell snap | P1 | S |
 | 32 | Slide notes (PR "How slide notes work") | Overlapping slide note glides pitch | MISSING | not found | — | P2 | M |
 | 33 | Porta notes (PR "How portamento notes work") | Glide between consecutive notes | MISSING | not found | — | P2 | M |
-| 34 | Ghost channels (PR "Ghost Notes"; PRM View) | Other channels' notes shown greyed out | MISSING | `piano_roll.rs:73` filters to the selected channel only | — | P1 | S |
+| 34 | Ghost channels (PR "Ghost Notes"; PRM View) | Other channels' notes shown greyed out | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-34)` on `missing-closure`.** `model.rs` `Pattern::ghost_notes`; `piano_roll.rs` draws them grey and non-interactive behind the channel's own notes, with a Ghosts switch (on by default). Test: `model::tests::ghost_notes_are_other_channels`. | None in logic. The look is visual: §9 M34. | P1 | S |
 | 35 | Multi-select, copy/paste, duplicate (PR "Selecting…", "Copy & Paste", "Duplicate selection") | Lasso, Ctrl+C/V, Ctrl+B | MISSING | `piano_roll.rs:65` holds a single `selected` index | — | P1 | M |
 | 36 | Quantize (PRM Tools) | Quick quantize, quantize start times, Quantizer dialog | MISSING | not found | — | P1 | S |
 | 37 | Chop / Strum / Arpeggiate (PRM Tools) | Note-transform tools | MISSING | not found | — | P2 | M |
@@ -398,6 +398,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M22. Load a short sustained sample (an organ or string hit), set Loop = Forward with points at 20 % and 80 %, and draw a 2-bar note: it sustains for the full note and stops after the release. Switch to Ping-pong: the timbre audibly sweeps back and forth. Steps on that channel each last one step.
 - M25. Load a drum break and press Auto: the slice count roughly matches the hits. Turn on Slice map and play C4, C#4, D4… (root C4): each key plays one hit. Press Chop → pattern: the pattern now holds one note per slice and plays the break back. Change BPM: the hits follow the new tempo (each slice keeps its own length).
 - M13. Select Kick and press Fill each 4: steps 1, 5, 9 and 13 light up and every other step clears. Press 2: every other step is on.
+- M34. In the starter project, open the piano roll on Keys: the Bass notes show as faint grey bars that can't be clicked or dragged. Turn Ghosts off and they disappear.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 
