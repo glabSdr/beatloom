@@ -1,6 +1,6 @@
 //! Right-hand panel: settings of the selected channel.
 
-use beatloom_core::model::{ChannelKind, DeclickMode, LoopMode, StretchMode, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
+use beatloom_core::model::{ChannelKind, DeclickMode, LfoShape, LoopMode, StretchMode, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
 use beatloom_core::time::{note_name, PITCH_MAX, PITCH_MIN};
 use dioxus::prelude::*;
 
@@ -241,6 +241,33 @@ pub fn ChannelSettings() -> Element {
                         oninput: move |v: f64| edit(Box::new(move |c| c.filter.env.sustain = v as f32)) }
                     Param { label: "Env release", value: ch.filter.env.release as f64, min: 0.0, max: 4.0, step: 0.001, unit: " s",
                         oninput: move |v: f64| edit(Box::new(move |c| c.filter.env.release = v as f32)) }
+                }
+            }
+            div { class: "flex flex-col gap-2 rounded-md border p-2",
+                div { class: "flex items-center justify-between gap-2",
+                    Label { "LFO" }
+                    Switch { checked: ch.lfo.enabled, title: "Low-frequency oscillator", onchange: move |v: bool| edit(Box::new(move |c| c.lfo.enabled = v)) }
+                }
+                if ch.lfo.enabled {
+                    div { class: "flex items-center justify-between gap-2",
+                        Label { "Shape" }
+                        Select { class: "h-7 w-28", value: format!("{:?}", ch.lfo.shape),
+                            options: vec![("Sine".to_string(), "Sine".to_string()), ("Triangle".to_string(), "Triangle".to_string()), ("Square".to_string(), "Square".to_string())],
+                            onchange: move |v: String| {
+                                let sh = match v.as_str() { "Triangle" => LfoShape::Triangle, "Square" => LfoShape::Square, _ => LfoShape::Sine };
+                                edit(Box::new(move |c| c.lfo.shape = sh))
+                            } }
+                    }
+                    Param { label: "Rate", value: ch.lfo.rate_hz as f64, min: 0.05, max: 20.0, step: 0.05, unit: " Hz",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.lfo.rate_hz = v as f32)) }
+                    Param { label: "→ Volume", value: ch.lfo.volume as f64, min: 0.0, max: 1.0, step: 0.01, unit: "",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.lfo.volume = v as f32)) }
+                    Param { label: "→ Pan", value: ch.lfo.pan as f64, min: 0.0, max: 1.0, step: 0.01, unit: "",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.lfo.pan = v as f32)) }
+                    Param { label: "→ Cutoff", value: ch.lfo.cutoff as f64, min: 0.0, max: 1.0, step: 0.01, unit: "",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.lfo.cutoff = v as f32)) }
+                    Param { label: "→ Pitch", value: ch.lfo.pitch as f64, min: 0.0, max: 12.0, step: 0.05, unit: " st",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.lfo.pitch = v as f32)) }
                 }
             }
             div { class: "flex flex-col gap-2 rounded-md border p-2",

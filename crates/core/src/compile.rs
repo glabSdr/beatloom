@@ -54,6 +54,7 @@ pub struct ChannelRt {
     pub porta: bool,
     pub slide_secs: f32,
     pub filter: crate::model::FilterOpts,
+    pub lfo: crate::model::LfoOpts,
     /// Static volume / pan / audibility (automation recomputes the gains from these).
     pub volume: f32,
     pub pan: f32,
@@ -171,6 +172,7 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                 porta: c.porta,
                 slide_secs: c.slide_time,
                 filter: c.filter,
+                lfo: c.lfo,
                 volume: c.volume,
                 pan: c.pan,
                 audible,

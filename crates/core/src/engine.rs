@@ -109,6 +109,9 @@ struct Voice {
     /// Filter envelope and state-variable filter integrators (L ic1, ic2, R ic1, ic2).
     fenv: EnvState,
     svf: [f32; 4],
+    /// Event pan (for the LFO auto-pan) and LFO phase 0..1.
+    pan: f32,
+    lfo_phase: f32,
     state: VoiceState,
 }
 
@@ -398,7 +401,8 @@ impl Engine {
         if filter.enabled {
             fenv.start(&filter.env, self.sr);
         }
-        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, glide, glide_step, fenv, svf: [0.0; 4], state: VoiceState::default() };
+        let pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
+        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, glide, glide_step, fenv, svf: [0.0; 4], pan, lfo_phase: 0.0, state: VoiceState::default() };
         self.song.channels[channel as usize].instrument.start(&mut v.state, &ctx);
     }
 
@@ -523,6 +527,18 @@ impl Engine {
             } else {
                 v.state.pitch_mod = 0.0;
             }
+            // LFO: one value per frame, phase restarted at each note.
+            let lfo = if c.lfo.enabled {
+                let l = lfo_value(c.lfo.shape, v.lfo_phase);
+                v.lfo_phase += c.lfo.rate_hz / self.sr;
+                if v.lfo_phase >= 1.0 {
+                    v.lfo_phase -= 1.0;
+                }
+                v.state.pitch_mod += c.lfo.pitch * l;
+                l
+            } else {
+                0.0
+            };
             let mut f = [0.0f32; 2];
             if !c.instrument.next(&mut v.state, &mut f) {
                 v.active = false;
@@ -530,7 +546,7 @@ impl Engine {
             }
             if c.filter.enabled {
                 let level = v.fenv.next();
-                let fc = c.filter.cutoff_hz(level).clamp(20.0, 0.45 * self.sr);
+                let fc = (c.filter.cutoff_hz(level) * (c.lfo.cutoff * 4.0 * lfo).exp2()).clamp(20.0, 0.45 * self.sr);
                 svf_lowpass(&mut v.svf, &mut f, fc / self.sr, c.filter.resonance);
             }
             let mut g = 1.0;
@@ -541,8 +557,15 @@ impl Engine {
                     v.active = false;
                 }
             }
-            acc[0] += f[0] * c.gain_l * v.pan_l * g;
-            acc[1] += f[1] * c.gain_r * v.pan_r * g;
+            let (mut pl, mut pr) = (v.pan_l, v.pan_r);
+            if c.lfo.enabled {
+                g *= 1.0 - c.lfo.volume * (0.5 - 0.5 * lfo);
+                if c.lfo.pan != 0.0 {
+                    (pl, pr) = crate::compile::pan_gains(1.0, (v.pan + c.lfo.pan * lfo).clamp(-1.0, 1.0));
+                }
+            }
+            acc[0] += f[0] * c.gain_l * pl * g;
+            acc[1] += f[1] * c.gain_r * pr * g;
         }
         let m = self.song.master;
         acc[0] = soft_clip(acc[0] * m);
@@ -570,6 +593,17 @@ impl Engine {
             acc[1] += s;
         }
         acc
+    }
+}
+
+/// LFO waveform value in -1..1 at phase 0..1 (all shapes start at 0 going up, except square).
+#[inline]
+fn lfo_value(shape: crate::model::LfoShape, phase: f32) -> f32 {
+    use crate::model::LfoShape;
+    match shape {
+        LfoShape::Sine => sin01(phase),
+        LfoShape::Triangle => 1.0 - 4.0 * (((phase + 0.25) % 1.0) - 0.5).abs(),
+        LfoShape::Square => if phase < 0.5 { 1.0 } else { -1.0 },
     }
 }
 

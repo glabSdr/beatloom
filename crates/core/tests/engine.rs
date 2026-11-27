@@ -851,3 +851,49 @@ fn sampler_normalize() {
     // Silence stays silent (no division by zero).
     assert_eq!(SampleData::mono(vec![0.0; 10], SR).peak(), 0.0);
 }
+
+/// gap-20: per-channel LFO on volume, pan, cutoff and pitch (FL Instrument › LFO Section).
+#[test]
+fn channel_lfo_targets() {
+    let run = |lfo: Option<LfoOpts>, sample: Arc<SampleData>, filter: bool| {
+        let mut p = plain_sampler();
+        p.master_volume = 0.5;
+        p.channels[0].filter.enabled = filter;
+        p.channels[0].filter.cutoff = 0.6;
+        if let Some(l) = lfo {
+            p.channels[0].lfo = l;
+        }
+        let lib = lib_with("s.wav", sample);
+        let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+        e.play();
+        render(&mut e, SR as usize * 2)
+    };
+    let flat = || Arc::new(SampleData::mono(vec![0.4; SR as usize * 2], SR));
+    let lfo = |f: fn(&mut LfoOpts)| { let mut l = LfoOpts { enabled: true, shape: LfoShape::Sine, rate_hz: 2.0, ..LfoOpts::default() }; f(&mut l); Some(l) };
+    // Volume (tremolo): the level swings between quiet and full.
+    let st = run(lfo(|l| l.volume = 1.0), flat(), false);
+    let l = left(&st);
+    let (lo, hi) = (l[1000..].iter().cloned().fold(f32::MAX, f32::min), peak(&l[1000..]));
+    assert!(hi > 0.19 && lo < 0.02, "tremolo range {lo}..{hi}");
+    // Pan: alternates left and right at the LFO rate (2 Hz → quarter-period at 0.125 s).
+    let st = run(lfo(|l| l.pan = 1.0), flat(), false);
+    let at = |t: f32| { let i = 2 * (t * SR as f32) as usize; (st[i], st[i + 1]) };
+    let (l1, r1) = at(0.125);
+    let (l2, r2) = at(0.375);
+    assert!(r1 > 0.15 && l1 < 0.01 && l2 > 0.15 && r2 < 0.01, "auto-pan: ({l1},{r1}) then ({l2},{r2})");
+    // Pitch (vibrato): the local frequency of a sine rises and falls around 441 Hz.
+    let st = left(&run(lfo(|l| { l.pitch = 2.0; l.rate_hz = 1.0; }), sine_sample(441.0, 2.0), false));
+    let up = zc_rate(&st[(0.2 * SR as f32) as usize..(0.3 * SR as f32) as usize]);
+    let down = zc_rate(&st[(0.7 * SR as f32) as usize..(0.8 * SR as f32) as usize]);
+    assert!(up > 470.0 && down < 415.0, "vibrato: {up} Hz then {down} Hz");
+    // Cutoff (filter on): brightness swings.
+    let st = left(&run(lfo(|l| { l.cutoff = 1.0; l.rate_hz = 1.0; }), noise_sample(), true));
+    let b_open = brightness(&st[(0.2 * SR as f32) as usize..(0.3 * SR as f32) as usize]);
+    let b_closed = brightness(&st[(0.7 * SR as f32) as usize..(0.8 * SR as f32) as usize]);
+    assert!(b_open > b_closed * 1.5, "cutoff LFO: {b_open} vs {b_closed}");
+    // Square shape and disabled LFO.
+    let sq = left(&run(lfo(|l| { l.volume = 1.0; l.shape = LfoShape::Square; }), flat(), false));
+    assert!(sq[(0.1 * SR as f32) as usize] > 0.19 && sq[(0.35 * SR as f32) as usize] < 0.01, "square switches hard");
+    let off = run(Some(LfoOpts { enabled: false, volume: 1.0, ..LfoOpts::default() }), flat(), false);
+    assert_eq!(off, run(None, flat(), false), "disabled = untouched");
+}

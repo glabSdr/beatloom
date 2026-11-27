@@ -169,6 +169,51 @@ impl FilterOpts {
     }
 }
 
+/// LFO waveform (FL "Instrument" tab › LFO Section).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LfoShape {
+    #[default]
+    Sine,
+    Triangle,
+    Square,
+}
+
+/// Per-channel LFO with a depth per target. The phase restarts on every note.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LfoOpts {
+    pub enabled: bool,
+    pub shape: LfoShape,
+    /// Rate in Hz (0.01–40).
+    pub rate_hz: f32,
+    /// Tremolo depth 0..1 (1 = swings to silence).
+    pub volume: f32,
+    /// Auto-pan depth 0..1 (1 = hard left ↔ hard right).
+    pub pan: f32,
+    /// Filter cutoff depth 0..1 (1 = ±4 octaves; needs the filter on).
+    pub cutoff: f32,
+    /// Vibrato depth in semitones (0–12).
+    pub pitch: f32,
+}
+
+impl Default for LfoOpts {
+    fn default() -> Self {
+        LfoOpts { enabled: false, shape: LfoShape::Sine, rate_hz: 4.0, volume: 0.0, pan: 0.0, cutoff: 0.0, pitch: 0.0 }
+    }
+}
+
+impl LfoOpts {
+    fn sanitize(&mut self) {
+        let fin = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.rate_hz = fin(self.rate_hz, 0.01, 40.0, 4.0);
+        self.volume = fin(self.volume, 0.0, 1.0, 0.0);
+        self.pan = fin(self.pan, 0.0, 1.0, 0.0);
+        self.cutoff = fin(self.cutoff, 0.0, 1.0, 0.0);
+        self.pitch = fin(self.pitch, 0.0, 12.0, 0.0);
+    }
+}
+
 /// Sample loop behaviour while a note is held (FL Studio "Sampler Channel Settings" › Playback).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -334,6 +379,9 @@ pub struct Channel {
     /// Low-pass filter with envelope (any channel kind).
     #[serde(default, skip_serializing_if = "is_default_filter")]
     pub filter: FilterOpts,
+    /// LFO (any channel kind).
+    #[serde(default, skip_serializing_if = "is_default_lfo")]
+    pub lfo: LfoOpts,
     /// Root key: the note that plays the sample (or synth) at its native pitch. MIDI, C4 = 60.
     #[serde(default = "default_root")]
     pub root_note: u8,
@@ -347,6 +395,9 @@ fn one() -> f32 {
 }
 fn default_poly() -> u8 {
     DEFAULT_POLYPHONY
+}
+fn is_default_lfo(l: &LfoOpts) -> bool {
+    *l == LfoOpts::default()
 }
 fn is_default_filter(f: &FilterOpts) -> bool {
     *f == FilterOpts::default()
@@ -389,6 +440,7 @@ impl Channel {
             declick: DeclickMode::OutOnly,
             sample: SampleOpts::default(),
             filter: FilterOpts::default(),
+            lfo: LfoOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
         }
@@ -415,6 +467,7 @@ impl Channel {
             declick: DeclickMode::OutOnly,
             sample: SampleOpts::default(),
             filter: FilterOpts::default(),
+            lfo: LfoOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
         }
@@ -438,6 +491,7 @@ impl Channel {
         self.root_note = self.root_note.clamp(PITCH_MIN, PITCH_MAX);
         self.sample.sanitize();
         self.filter.sanitize();
+        self.lfo.sanitize();
         self.swing_mix = if self.swing_mix.is_finite() { self.swing_mix.clamp(0.0, 1.0) } else { 1.0 };
         self.slide_time = if self.slide_time.is_finite() { self.slide_time.clamp(0.0, 5.0) } else { 0.1 };
         if let ChannelKind::Synth { params, .. } = &mut self.kind {
