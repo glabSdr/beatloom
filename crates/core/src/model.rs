@@ -182,6 +182,17 @@ pub enum LoopMode {
     PingPong,
 }
 
+/// How the sampler changes pitch and length (FL "Time stretching / Pitch shifting" › Mode).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StretchMode {
+    /// Pitch and speed move together (classic resampling).
+    #[default]
+    Resample,
+    /// Pitch and length are independent (granular overlap-add).
+    Stretch,
+}
+
 /// Sampler playback options (FL Studio "Sampler Channel Settings"). Ignored by synth channels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -199,11 +210,14 @@ pub struct SampleOpts {
     pub slices: Vec<f32>,
     /// Slice map: note `root + n` plays slice `n` at native speed (FL "Slice map").
     pub slice_map: bool,
+    pub stretch: StretchMode,
+    /// Fit the sample to this many beats at the project tempo (0 = native length).
+    pub stretch_beats: f32,
 }
 
 impl Default for SampleOpts {
     fn default() -> Self {
-        SampleOpts { reverse: false, start: 0.0, loop_mode: LoopMode::Off, loop_start: 0.0, loop_end: 1.0, slices: Vec::new(), slice_map: false }
+        SampleOpts { reverse: false, start: 0.0, loop_mode: LoopMode::Off, loop_start: 0.0, loop_end: 1.0, slices: Vec::new(), slice_map: false, stretch: StretchMode::Resample, stretch_beats: 0.0 }
     }
 }
 
@@ -224,6 +238,7 @@ impl SampleOpts {
             self.slices.insert(0, 0.0);
         }
         self.slices.truncate(128);
+        self.stretch_beats = if self.stretch_beats.is_finite() { self.stretch_beats.clamp(0.0, 256.0) } else { 0.0 };
     }
 
     /// True when notes pick slices instead of pitches.

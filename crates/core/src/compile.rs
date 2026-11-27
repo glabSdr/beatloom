@@ -102,7 +102,15 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
             let instrument = match &c.kind {
                 ChannelKind::Synth { preset, params } => InstrumentSlot::Synth(SynthInstrument { preset: *preset, params: *params }),
                 ChannelKind::Sampler { path } => match (c.missing, lib.get(path)) {
-                    (false, Some(sample)) => InstrumentSlot::Sampler(Sampler { sample, declick: c.declick, opts: c.sample.clone(), root: c.root_note }),
+                    (false, Some(sample)) => {
+                        // Tempo sync: fit the sample to N beats at the project tempo.
+                        let speed = if c.sample.stretch_beats > 0.0 {
+                            sample.duration_secs() / (c.sample.stretch_beats as f64 * 60.0 / clamp_bpm(project.bpm))
+                        } else {
+                            1.0
+                        };
+                        InstrumentSlot::Sampler(Sampler { sample, declick: c.declick, opts: c.sample.clone(), root: c.root_note, speed })
+                    }
                     _ => InstrumentSlot::Silent,
                 },
             };

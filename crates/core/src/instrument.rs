@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::envelope::{Adsr, EnvState};
-use crate::model::{DeclickMode, LoopMode, SampleOpts, SynthParams};
+use crate::model::{DeclickMode, LoopMode, SampleOpts, StretchMode, SynthParams};
 use crate::sample::SampleData;
 use crate::synth::SynthInstrument;
 use crate::time::ROOT_PITCH;
@@ -33,6 +33,12 @@ pub struct VoiceState {
     pub pos: f64,
     /// Sampler stop position (end of the sample or of the played slice).
     pub end: f64,
+    /// Stretch mode: granular playback state (grain anchors, grain age, half-grain length, source speed).
+    pub granular: bool,
+    pub gs: [f64; 2],
+    pub ga: f64,
+    pub gh: f64,
+    pub speed: f64,
     pub rate: f64,
     /// Oscillator phases 0..1.
     pub phase: [f32; 4],
@@ -76,12 +82,71 @@ pub struct Sampler {
     pub opts: SampleOpts,
     /// Channel root key (slice map: root plays slice 0).
     pub root: u8,
+    /// Time factor: source seconds per output second (tempo sync "fit to beats"); 1 = native.
+    pub speed: f64,
 }
+
+/// Grain length for [`StretchMode::Stretch`] (two grains overlap by half).
+pub const GRAIN_SECS: f32 = 0.06;
 
 impl Sampler {
     /// A sampler with default options (forward, whole sample).
     pub fn new(sample: Arc<SampleData>, declick: DeclickMode) -> Self {
-        Sampler { sample, declick, opts: SampleOpts::default(), root: ROOT_PITCH }
+        Sampler { sample, declick, opts: SampleOpts::default(), root: ROOT_PITCH, speed: 1.0 }
+    }
+
+    /// Interpolated stereo frame at fractional playback position `p` (silence outside).
+    #[inline]
+    fn read(&self, p: f64, frames: usize) -> (f32, f32) {
+        if p < 0.0 {
+            return (0.0, 0.0);
+        }
+        let i = p as usize;
+        let f = (p - i as f64) as f32;
+        let (l0, r0) = self.frame_at(i, frames);
+        let (l1, r1) = self.frame_at(i + 1, frames);
+        (l0 + (l1 - l0) * f, r0 + (r1 - r0) * f)
+    }
+
+    /// Stretch mode: two Hann-windowed grains, 50 % overlap (the windows sum to 1). The source
+    /// position moves at `speed`; each grain reads from where the source was when it began, at the
+    /// pitch rate. Loops wrap the source position (forward).
+    fn next_granular(&self, v: &mut VoiceState, out: &mut [f32; 2]) -> bool {
+        let frames = self.sample.frames();
+        if v.pos >= v.end || v.pos as usize >= frames || v.env.is_done() {
+            return false;
+        }
+        let pr = if v.pitch_mod != 0.0 { v.rate * semitone_ratio(v.pitch_mod as f64) } else { v.rate };
+        let (a, h) = (v.ga, v.gh);
+        let w_cur = (0.5 - 0.5 * (std::f64::consts::PI * a / h).cos()) as f32;
+        let (cl, cr) = self.read(v.gs[0] + a * pr, frames);
+        let (pl, prr) = self.read(v.gs[1] + (a + h) * pr, frames);
+        let mut g = v.env.next() * v.vel;
+        if self.declick != DeclickMode::None {
+            let fade = (DECLICK_SECS * v.sr).max(1.0) as f64;
+            g *= (((v.end - v.pos) / v.speed.max(1e-9)) / fade).clamp(0.0, 1.0) as f32;
+            if self.declick == DeclickMode::Generic {
+                g *= ((v.t as f64 + 1.0) / fade).min(1.0) as f32;
+            }
+        }
+        out[0] = (w_cur * cl + (1.0 - w_cur) * pl) * g;
+        out[1] = (w_cur * cr + (1.0 - w_cur) * prr) * g;
+        v.t = v.t.saturating_add(1);
+        v.ga += 1.0;
+        if v.ga >= h {
+            v.ga -= h;
+            v.gs[1] = v.gs[0];
+            v.gs[0] = v.pos;
+        }
+        v.pos += v.speed;
+        let o = &self.opts;
+        if o.loops() {
+            let (ls, le) = (o.loop_start as f64 * frames as f64, o.loop_end as f64 * frames as f64);
+            if le - ls >= 1.0 && v.pos >= le {
+                v.pos = ls + (v.pos - le) % (le - ls);
+            }
+        }
+        true
     }
 
     /// Wrap or bounce the read position at the loop points (positive rate = forward).
@@ -146,7 +211,18 @@ impl Instrument for Sampler {
             let semis = ctx.pitch as f64 - ROOT_PITCH as f64 + ctx.transpose as f64;
             v.pos = (self.opts.start.clamp(0.0, 1.0) as f64 * frames).floor();
             v.end = frames;
-            v.rate = semitone_ratio(semis) * file_rate;
+            let speed = if self.speed.is_finite() && self.speed > 0.0 { self.speed } else { 1.0 };
+            if self.opts.stretch == StretchMode::Stretch {
+                // Granular: source advances at `speed`, grains read at the pitch rate.
+                v.granular = true;
+                v.rate = semitone_ratio(semis) * file_rate;
+                v.speed = speed * file_rate;
+                v.gh = (GRAIN_SECS as f64 * ctx.sample_rate as f64 / 2.0).max(1.0);
+                v.ga = 0.0;
+                v.gs = [v.pos, v.pos - v.gh * v.rate];
+            } else {
+                v.rate = semitone_ratio(semis) * file_rate * speed;
+            }
         }
         v.vel = ctx.velocity;
         v.sr = ctx.sample_rate;
@@ -155,6 +231,9 @@ impl Instrument for Sampler {
 
     #[inline]
     fn next(&self, v: &mut VoiceState, out: &mut [f32; 2]) -> bool {
+        if v.granular {
+            return self.next_granular(v, out);
+        }
         let frames = self.sample.frames();
         let i = v.pos as usize;
         if i >= frames || v.pos >= v.end || v.env.is_done() {

@@ -1,6 +1,6 @@
 //! Right-hand panel: settings of the selected channel.
 
-use beatloom_core::model::{ChannelKind, DeclickMode, LoopMode, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
+use beatloom_core::model::{ChannelKind, DeclickMode, LoopMode, StretchMode, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
 use beatloom_core::time::{note_name, PITCH_MAX, PITCH_MIN};
 use dioxus::prelude::*;
 
@@ -80,6 +80,20 @@ pub fn ChannelSettings() -> Element {
                 }
                 Param { label: "Start offset", value: (ch.sample.start * 100.0) as f64, min: 0.0, max: 99.9, step: 0.1, unit: " %",
                     oninput: move |v: f64| edit(Box::new(move |c| c.sample.start = (v / 100.0) as f32)) }
+                div { class: "flex items-center justify-between gap-2",
+                    Label { "Time / pitch" }
+                    Select {
+                        class: "h-7 w-32",
+                        value: format!("{:?}", ch.sample.stretch),
+                        options: vec![("Resample".to_string(), "Resample".to_string()), ("Stretch".to_string(), "Stretch".to_string())],
+                        onchange: move |v: String| {
+                            let m = if v == "Stretch" { StretchMode::Stretch } else { StretchMode::Resample };
+                            edit(Box::new(move |c| c.sample.stretch = m))
+                        },
+                    }
+                }
+                Param { label: "Fit to beats (0 = off)", value: ch.sample.stretch_beats as f64, min: 0.0, max: 32.0, step: 0.25, unit: "",
+                    oninput: move |v: f64| edit(Box::new(move |c| c.sample.stretch_beats = v as f32)) }
                 div { class: "flex items-center justify-between gap-2",
                     Label { "Loop" }
                     Select {

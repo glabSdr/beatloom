@@ -677,3 +677,43 @@ fn channel_filter_cutoff_resonance_envelope() {
     // Disabled = bit-identical to no filter.
     assert_eq!(run(Some(FilterOpts { enabled: false, cutoff: 0.1, ..FilterOpts::default() }), noise_sample()), open);
 }
+
+/// gap-24: time stretching decouples pitch and length; samples can be fitted to N beats.
+#[test]
+fn time_stretch_and_tempo_sync() {
+    let run = |mode: StretchMode, beats: f32, note: u8, bpm: f64| {
+        let mut p = plain_sampler();
+        p.master_volume = 0.5;
+        p.bpm = bpm;
+        p.channels[0].sample.stretch = mode;
+        p.channels[0].sample.stretch_beats = beats;
+        p.patterns[0].steps.clear();
+        let id = p.channels[0].id;
+        p.patterns[0].notes.push(Note { channel: id, pitch: note, start: 0, length: 384 * 4, velocity: 1.0, ..Note::default() });
+        p.patterns[0].set_length_steps(64);
+        render_sampler(&p, sine_sample(441.0, 1.0), SR as usize * 4)
+    };
+    let mid = |x: &[f32]| { let e = last_nonzero(x); zc_rate(&x[e / 4..e * 3 / 4]) };
+    // Resample (default): +12 → twice as fast, half as long.
+    let r = run(StretchMode::Resample, 0.0, 72, 120.0);
+    assert!((last_nonzero(&r) as i64 - 22_050).abs() < 50 && (mid(&r) - 882.0).abs() < 15.0);
+    // Stretch: +12 → octave up, length unchanged.
+    let s = run(StretchMode::Stretch, 0.0, 72, 120.0);
+    assert!((last_nonzero(&s) as i64 - 44_100).abs() < 2_500, "stretch keeps the length: {}", last_nonzero(&s));
+    assert!((mid(&s) - 882.0).abs() < 25.0, "stretch pitch: {}", mid(&s));
+    // Fit to 4 beats at 120 BPM (= 2 s). Resample: slower and lower.
+    let r = run(StretchMode::Resample, 4.0, 60, 120.0);
+    assert!((last_nonzero(&r) as i64 - 88_200).abs() < 100 && (mid(&r) - 220.5).abs() < 10.0);
+    // Stretch: 2 s long, pitch unchanged.
+    let s = run(StretchMode::Stretch, 4.0, 60, 120.0);
+    assert!((last_nonzero(&s) as i64 - 88_200).abs() < 2_500, "fitted length: {}", last_nonzero(&s));
+    assert!((mid(&s) - 441.0).abs() < 15.0, "pitch kept: {}", mid(&s));
+    // Tempo sync follows the project tempo: at 60 BPM, 4 beats = 4 s.
+    let s = run(StretchMode::Stretch, 4.0, 60, 60.0);
+    assert!((last_nonzero(&s) as i64 - 176_400).abs() < 3_000, "follows BPM: {}", last_nonzero(&s));
+    // The stretched signal stays clean (no dropouts): steady amplitude in the middle.
+    let body = &s[SR as usize..SR as usize * 3];
+    let lo = body.chunks(2205).map(peak).fold(f32::MAX, f32::min);
+    // Nominal level = sine 0.5 × master 0.5 = 0.25; grains must not dip below 80 % of it.
+    assert!(lo > 0.2, "no gaps between grains: min chunk peak {lo}");
+}
