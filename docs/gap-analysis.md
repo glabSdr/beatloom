@@ -4,7 +4,7 @@
 |---|---|
 | Date | 2026-11-27 |
 | Commit | `0a117d7e8f5afa6ef66b979a63bbc22d850b9877` (`git rev-parse HEAD`), working tree clean |
-| Updated | 2026-11-27: every PARTIAL row was closed on branch `gap-closure` (head `333abcc`); see §10. Statuses and counts below reflect that state. |
+| Updated | 2026-11-27: missing-closure (§11) closed 39 MISSING rows + B6, moved 4 to NOT-IN-SCOPE; #54 still MISSING. Earlier: every PARTIAL row was closed on branch `gap-closure` (head `333abcc`); see §10. Statuses and counts below reflect that state. |
 | Method | Read-only audit. Every status below cites code (`file:line`), a test name exactly as `cargo test` prints it, or a manual click-path. Docs were not trusted on their own. |
 
 ## 1. Test baseline (verbatim)
@@ -491,3 +491,36 @@ These README statements are now out of date:
 - The architecture diagram's "mixer: vol/pan" now also includes per-voice pan.
 
 Debt item D5 (`research.md` "Shift-click removes a clip") is still open.
+
+## 11. Missing-closure summary (2026-11-27, branch `missing-closure`, base `8781d3d`)
+
+The queue was the 43 MISSING matrix rows plus debt item B6/D5.
+
+**Closed: 39 rows plus B6.** They are now IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK, each with a named test in its row:
+- **Channel rack:** #4, #10, #13–#16
+- **Sampler and filter:** #19–#25, #27
+- **Piano roll:** #32–#42
+- **Playlist:** #47, #49–#53
+- **Browser and project:** #56, #57, #61, #63
+- **Export:** #65 (FLAC only), #67
+- **Automation recording:** #75
+
+**Moved to ROADMAP as NOT-IN-SCOPE (4 rows).** The spec says "no VST/recording/MIDI":
+- MIDI input #73
+- Plugin Delay Compensation #71
+- Audio recording #72
+- VST/AU hosting #74
+
+**Sub-gaps moved to ROADMAP (2).** Each is recorded in `decisions.md`:
+- **MP3/OGG export (#65):** needs an encoder crate outside the whitelist, which is the owner's decision. Candidates are listed in `decisions.md`.
+- **Controller recording (#75):** it is MIDI, which the spec excludes.
+
+**Still open: 1 row.** #54 Performance mode (P2, effort L) was not started; the session's usage limit was reached.
+
+**Tests:** 95 passed before, 139 after (44 new). Both `cargo test --workspace` and `--features ai` pass, with no warnings.
+
+**Commits:** 43 on `missing-closure` (`git log --oneline 8781d3d..HEAD`), one per row, plus the 4 roadmap moves.
+
+**Process note:** `fix(gap-40)` was first committed while the suite was red, because my test runner script ignored failures. The commit was amended before anything else built on it, and the runner now exits non-zero on failure.
+
+**Manual checks:** every closed row has a numbered click-path in §9 under "Added by the missing-closure work" (M4 … M75, MB6).
