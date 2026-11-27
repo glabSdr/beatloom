@@ -425,3 +425,39 @@ fn sampler_channel_declick_end_to_end() {
     let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"sampler","path":"x.wav"}}]}"#;
     assert_eq!(Project::from_json(j).unwrap().channels[0].declick, DeclickMode::OutOnly, "old files → Out only");
 }
+
+/// Ramp 0 → 1 over one second (left = right), for direction / offset tests.
+fn ramp_sample() -> Arc<SampleData> {
+    Arc::new(SampleData::mono((0..SR).map(|i| i as f32 / SR as f32).collect(), SR))
+}
+
+fn render_sampler(p: &Project, sample: Arc<SampleData>, frames: usize) -> Vec<f32> {
+    let lib = lib_with("s.wav", sample);
+    let mut e = Engine::offline(SR, compile(p, PlayMode::Pattern(1), &lib));
+    e.play();
+    left(&render(&mut e, frames))
+}
+
+fn plain_sampler() -> Project {
+    let mut p = sampler_project("s.wav", 0.0);
+    p.channels[0].declick = DeclickMode::None;
+    p.master_volume = 1.0;
+    p
+}
+
+/// gap-21: reverse plays the sample backwards (FL Sampler › Precomputed Processes › Reverse).
+#[test]
+fn sampler_reverse_plays_backwards() {
+    let mut p = plain_sampler();
+    p.channels[0].sample.reverse = true;
+    let out = render_sampler(&p, ramp_sample(), SR as usize * 2);
+    let end = last_nonzero(&out);
+    assert!((end as i64 - SR as i64).abs() <= 2, "same length as forward: {end}");
+    assert!(out[0] > 0.69, "starts at the loud end: {}", out[0]); // 1.0 × volume 1 × master… ≈ soft-clipped peak
+    assert!(out[SR as usize / 2] < out[100], "falling ramp");
+    assert!(out.windows(2).take(SR as usize - 2).all(|w| w[1] <= w[0] + 1e-6), "monotonic decreasing");
+    // Forward stays forward.
+    p.channels[0].sample.reverse = false;
+    let fwd = render_sampler(&p, ramp_sample(), SR as usize * 2);
+    assert!(fwd[0] < 0.01 && fwd[SR as usize - 10] > 0.69);
+}

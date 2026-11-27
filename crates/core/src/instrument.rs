@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::envelope::{Adsr, EnvState};
-use crate::model::{DeclickMode, SynthParams};
+use crate::model::{DeclickMode, SampleOpts, SynthParams};
 use crate::sample::SampleData;
 use crate::synth::SynthInstrument;
 use crate::time::ROOT_PITCH;
@@ -69,6 +69,26 @@ pub const DECLICK_SECS: f32 = 0.002;
 pub struct Sampler {
     pub sample: Arc<SampleData>,
     pub declick: DeclickMode,
+    pub opts: SampleOpts,
+}
+
+impl Sampler {
+    /// A sampler with default options (forward, whole sample).
+    pub fn new(sample: Arc<SampleData>, declick: DeclickMode) -> Self {
+        Sampler { sample, declick, opts: SampleOpts::default() }
+    }
+
+    /// Stereo frame at playback position `i` (frames from the start of playback).
+    #[inline]
+    fn frame_at(&self, i: usize, frames: usize) -> (f32, f32) {
+        if i >= frames {
+            (0.0, 0.0)
+        } else if self.opts.reverse {
+            self.sample.frame(frames - 1 - i)
+        } else {
+            self.sample.frame(i)
+        }
+    }
 }
 
 impl Instrument for Sampler {
@@ -89,8 +109,8 @@ impl Instrument for Sampler {
             return false;
         }
         let frac = (v.pos - i as f64) as f32;
-        let (l0, r0) = self.sample.frame(i);
-        let (l1, r1) = if i + 1 < frames { self.sample.frame(i + 1) } else { (0.0, 0.0) };
+        let (l0, r0) = self.frame_at(i, frames);
+        let (l1, r1) = self.frame_at(i + 1, frames);
         let mut g = v.env.next() * v.vel;
         if self.declick != DeclickMode::None {
             // Fade window in output frames; positions measured in output frames too.
@@ -167,7 +187,7 @@ mod tests {
     #[test]
     fn octave_up_is_twice_as_fast() {
         let data: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.1).sin()).collect();
-        let s = Sampler { sample: Arc::new(SampleData::mono(data, 44_100)), declick: DeclickMode::None };
+        let s = Sampler::new(Arc::new(SampleData::mono(data, 44_100)), DeclickMode::None);
         let base = run(&s, ctx(60, 0.0, 44_100.0));
         let up = run(&s, ctx(60, 12.0, 44_100.0));
         assert_eq!(base.len(), 44_100);
@@ -178,7 +198,7 @@ mod tests {
 
     #[test]
     fn device_rate_differs_from_file_rate() {
-        let s = Sampler { sample: Arc::new(SampleData::mono(vec![0.5; 11_025], 22_050)), declick: DeclickMode::None };
+        let s = Sampler::new(Arc::new(SampleData::mono(vec![0.5; 11_025], 22_050)), DeclickMode::None);
         // 0.5 s file at 48 kHz output → 24 000 frames.
         let out = run(&s, ctx(60, 0.0, 48_000.0));
         assert!((out.len() as i64 - 24_000).abs() <= 2);
@@ -188,7 +208,7 @@ mod tests {
     #[test]
     fn declick_modes_fade_sample_edges() {
         let data = vec![0.5f32; 44_100];
-        let run_mode = |mode: DeclickMode| run(&Sampler { sample: Arc::new(SampleData::mono(data.clone(), 44_100)), declick: mode }, ctx(60, 0.0, 44_100.0));
+        let run_mode = |mode: DeclickMode| run(&Sampler::new(Arc::new(SampleData::mono(data.clone(), 44_100)), mode), ctx(60, 0.0, 44_100.0));
         let none = run_mode(DeclickMode::None);
         let out_only = run_mode(DeclickMode::OutOnly);
         let generic = run_mode(DeclickMode::Generic);
@@ -211,7 +231,7 @@ mod tests {
 
     #[test]
     fn extreme_pitch_does_not_hang() {
-        let s = Sampler { sample: Arc::new(SampleData::mono(vec![0.1; 1000], 44_100)), declick: DeclickMode::None };
+        let s = Sampler::new(Arc::new(SampleData::mono(vec![0.1; 1000], 44_100)), DeclickMode::None);
         assert!(!run(&s, ctx(119, 48.0, 44_100.0)).is_empty());
         assert!(run(&s, ctx(12, -48.0, 44_100.0)).len() > 1000);
     }

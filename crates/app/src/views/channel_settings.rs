@@ -75,6 +75,10 @@ pub fn ChannelSettings() -> Element {
                     }
                 }
                 div { class: "flex items-center justify-between gap-2",
+                    Label { "Reverse" }
+                    Switch { checked: ch.sample.reverse, title: "Play the sample backwards", onchange: move |v: bool| edit(Box::new(move |c| c.sample.reverse = v)) }
+                }
+                div { class: "flex items-center justify-between gap-2",
                     Label { "Declick" }
                     Select {
                         class: "h-7 w-36",

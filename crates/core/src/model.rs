@@ -134,6 +134,14 @@ impl DeclickMode {
     }
 }
 
+/// Sampler playback options (FL Studio "Sampler Channel Settings"). Ignored by synth channels.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SampleOpts {
+    /// Play the sample backwards (Precomputed Processes › Reverse).
+    pub reverse: bool,
+}
+
 /// The small fixed parameter set every synth preset exposes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SynthParams {
@@ -193,6 +201,9 @@ pub struct Channel {
     /// Sampler edge fades (ignored by synth channels).
     #[serde(default)]
     pub declick: DeclickMode,
+    /// Sampler playback options (ignored by synth channels).
+    #[serde(default, skip_serializing_if = "is_default_opts")]
+    pub sample: SampleOpts,
     /// Root key: the note that plays the sample (or synth) at its native pitch. MIDI, C4 = 60.
     #[serde(default = "default_root")]
     pub root_note: u8,
@@ -206,6 +217,9 @@ fn one() -> f32 {
 }
 fn default_poly() -> u8 {
     DEFAULT_POLYPHONY
+}
+fn is_default_opts(o: &SampleOpts) -> bool {
+    *o == SampleOpts::default()
 }
 fn default_root() -> u8 {
     ROOT_PITCH
@@ -226,6 +240,7 @@ impl Channel {
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
             declick: DeclickMode::OutOnly,
+            sample: SampleOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
         }
@@ -245,6 +260,7 @@ impl Channel {
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
             declick: DeclickMode::OutOnly,
+            sample: SampleOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
         }

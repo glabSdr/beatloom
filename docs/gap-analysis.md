@@ -209,7 +209,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 18 | Volume envelope (INS "Volume") | DAHDSR with amount and tempo sync | IMPLEMENTED | `envelope.rs`; `instrument.rs:77`, `:90`; `envelope::tests::shape` | ADSR only: no Delay, Hold, Amount or tempo sync. Audible result needs §9 C2. | P1 | S |
 | 19 | Filter cutoff/resonance and Mod X/Y envelopes (INS "Filter Section") | Per-channel filter with envelopes | MISSING | not found (synth "tone" only, not on sampler) | — | P1 | M |
 | 20 | LFO (INS "LFO Section") | Sine, triangle or square LFO on pan, volume, cutoff, resonance, pitch | MISSING | not found | — | P2 | M |
-| 21 | Reverse (SMP "Precomputed Processes › Tools") | Reverses the sample | MISSING | `instrument.rs:71-95` always reads forward from frame 0 | — | P0 | S |
+| 21 | Reverse (SMP "Precomputed Processes › Tools") | Reverses the sample | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-21)` on `missing-closure` (base `8781d3d`).** `model.rs` `SampleOpts.reverse` (new `Channel.sample`, omitted from JSON when default); `instrument.rs` `Sampler::frame_at` reads mirrored indices; `channel_settings.rs` Reverse switch. Test: `sampler_reverse_plays_backwards`. | None in logic. Done as a playback-direction flag instead of FL's precomputed copy (same audible result, nothing to recompute). UI: §9 M21. | P0 | S |
 | 22 | Loop points / ping-pong (SMP "Playback") | Loop start/end and ping-pong loop | MISSING | `instrument.rs:84` stops at the last frame | No sustain loops, so pads and long notes from short samples are impossible | P0 | M |
 | 23 | Start offset (SMP "Playback › Start Offset") | Start playback partway into the sample | MISSING | `instrument.rs:73` hard-codes `v.pos = 0.0` | — | P0 | S |
 | 24 | Time stretching (SMP "Time stretching / Pitch shifting") | Resample, Stretch and e3 modes | MISSING | resample only (`instrument.rs:74`) | Pitch and length are coupled; no tempo-synced loops | P1 | L |
@@ -391,6 +391,9 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 **AI (B19), with `--features ai`**
 - A1. Click ✦ AI, enter an API key, and type a prompt. New channels and patterns are added after the last clip, and BPM and swing change.
 - A2. Enter an invalid key. A readable error appears and the project is unchanged.
+
+**Added by the missing-closure work**
+- M21. Assign a spoken-word sample and turn on Reverse in channel settings: the step plays it backwards and the length is unchanged. Turn it off: it plays forwards again.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 
