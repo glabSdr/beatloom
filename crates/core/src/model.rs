@@ -753,6 +753,19 @@ impl Pattern {
         }
     }
 
+    /// Stamp a chord (root `pitch`) onto channel `ch`. Notes above the top of the range are
+    /// skipped. Returns the new note indices.
+    pub fn stamp(&mut self, ch: ChannelId, pitch: u8, start: u32, length: u32, chord: crate::time::Chord, velocity: f32) -> Vec<usize> {
+        let first = self.notes.len();
+        for &iv in chord.intervals() {
+            let p = pitch as u32 + iv as u32;
+            if p <= PITCH_MAX as u32 {
+                self.notes.push(Note { channel: ch, pitch: p as u8, start, length: length.max(1), velocity, ..Note::default() });
+            }
+        }
+        (first..self.notes.len()).collect()
+    }
+
     /// Notes of every channel except `ch`: drawn as "ghost notes" in the piano roll (FL Ghost channels).
     pub fn ghost_notes(&self, ch: ChannelId) -> impl Iterator<Item = &Note> {
         self.notes.iter().filter(move |n| n.channel != ch)
@@ -1881,6 +1894,20 @@ mod tests {
         let q = Project::from_json(&p.to_json()).unwrap();
         assert_eq!(q.channels[0].group, "Drums");
         assert!(!Project::starter().to_json().contains("\"group\""));
+    }
+
+    /// gap-38: stamp a chord into the pattern.
+    #[test]
+    fn stamp_chord() {
+        let mut p = Pattern::new(1, "x");
+        let idx = p.stamp(4, 60, 96, 48, crate::time::Chord::Minor, 0.7);
+        assert_eq!(idx, vec![0, 1, 2]);
+        let got: Vec<(u8, u32, u32)> = p.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect();
+        assert_eq!(got, vec![(60, 96, 48), (63, 96, 48), (67, 96, 48)]);
+        assert!(p.notes.iter().all(|n| n.channel == 4 && n.velocity == 0.7));
+        // Notes above the top of the range are dropped, not clamped onto one key.
+        let mut p = Pattern::new(1, "x");
+        assert_eq!(p.stamp(1, 117, 0, 24, crate::time::Chord::Major, 1.0).len(), 1);
     }
 
     #[test]

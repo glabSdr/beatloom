@@ -1,7 +1,7 @@
 //! Piano roll: note grid for the selected channel in the current pattern.
 
 use beatloom_core::model::{ChannelId, Note};
-use beatloom_core::time::{is_black_key, note_name, PITCH_MAX, PITCH_MIN, PPQ, TICKS_PER_BAR};
+use beatloom_core::time::{is_black_key, note_name, Chord, Scale, PITCH_MAX, PITCH_MIN, PPQ, TICKS_PER_BAR};
 use dioxus::prelude::*;
 
 use crate::state::studio;
@@ -75,6 +75,10 @@ pub fn PianoRoll() -> Element {
     let mut moved = use_signal(|| false);
     let mut show_ghosts = use_signal(|| true);
     let mut q_strength = use_signal(|| 100u32);
+    // Scale highlighting (None = off) with root pitch class, and the chord stamp tool (None = off).
+    let mut scale = use_signal(|| None::<Scale>);
+    let mut scale_root = use_signal(|| 0u8);
+    let mut stamp = use_signal(|| None::<Chord>);
 
     let (notes, pat_bars, ch_name) = {
         let p = s.project.read();
@@ -185,6 +189,17 @@ pub fn PianoRoll() -> Element {
                 Select { class: "h-7 w-20", value: q_strength().to_string(), title: "Quantize strength",
                     options: [100u32, 75, 50, 25].iter().map(|v| (v.to_string(), format!("{v}%"))).collect::<Vec<_>>(),
                     onchange: move |v: String| if let Ok(x) = v.parse() { q_strength.set(x) } }
+                Label { "Scale" }
+                Select { class: "h-7 w-36", value: scale().map(|s| s.label().to_string()).unwrap_or_default(),
+                    options: std::iter::once(("".to_string(), "Off".to_string())).chain(Scale::ALL.iter().map(|s| (s.label().to_string(), s.label().to_string()))).collect::<Vec<_>>(),
+                    onchange: move |v: String| scale.set(Scale::ALL.iter().copied().find(|s| s.label() == v)) }
+                Select { class: "h-7 w-16", value: scale_root().to_string(), title: "Scale key",
+                    options: (0u8..12).map(|r| (r.to_string(), note_name(r + 60).trim_end_matches('4').to_string())).collect::<Vec<_>>(),
+                    onchange: move |v: String| if let Ok(r) = v.parse() { scale_root.set(r) } }
+                Label { "Stamp" }
+                Select { class: "h-7 w-28", value: stamp().map(|c| c.label().to_string()).unwrap_or_default(), title: "Click places this chord instead of a single note",
+                    options: std::iter::once(("".to_string(), "Off".to_string())).chain(Chord::ALL.iter().map(|c| (c.label().to_string(), c.label().to_string()))).collect::<Vec<_>>(),
+                    onchange: move |v: String| stamp.set(Chord::ALL.iter().copied().find(|c| c.label() == v)) }
                 Label { "Ghosts" }
                 Switch { checked: show_ghosts(), title: "Show other channels' notes (ghost channels)", onchange: move |v| show_ghosts.set(v) }
                 Label { "New velocity" }
@@ -248,6 +263,14 @@ pub fn PianoRoll() -> Element {
                             }
                             multi.set(Vec::new());
                             let pitch = pitch_at(c.y);
+                            if let Some(chord) = stamp() {
+                                let (len, vel) = (last_len().max(1), ui.peek().new_note_velocity);
+                                let mut new = Vec::new();
+                                s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.stamp(ch_id, pitch, start, len, chord, vel) });
+                                multi.set(new);
+                                s.preview_note(ch_id, pitch);
+                                return;
+                            }
                             let len = last_len().max(1);
                             let vel = ui.peek().new_note_velocity;
                             let mut idx = 0;
@@ -318,6 +341,20 @@ pub fn PianoRoll() -> Element {
                         },
                         onmouseleave: move |_| drag.set(Drag::None),
                         oncontextmenu: move |e: MouseEvent| e.prevent_default(),
+                        if let Some(sc) = scale() {
+                            for r in 0..rows() {
+                                {
+                                    let pitch = PITCH_MAX - r as u8;
+                                    rsx! {
+                                        if !sc.contains(pitch, scale_root()) {
+                                            div { key: "scale-{pitch}", class: "pointer-events-none absolute left-0 right-0 bg-black/35", style: "top: {r as f64 * ROW_H}px; height: {ROW_H}px;" }
+                                        } else if (pitch as i32 - scale_root() as i32).rem_euclid(12) == 0 {
+                                            div { key: "scale-{pitch}", class: "pointer-events-none absolute left-0 right-0 bg-primary/10", style: "top: {r as f64 * ROW_H}px; height: {ROW_H}px;" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         for (gi, g) in ghosts.iter().enumerate() {
                             div {
                                 key: "ghost-{gi}",

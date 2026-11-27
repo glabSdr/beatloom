@@ -61,6 +61,119 @@ pub fn note_name(pitch: u8) -> String {
     format!("{}{}", N[(pitch % 12) as usize], pitch as i32 / 12 - 1)
 }
 
+/// Scales for piano-roll highlighting (FL Piano roll › View › Helpers / Snap to scale).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    Major,
+    Minor,
+    HarmonicMinor,
+    Dorian,
+    Phrygian,
+    Lydian,
+    Mixolydian,
+    MajorPentatonic,
+    MinorPentatonic,
+    Blues,
+}
+
+impl Scale {
+    pub const ALL: [Scale; 10] = [
+        Scale::Major,
+        Scale::Minor,
+        Scale::HarmonicMinor,
+        Scale::Dorian,
+        Scale::Phrygian,
+        Scale::Lydian,
+        Scale::Mixolydian,
+        Scale::MajorPentatonic,
+        Scale::MinorPentatonic,
+        Scale::Blues,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Scale::Major => "Major",
+            Scale::Minor => "Minor",
+            Scale::HarmonicMinor => "Harmonic minor",
+            Scale::Dorian => "Dorian",
+            Scale::Phrygian => "Phrygian",
+            Scale::Lydian => "Lydian",
+            Scale::Mixolydian => "Mixolydian",
+            Scale::MajorPentatonic => "Major pentatonic",
+            Scale::MinorPentatonic => "Minor pentatonic",
+            Scale::Blues => "Blues",
+        }
+    }
+
+    /// Semitone steps above the root.
+    pub fn intervals(self) -> &'static [u8] {
+        match self {
+            Scale::Major => &[0, 2, 4, 5, 7, 9, 11],
+            Scale::Minor => &[0, 2, 3, 5, 7, 8, 10],
+            Scale::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
+            Scale::Dorian => &[0, 2, 3, 5, 7, 9, 10],
+            Scale::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
+            Scale::Lydian => &[0, 2, 4, 6, 7, 9, 11],
+            Scale::Mixolydian => &[0, 2, 4, 5, 7, 9, 10],
+            Scale::MajorPentatonic => &[0, 2, 4, 7, 9],
+            Scale::MinorPentatonic => &[0, 3, 5, 7, 10],
+            Scale::Blues => &[0, 3, 5, 6, 7, 10],
+        }
+    }
+
+    /// Is `pitch` in this scale with root pitch class `root` (0 = C … 11 = B)?
+    pub fn contains(self, pitch: u8, root: u8) -> bool {
+        let pc = (pitch as i32 - root as i32).rem_euclid(12) as u8;
+        self.intervals().contains(&pc)
+    }
+}
+
+/// Chord shapes for the piano-roll stamp tool (FL Piano roll › Tools › Stamp).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chord {
+    Major,
+    Minor,
+    Diminished,
+    Augmented,
+    Sus2,
+    Sus4,
+    Maj7,
+    Min7,
+    Dom7,
+}
+
+impl Chord {
+    pub const ALL: [Chord; 9] = [Chord::Major, Chord::Minor, Chord::Diminished, Chord::Augmented, Chord::Sus2, Chord::Sus4, Chord::Maj7, Chord::Min7, Chord::Dom7];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Chord::Major => "Major",
+            Chord::Minor => "Minor",
+            Chord::Diminished => "Diminished",
+            Chord::Augmented => "Augmented",
+            Chord::Sus2 => "Sus2",
+            Chord::Sus4 => "Sus4",
+            Chord::Maj7 => "Maj7",
+            Chord::Min7 => "Min7",
+            Chord::Dom7 => "7",
+        }
+    }
+
+    pub fn intervals(self) -> &'static [u8] {
+        match self {
+            Chord::Major => &[0, 4, 7],
+            Chord::Minor => &[0, 3, 7],
+            Chord::Diminished => &[0, 3, 6],
+            Chord::Augmented => &[0, 4, 8],
+            Chord::Sus2 => &[0, 2, 7],
+            Chord::Sus4 => &[0, 5, 7],
+            Chord::Maj7 => &[0, 4, 7, 11],
+            Chord::Min7 => &[0, 3, 7, 10],
+            Chord::Dom7 => &[0, 4, 7, 10],
+        }
+    }
+}
+
 pub fn is_black_key(pitch: u8) -> bool {
     matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
 }
@@ -99,6 +212,21 @@ mod tests {
         assert_eq!(snap_tick(503, TICKS_PER_16TH), 480);
         assert_eq!(snap_tick(503, 1), 503);
         assert_eq!(snap_tick(503, 0), 503, "0 behaves like no snap");
+    }
+
+    /// gap-38: scale membership for highlighting and chord shapes for the stamp tool.
+    #[test]
+    fn scales_and_chords() {
+        // C major: C D E F G A B.
+        let c_major: Vec<u8> = (60..72).filter(|&p| Scale::Major.contains(p, 0)).collect();
+        assert_eq!(c_major, vec![60, 62, 64, 65, 67, 69, 71]);
+        // A minor = same notes as C major; root A (9).
+        assert!((60..72).all(|p| Scale::Minor.contains(p, 9) == Scale::Major.contains(p, 0)));
+        assert!(Scale::MinorPentatonic.contains(63, 0) && !Scale::MinorPentatonic.contains(62, 0));
+        assert_eq!(Scale::ALL.len(), Scale::ALL.iter().map(|s| s.label()).collect::<std::collections::HashSet<_>>().len());
+        assert_eq!(Chord::Major.intervals(), &[0, 4, 7]);
+        assert_eq!(Chord::Min7.intervals(), &[0, 3, 7, 10]);
+        assert!(Chord::ALL.iter().all(|c| c.intervals()[0] == 0));
     }
 
     #[test]
