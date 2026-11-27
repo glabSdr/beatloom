@@ -90,6 +90,7 @@ pub fn PianoRoll() -> Element {
         (notes, p.pattern(pat_id).map(|p| p.bars()).unwrap_or(1), p.channel(ch_id).map(|c| c.name.clone()).unwrap_or_default())
     };
     // Ghost channels: the other channels' notes, greyed out and not editable.
+    let markers: Vec<beatloom_core::model::Marker> = s.project.read().pattern(pat_id).map(|pt| pt.markers.clone()).unwrap_or_default();
     let ghosts: Vec<Note> = if show_ghosts() {
         s.project.read().pattern(pat_id).map(|pt| pt.ghost_notes(ch_id).copied().collect()).unwrap_or_default()
     } else {
@@ -213,6 +214,16 @@ pub fn PianoRoll() -> Element {
                     onclick: move |_| { let (sel, c) = (multi.peek().clone(), color()); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.set_color(&sel, c) }) }, "Paint sel." }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Select every note of this channel in this colour group",
                     onclick: move |_| { let v = s.project.peek().pattern(pat_id).map(|pt| pt.notes_with_color(ch_id, color())).unwrap_or_default(); multi.set(v) }, "Select color" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Add a time marker at the last clicked position",
+                    onclick: move |_| { let t = cursor_tick(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { let n = pt.markers.len() + 1; beatloom_core::model::add_marker(&mut pt.markers, t, &format!("Marker {n}")) }) }, "+ Marker" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Add a key marker (uses the Scale and key selected above)",
+                    onclick: move |_| {
+                        let t = cursor_tick();
+                        let name = match scale() { Some(sc) => format!("Key: {} {}", note_name(scale_root() + 60).trim_end_matches('4'), sc.label()), None => "Key".to_string() };
+                        s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { beatloom_core::model::add_marker(&mut pt.markers, t, &name) })
+                    }, "Key marker" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Add a marker on every bar of the pattern",
+                    onclick: move |_| s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { let len = pt.length_ticks(); beatloom_core::model::add_markers_every(&mut pt.markers, TICKS_PER_BAR, len, "Bar") }), "Every bar" }
                 Label { "Ghosts" }
                 Switch { checked: show_ghosts(), title: "Show other channels' notes (ghost channels)", onchange: move |v| show_ghosts.set(v) }
                 Label { "New velocity" }
@@ -242,6 +253,31 @@ pub fn PianoRoll() -> Element {
             }
             // Keys + grid share one scroll container
             div { class: "relative flex-1 overflow-auto",
+                // Time-marker strip (click: set paste position · right-click: delete).
+                div { class: "sticky top-0 z-30 h-4 border-b bg-card/95 text-[9px]", style: "width: {width + 56.0}px;",
+                    oncontextmenu: move |e: MouseEvent| e.prevent_default(),
+                    for (mi, m) in markers.iter().enumerate() {
+                        {
+                            let t = m.tick;
+                            rsx! {
+                                span {
+                                    key: "mk-{mi}",
+                                    class: "absolute top-0 cursor-pointer whitespace-nowrap border-l border-accent px-0.5 text-accent hover:bg-accent/20",
+                                    style: "left: {56.0 + t as f64 * px}px",
+                                    title: "{m.name} (click: paste here · right-click: delete)",
+                                    onmousedown: move |e: MouseEvent| {
+                                        if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
+                                            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { beatloom_core::model::remove_marker_near(&mut pt.markers, t, 0); });
+                                        } else {
+                                            cursor_tick.set(t);
+                                        }
+                                    },
+                                    "{m.name}"
+                                }
+                            }
+                        }
+                    }
+                }
                 div { class: "flex", style: "width: {width + 56.0}px; height: {height}px;",
                     // Keyboard (sticky)
                     div { class: "sticky left-0 z-20 w-14 shrink-0 border-r bg-card",
@@ -448,6 +484,9 @@ pub fn PianoRoll() -> Element {
                         }
                         if let Some((x, y, w, h)) = lasso_rect {
                             div { class: "pointer-events-none absolute border border-primary bg-primary/15", style: "left: {x}px; top: {y}px; width: {w}px; height: {h}px;" }
+                        }
+                        for (mi, m) in markers.iter().enumerate() {
+                            div { key: "ml-{mi}", class: "pointer-events-none absolute top-0 h-full border-l border-dashed border-accent/50", style: "left: {m.tick as f64 * px}px" }
                         }
                         // pattern end marker
                         div { class: "pointer-events-none absolute top-0 h-full bg-black/40",

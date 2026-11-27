@@ -633,6 +633,41 @@ pub struct Pattern {
     /// Piano-roll notes.
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// Piano-roll time markers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+}
+
+/// A named time marker (piano roll or playlist), at an absolute tick.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    pub tick: u32,
+    pub name: String,
+}
+
+/// Insert a marker, keeping the list sorted by tick.
+pub fn add_marker(markers: &mut Vec<Marker>, tick: u32, name: &str) {
+    let i = markers.partition_point(|m| m.tick <= tick);
+    markers.insert(i, Marker { tick, name: name.trim().to_string() });
+}
+
+/// FL "Add one every": markers named `"{prefix} 1"`, `"{prefix} 2"`, … every `every` ticks in `0..len`.
+pub fn add_markers_every(markers: &mut Vec<Marker>, every: u32, len: u32, prefix: &str) {
+    for (k, t) in (0..len).step_by(every.max(1) as usize).enumerate() {
+        add_marker(markers, t, &format!("{prefix} {}", k + 1));
+    }
+}
+
+/// Remove the marker nearest `tick` if it is within `tolerance` ticks. Returns whether one was removed.
+pub fn remove_marker_near(markers: &mut Vec<Marker>, tick: u32, tolerance: u32) -> bool {
+    let best = markers.iter().enumerate().map(|(i, m)| (i, m.tick.abs_diff(tick))).min_by_key(|(_, d)| *d);
+    match best {
+        Some((i, d)) if d <= tolerance => {
+            markers.remove(i);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn default_res() -> u32 {
@@ -641,7 +676,7 @@ fn default_res() -> u32 {
 
 impl Pattern {
     pub fn new(id: PatternId, name: impl Into<String>) -> Self {
-        Pattern { id, name: name.into(), steps_per_bar: 16, length_steps: 16, steps: BTreeMap::new(), notes: Vec::new() }
+        Pattern { id, name: name.into(), steps_per_bar: 16, length_steps: 16, steps: BTreeMap::new(), notes: Vec::new(), markers: Vec::new() }
     }
 
     pub fn step_ticks(&self) -> u32 {
@@ -1959,6 +1994,28 @@ mod tests {
         let q = Project::from_json(j).unwrap();
         assert_eq!(q.patterns[0].notes[0].color, MAX_NOTE_COLOR);
         assert!(!Project::starter().to_json().contains("\"color\""), "colour 0 not written");
+    }
+
+    /// gap-42: piano roll time markers (FL Piano roll menu › Time Markers).
+    #[test]
+    fn pattern_time_markers() {
+        let mut p = Pattern::new(1, "x");
+        p.set_length_steps(48); // 3 bars
+        add_marker(&mut p.markers, 200, "Fill");
+        add_marker(&mut p.markers, 10, "Intro");
+        assert_eq!(p.markers.iter().map(|m| (m.tick, m.name.as_str())).collect::<Vec<_>>(), vec![(10, "Intro"), (200, "Fill")], "kept sorted");
+        // "Add one every": a marker per bar across the pattern.
+        let len = p.length_ticks();
+        add_markers_every(&mut p.markers, 384, len, "Bar");
+        assert_eq!(p.markers.iter().filter(|m| m.name.starts_with("Bar")).map(|m| m.tick).collect::<Vec<_>>(), vec![0, 384, 768]);
+        assert_eq!(p.markers.iter().find(|m| m.tick == 768).unwrap().name, "Bar 3");
+        // Delete the marker nearest a click (within a tolerance).
+        assert!(remove_marker_near(&mut p.markers, 205, 12));
+        assert!(!remove_marker_near(&mut p.markers, 600, 12));
+        assert!(p.markers.iter().all(|m| m.name != "Fill"));
+        let mut proj = Project::empty();
+        proj.patterns[0] = p.clone();
+        assert_eq!(Project::from_json(&proj.to_json()).unwrap().patterns[0].markers, p.markers);
     }
 
     #[test]

@@ -236,7 +236,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 39 | Event editor (PR "Event Editor") | Velocity, pan, pitch, cutoff lanes | MISSING | not found | — | P2 | M |
 | 40 | Mute notes (PR toolbar "Mute"; PRM Edit) | Mute or unmute notes | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-40)` on `missing-closure`.** `model.rs` `Note.muted` and `Pattern::toggle_mute`; `compile.rs` skips muted notes; `piano_roll.rs` Mute button and Alt+M on the selection, muted notes drawn grey and hatched. Test: `compile::tests::muted_notes_are_silent`. | None in logic. UI: §9 M40. | P2 | S |
 | 41 | Note color groups (PR "Color Groups") | Up to 16 note colors | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-41)` on `missing-closure`.** `model.rs` `Note.color` (0–15, `MAX_NOTE_COLOR`, clamped), `Pattern::notes_with_color`, `Pattern::set_color`; `piano_roll.rs` Color selector for new or stamped notes, "Paint sel." and "Select color", notes drawn in their group's hue. Test: `model::tests::note_color_groups`. | None in logic. No colour-linked slide/porta behaviour. UI: §9 M41. | P2 | S |
-| 42 | Piano roll time markers (PRM "Time Markers") | Markers, time signature and key markers | MISSING | not found | — | P2 | S |
+| 42 | Piano roll time markers (PRM "Time Markers") | Markers, time signature and key markers | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-42)` on `missing-closure`.** `model.rs` `Marker`, `Pattern.markers`, `add_marker` (sorted), `add_markers_every`, `remove_marker_near`; `piano_roll.rs` sticky marker strip with dashed lines, + Marker, Key marker (named from the Scale/key selectors) and Every bar; click a label to set the paste position, right-click to delete. Test: `model::tests::pattern_time_markers`. | **Time-signature markers are NOT-IN-SCOPE** (fixed 4/4, `assumptions.md` §2). UI: §9 M42. | P2 | S |
 
 ### 7.4 Playlist
 
@@ -419,6 +419,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M38. Choose Scale = Minor and key A: rows outside A minor are shaded and the A rows are tinted. Choose Stamp = Min7 and click at C4: four notes (C, E♭, G, B♭) appear together and are selected.
 - M40. Select two notes and press Alt+M: they turn grey and hatched and fall silent, but stay where they are. Press Alt+M again: they play again.
 - M41. Pick Color 5 and draw notes: they appear in a different hue. Select some old notes and press "Paint sel.": they take that colour. "Select color" selects exactly the Color 5 notes.
+- M42. In the piano roll press "Every bar": "Bar 1", "Bar 2", … labels appear in the strip above the grid, with dashed lines through the notes. Click an empty spot, then press "+ Marker": a marker appears there. Right-click a label to remove it.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 
