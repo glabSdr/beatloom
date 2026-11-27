@@ -45,3 +45,6 @@
   - **Design:** one per-voice low-pass (a topology-preserving state-variable filter) with resonance and its own ADSR, sweeping the cutoff by up to ±6 octaves. It applies to every channel kind, after the instrument.
   - **Filter types:** the manual's Filter Section also lists other types; "Per-channel filter with envelopes" (row #19) is met with low-pass only.
   - **Scope boundary:** step/note Mod X/Y were moved to the roadmap by the gap-closure work. They remain roadmap items (ground rule 1), even though this filter now gives them a target.
+- **Compressed export (gap 65, 2026-11-27).**
+  - **FLAC:** encoded in-house in `render.rs`, with no dependency: fixed predictors of order 0–4, Rice-2 residual coding, CONSTANT/VERBATIM fallbacks and CRC-8/16. It is verified lossless by decoding with symphonia, and ffmpeg's CRC check accepts the files.
+  - **MP3 and Ogg Vorbis are not implemented.** No encoder is on the dependency whitelist, and writing an MP3 or Vorbis encoder from scratch is far beyond this row. The pure-Rust candidates found are `shine-rs` 0.1.6 (MP3, LGPL-2.0), `rusty_vorbis` 0.1.5 (Vorbis, Apache-2.0) and `vorbis-enc` 0.1.1 (BSD-3, needs Rust 1.88, above the project's 1.85). They are young 0.1.x crates and would be new direct dependencies that run their build code. That needs the owner's approval, so the MP3/OGG sub-gap moves to the roadmap.

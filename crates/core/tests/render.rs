@@ -335,3 +335,37 @@ fn export_float32_and_sample_rates() {
     let e = export_wav_with(&p, None, &lib, &bad, &ExportOptions { sample_rate: 12_345, ..ExportOptions::default() }, &|_| {}, None);
     assert!(e.is_err() && !bad.exists());
 }
+
+/// gap-65: FLAC export (in-house encoder) decodes back to exactly the quantised render.
+#[test]
+fn export_flac_lossless_roundtrip() {
+    use beatloom_core::render::{export_wav_with, render_song_with, ExportFormat, ExportOptions, TailMode};
+    let p = four_bar_project(128.0);
+    let lib = SampleLibrary::default();
+    let dir = tmpdir("flac");
+    let song = beatloom_core::compile_for_export(&p, None, &lib);
+    let rendered = render_song_with(song, EXPORT_SAMPLE_RATE, TailMode::Cut, &|_| {}, None).unwrap();
+    for (depth, bits) in [(BitDepth::Sixteen, 16), (BitDepth::TwentyFour, 24)] {
+        let path = dir.join(format!("song{bits}.flac"));
+        let opts = ExportOptions { depth, format: ExportFormat::Flac, ..ExportOptions::default() };
+        let secs = export_wav_with(&p, None, &lib, &path, &opts, &|_| {}, None).unwrap();
+        assert!((secs - 7.5).abs() <= 0.010);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"fLaC");
+        let d = decode_file(&path).unwrap();
+        assert_eq!((d.sample_rate, d.channels, d.frames()), (EXPORT_SAMPLE_RATE, 2, rendered.len() / 2));
+        let max = ((1i64 << (bits - 1)) - 1) as f32;
+        let scale = (1i64 << (bits - 1)) as f32; // decoders normalise by 2^(bits-1)
+        for (i, (&want, &got)) in rendered.iter().zip(d.data.iter()).enumerate() {
+            let q = (want.clamp(-1.0, 1.0) * max).round() / scale;
+            assert!((q - got).abs() < 1e-7, "{bits}-bit sample {i}: wrote {q}, decoded {got}");
+        }
+        // Lossless compression actually compresses (the song has long quiet tails).
+        let wav_size = 44 + rendered.len() * (bits as usize / 8);
+        assert!(bytes.len() < wav_size * 9 / 10, "{bits}-bit: flac {} vs wav {wav_size}", bytes.len());
+    }
+    // FLAC is integer-only (FL: "FLAC: 16 or 24 bit").
+    let bad = dir.join("float.flac");
+    let opts = ExportOptions { depth: BitDepth::Float32, format: ExportFormat::Flac, ..ExportOptions::default() };
+    assert!(export_wav_with(&p, None, &lib, &bad, &opts, &|_| {}, None).is_err() && !bad.exists());
+}

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beatloom_core::compile_for_export;
-use beatloom_core::render::{render_song_with, song_frames, write_wav, BitDepth, TailMode, EXPORT_RATES, EXPORT_SAMPLE_RATE};
+use beatloom_core::render::{encode_flac, render_song_with, song_frames, write_wav, BitDepth, ExportFormat, TailMode, EXPORT_RATES, EXPORT_SAMPLE_RATE};
 use dioxus::prelude::*;
 
 use crate::asyncx::{background, sleep};
@@ -28,6 +28,7 @@ pub fn ExportDialog() -> Element {
         if st.export_float { BitDepth::Float32 } else if st.export_24bit { BitDepth::TwentyFour } else { BitDepth::Sixteen }
     });
     let mut rate = use_signal(|| s.settings.peek().export_rate.filter(|r| EXPORT_RATES.contains(r)).unwrap_or(EXPORT_SAMPLE_RATE));
+    let mut format = use_signal(|| if s.settings.peek().export_flac { ExportFormat::Flac } else { ExportFormat::Wav });
     let mut tail = use_signal(|| TailMode::Cut);
     let mut progress = use_signal(|| None::<f32>);
     let mut cancel = use_signal(|| Arc::new(AtomicBool::new(false)));
@@ -43,9 +44,14 @@ pub fn ExportDialog() -> Element {
         if progress.peek().is_some() {
             return;
         }
+        let fmt = format();
         let mut out = PathBuf::from(path.peek().trim());
-        if out.extension().map(|e| !e.eq_ignore_ascii_case("wav")).unwrap_or(true) {
-            out.set_extension("wav");
+        if out.extension().map(|e| !e.eq_ignore_ascii_case(fmt.extension())).unwrap_or(true) {
+            out.set_extension(fmt.extension());
+        }
+        if fmt == ExportFormat::Flac && depth() == BitDepth::Float32 {
+            s.notify("FLAC supports 16 or 24 bit — pick one of those", true);
+            return;
         }
         if let Some(d) = out.parent() {
             if let Err(e) = std::fs::create_dir_all(d) {
@@ -62,6 +68,7 @@ pub fn ExportDialog() -> Element {
             st.export_24bit = depth == BitDepth::TwentyFour;
             st.export_float = depth == BitDepth::Float32;
             st.export_rate = Some(sr);
+            st.export_flac = fmt == ExportFormat::Flac;
             st.save();
         }
         let song = compile_for_export(&s.project.peek(), Some(s.current_pattern()), &s.library.peek());
@@ -74,7 +81,10 @@ pub fn ExportDialog() -> Element {
         spawn(async move {
             let job = background(move || {
                 let audio = render_song_with(song, sr, tail_mode, &|f| pr2.store(f.to_bits(), Ordering::Relaxed), Some(&c)).ok_or_else(|| "Export cancelled".to_string())?;
-                write_wav(&out, &audio, sr, depth)?;
+                match fmt {
+                    ExportFormat::Wav => write_wav(&out, &audio, sr, depth)?,
+                    ExportFormat::Flac => std::fs::write(&out, encode_flac(&audio, sr, depth)?).map_err(|e| format!("cannot write {}: {e}", out.display()))?,
+                }
                 Ok::<_, String>((out, audio.len() as f64 / 2.0 / sr as f64))
             });
             // Poll progress while the render runs.
@@ -98,15 +108,31 @@ pub fn ExportDialog() -> Element {
 
     let busy = progress().is_some();
     rsx! {
-        Dialog { title: "Export WAV", on_close: move |_| { cancel.peek().store(true, Ordering::Relaxed); ui.write().modal = Modal::None },
+        Dialog { title: "Export audio", on_close: move |_| { cancel.peek().store(true, Ordering::Relaxed); ui.write().modal = Modal::None },
             div { class: "text-sm text-muted-foreground", "Renders the {what} offline: {secs:.2} s (plus any tail), stereo." }
+            div { class: "flex items-center gap-3",
+                Label { "Format" }
+                div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
+                    for (f, label) in [(ExportFormat::Wav, "WAV"), (ExportFormat::Flac, "FLAC")] {
+                        button { key: "{label}", class: if format() == f { "px-3 py-1 bg-primary text-primary-foreground" } else { "px-3 py-1 hover:bg-secondary" },
+                            onclick: move |_| {
+                                format.set(f);
+                                if f == ExportFormat::Flac && depth() == BitDepth::Float32 { depth.set(BitDepth::TwentyFour) }
+                                let mut p = PathBuf::from(path.peek().trim());
+                                p.set_extension(f.extension());
+                                path.set(p.display().to_string());
+                            }, "{label}" }
+                    }
+                }
+            }
             Label { "Output file" }
             Input { value: path(), oninput: move |v| path.set(v) }
             div { class: "flex items-center gap-3",
                 Label { "Bit depth" }
                 div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
                     for (d, label) in [(BitDepth::Sixteen, "16-bit"), (BitDepth::TwentyFour, "24-bit"), (BitDepth::Float32, "32-bit float")] {
-                        button { key: "{label}", class: if depth() == d { "px-3 py-1 bg-primary text-primary-foreground" } else { "px-3 py-1 hover:bg-secondary" }, onclick: move |_| depth.set(d), "{label}" }
+                        button { key: "{label}", disabled: format() == ExportFormat::Flac && d == BitDepth::Float32,
+                            class: if depth() == d { "px-3 py-1 bg-primary text-primary-foreground" } else { "px-3 py-1 hover:bg-secondary disabled:opacity-40" }, onclick: move |_| depth.set(d), "{label}" }
                     }
                 }
             }

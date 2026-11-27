@@ -55,6 +55,24 @@ pub enum TailMode {
 /// Longest tail rendered by [`TailMode::Leave`] / [`TailMode::Wrap`].
 pub const MAX_TAIL_SECS: u32 = 30;
 
+/// Output file format (FL Studio "Exporting Audio & MIDI" › Output format).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ExportFormat {
+    #[default]
+    Wav,
+    /// Lossless FLAC (16 or 24 bit), encoded in-house (see [`encode_flac`]).
+    Flac,
+}
+
+impl ExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            ExportFormat::Wav => "wav",
+            ExportFormat::Flac => "flac",
+        }
+    }
+}
+
 /// Export settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExportOptions {
@@ -62,11 +80,12 @@ pub struct ExportOptions {
     pub tail: TailMode,
     /// One of [`EXPORT_RATES`].
     pub sample_rate: u32,
+    pub format: ExportFormat,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { depth: BitDepth::Sixteen, tail: TailMode::Cut, sample_rate: EXPORT_SAMPLE_RATE }
+        ExportOptions { depth: BitDepth::Sixteen, tail: TailMode::Cut, sample_rate: EXPORT_SAMPLE_RATE, format: ExportFormat::Wav }
     }
 }
 
@@ -188,7 +207,215 @@ pub fn export_wav(
     export_wav_with(project, current_pattern, lib, path, &ExportOptions { depth, ..ExportOptions::default() }, progress, cancel)
 }
 
-/// [`export_wav`] with full export options.
+// ---------------------------------------------------------------------------------------------
+// FLAC encoder (no dependency): fixed linear predictors (order 0–4) with Rice-coded residuals,
+// CONSTANT / VERBATIM fallbacks, 4096-sample blocks, independent stereo channels.
+// Format reference: https://xiph.org/flac/format.html
+
+const FLAC_BLOCK: usize = 4096;
+
+struct BitWriter {
+    buf: Vec<u8>,
+    acc: u64,
+    n: u32,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        BitWriter { buf: Vec::new(), acc: 0, n: 0 }
+    }
+    /// Append the low `bits` bits of `v` (bits ≤ 32), most significant first.
+    fn put(&mut self, v: u64, bits: u32) {
+        if bits == 0 {
+            return;
+        }
+        self.acc = (self.acc << bits) | (v & ((1u64 << bits) - 1));
+        self.n += bits;
+        while self.n >= 8 {
+            self.n -= 8;
+            self.buf.push((self.acc >> self.n) as u8);
+        }
+        self.acc &= (1u64 << self.n) - 1;
+    }
+    fn put_signed(&mut self, v: i64, bits: u32) {
+        self.put(v as u64, bits);
+    }
+    /// `q` zero bits followed by a one.
+    fn unary(&mut self, mut q: u64) {
+        while q >= 32 {
+            self.put(0, 32);
+            q -= 32;
+        }
+        self.put(1, q as u32 + 1);
+    }
+    fn align(&mut self) {
+        if self.n > 0 {
+            self.put(0, 8 - self.n);
+        }
+    }
+}
+
+fn crc8(data: &[u8]) -> u8 {
+    data.iter().fold(0u8, |mut c, &b| {
+        c ^= b;
+        for _ in 0..8 {
+            c = if c & 0x80 != 0 { (c << 1) ^ 0x07 } else { c << 1 };
+        }
+        c
+    })
+}
+
+fn crc16(data: &[u8]) -> u16 {
+    data.iter().fold(0u16, |mut c, &b| {
+        c ^= (b as u16) << 8;
+        for _ in 0..8 {
+            c = if c & 0x8000 != 0 { (c << 1) ^ 0x8005 } else { c << 1 };
+        }
+        c
+    })
+}
+
+/// FLAC's UTF-8-style coding of the frame number.
+fn put_utf8(bw: &mut BitWriter, v: u64) {
+    if v < 0x80 {
+        return bw.put(v, 8);
+    }
+    let n = match v {
+        0..=0x7FF => 2,
+        0x800..=0xFFFF => 3,
+        0x1_0000..=0x1F_FFFF => 4,
+        0x20_0000..=0x3FF_FFFF => 5,
+        _ => 6,
+    };
+    let lead = (0xFF00u32 >> n) as u64 & 0xFF;
+    bw.put(lead | (v >> (6 * (n - 1))), 8);
+    for i in (0..n - 1).rev() {
+        bw.put(0x80 | ((v >> (6 * i)) & 0x3F), 8);
+    }
+}
+
+fn fixed_residual(x: &[i32], order: usize) -> Vec<i64> {
+    (order..x.len())
+        .map(|i| {
+            let s = |k: usize| x[i - k] as i64;
+            match order {
+                0 => s(0),
+                1 => s(0) - s(1),
+                2 => s(0) - 2 * s(1) + s(2),
+                3 => s(0) - 3 * s(1) + 3 * s(2) - s(3),
+                _ => s(0) - 4 * s(1) + 6 * s(2) - 4 * s(3) + s(4),
+            }
+        })
+        .collect()
+}
+
+fn zigzag(r: i64) -> u64 {
+    ((r << 1) ^ (r >> 63)) as u64
+}
+
+/// Rice parameter (0..=30) and total residual bits for a partition.
+fn rice_cost(res: &[i64]) -> (u32, u64) {
+    let sum: u64 = res.iter().map(|&r| zigzag(r)).sum();
+    let mean = sum / res.len().max(1) as u64;
+    let k = if mean == 0 { 0 } else { (63 - mean.leading_zeros()).min(30) };
+    let bits = res.iter().map(|&r| (zigzag(r) >> k) + 1 + k as u64).sum();
+    (k, bits)
+}
+
+fn encode_subframe(bw: &mut BitWriter, x: &[i32], bps: u32) {
+    if x.iter().all(|&v| v == x[0]) {
+        bw.put(0b0000_0000, 8); // CONSTANT
+        return bw.put_signed(x[0] as i64, bps);
+    }
+    let verbatim_bits = bps as u64 * x.len() as u64;
+    let best = (0..=4usize.min(x.len().saturating_sub(1)))
+        .map(|order| {
+            let res = fixed_residual(x, order);
+            let (k, bits) = rice_cost(&res);
+            (order, res, k, bits + order as u64 * bps as u64 + 2 + 4 + 5)
+        })
+        .min_by_key(|(_, _, _, bits)| *bits);
+    match best {
+        Some((order, res, k, bits)) if bits < verbatim_bits => {
+            bw.put(0, 1);
+            bw.put(0b001000 | order as u64, 6); // FIXED, predictor order
+            bw.put(0, 1);
+            for &v in &x[..order] {
+                bw.put_signed(v as i64, bps);
+            }
+            bw.put(0b01, 2); // RICE2 (5-bit parameters)
+            bw.put(0, 4); // partition order 0
+            bw.put(k as u64, 5);
+            for &r in &res {
+                let u = zigzag(r);
+                bw.unary(u >> k);
+                bw.put(u & ((1u64 << k) - 1), k);
+            }
+        }
+        _ => {
+            bw.put(0b0000_0010, 8); // VERBATIM
+            for &v in x {
+                bw.put_signed(v as i64, bps);
+            }
+        }
+    }
+}
+
+/// Encode interleaved stereo f32 as a FLAC stream (16 or 24 bit, same rounding as WAV).
+pub fn encode_flac(samples: &[f32], sample_rate: u32, depth: BitDepth) -> Result<Vec<u8>, String> {
+    let bps = match depth {
+        BitDepth::Sixteen => 16u32,
+        BitDepth::TwentyFour => 24,
+        BitDepth::Float32 => return Err("FLAC export supports 16 or 24 bit only".into()),
+    };
+    let max = ((1i64 << (bps - 1)) - 1) as f32;
+    let q = |s: f32| ((if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }) * max).round() as i32;
+    let frames = samples.len() / 2;
+    let (left, right): (Vec<i32>, Vec<i32>) = (0..frames).map(|i| (q(samples[2 * i]), q(samples[2 * i + 1]))).unzip();
+    let block = FLAC_BLOCK.min(frames.max(1));
+    let mut out = b"fLaC".to_vec();
+    // STREAMINFO (last metadata block).
+    let mut bw = BitWriter::new();
+    bw.put(1, 1);
+    bw.put(0, 7);
+    bw.put(34, 24);
+    bw.put(block as u64, 16);
+    bw.put(block as u64, 16);
+    bw.put(0, 24); // min frame size unknown
+    bw.put(0, 24); // max frame size unknown
+    bw.put(sample_rate as u64, 20);
+    bw.put(1, 3); // channels - 1
+    bw.put(bps as u64 - 1, 5);
+    bw.put((frames as u64) >> 32, 4);
+    bw.put(frames as u64 & 0xFFFF_FFFF, 32);
+    for _ in 0..4 {
+        bw.put(0, 32); // MD5 unknown
+    }
+    out.extend_from_slice(&bw.buf);
+    for (fi, start) in (0..frames).step_by(block).enumerate() {
+        let end = (start + block).min(frames);
+        let mut bw = BitWriter::new();
+        bw.put(0xFFF8, 16); // sync, fixed blocksize
+        bw.put(0b0111, 4); // block size: 16-bit (n-1) at end of header
+        bw.put(0b0000, 4); // sample rate: from STREAMINFO
+        bw.put(0b0001, 4); // two independent channels
+        bw.put(if bps == 16 { 0b100 } else { 0b110 }, 3);
+        bw.put(0, 1);
+        put_utf8(&mut bw, fi as u64);
+        bw.put((end - start - 1) as u64, 16);
+        let crc = crc8(&bw.buf);
+        bw.put(crc as u64, 8);
+        encode_subframe(&mut bw, &left[start..end], bps);
+        encode_subframe(&mut bw, &right[start..end], bps);
+        bw.align();
+        let crc = crc16(&bw.buf);
+        bw.put(crc as u64, 16);
+        out.extend_from_slice(&bw.buf);
+    }
+    Ok(out)
+}
+
+/// [`export_wav`] with full export options (format, bit depth, rate, tail).
 pub fn export_wav_with(
     project: &Project,
     current_pattern: Option<PatternId>,
@@ -202,8 +429,14 @@ pub fn export_wav_with(
     if !EXPORT_RATES.contains(&rate) {
         return Err(format!("unsupported export sample rate {rate} Hz (use one of {EXPORT_RATES:?})"));
     }
+    if opts.format == ExportFormat::Flac && opts.depth == BitDepth::Float32 {
+        return Err("FLAC export supports 16 or 24 bit only".into());
+    }
     let song = compile_for_export(project, current_pattern, lib);
     let audio = render_song_with(song, rate, opts.tail, progress, cancel).ok_or_else(|| "export cancelled".to_string())?;
-    write_wav(path, &audio, rate, opts.depth)?;
+    match opts.format {
+        ExportFormat::Wav => write_wav(path, &audio, rate, opts.depth)?,
+        ExportFormat::Flac => std::fs::write(path, encode_flac(&audio, rate, opts.depth)?).map_err(|e| format!("cannot write {}: {e}", path.display()))?,
+    }
     Ok(audio.len() as f64 / 2.0 / rate as f64)
 }

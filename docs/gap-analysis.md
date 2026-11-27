@@ -145,7 +145,7 @@ Grouped by area (numbers refer to the matrix):
   - Picker #53, performance mode #54.
 - **Browser:** tags #56, search #57.
 - **Project:** undo/history #61, zipped project #63.
-- **Export:** 32-bit float and sample-rate choice #64, MP3/OGG/FLAC #65, stems #67, tail modes #68.
+- **Export:** MP3 / OGG export (from #65, which now ships FLAC: needs an encoder dependency outside the whitelist; see `decisions.md`), stems #67.
 - **Large systems:**
   - NOT-IN-SCOPE: mixer #69, insert controls and EQ #70, mixer routing #7, time signature #59.
   - MISSING: PDC #71, audio recording #72, VST/AU #74, automation recording #75.
@@ -279,7 +279,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
 |---|---|---|---|---|---|---|---|
 | 64 | WAV bit depth and rate (EXP "WAV bit depth", "Output format") | 16-bit int, 24-bit int, 32-bit float | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-64)` on `gap-closure`.** `render.rs` `BitDepth::Float32` (IEEE float WAV, lossless, unclipped), `EXPORT_RATES = [44100, 48000, 88200, 96000]`, `ExportOptions.sample_rate` (other rates are refused before writing); `export.rs` 32-bit float button and Sample rate selector (persisted in settings). Tests: `export_float32_and_sample_rates` (float header and bit-exact samples; 7.5 s ±10 ms at every rate; bad rate → error and no file), `acceptance_four_bars_at_128_bpm_duration`, `export_24_bit_readable`. | None in logic. Dialog: §9 E4. | P2 | S |
-| 65 | MP3 / OGG / FLAC export (EXP "Output format") | Several output formats | MISSING | `render.rs` writes WAV with hound only | No encoders (the dependency whitelist excludes them) | P1 | M |
+| 65 | MP3 / OGG / FLAC export (EXP "Output format") | Several output formats | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed for FLAC 2026-11-27, `fix(gap-65)` on `missing-closure`.** `render.rs` `encode_flac` (in-house encoder: FIXED order 0–4, Rice-2, CONSTANT/VERBATIM, CRC-8/16, 4096-sample blocks), `ExportFormat {Wav, Flac}`, `ExportOptions.format`; `export.rs` Format selector (32-bit float disabled for FLAC; the extension follows the format). Test: `export_flac_lossless_roundtrip` (16 and 24 bit decode back exactly to the quantised render; smaller than WAV; float refused). ffmpeg `-err_detect crccheck` decodes the files without errors (manual dev check). | **MP3 / OGG moved to ROADMAP:** no encoder on the whitelist. Candidate crates and the reason are in `decisions.md`; adding them needs owner approval. UI: §9 M65. | P1 | M |
 | 66 | Offline render (EXP "About Rendering") | Non-real-time render | IMPLEMENTED | `render.rs` `render_song`; `deterministic_bit_identical_render`, `golden_starter_song` | — | P0 | — |
 | 67 | Split mixer tracks / stems (EXP "Split Mixer Tracks") | One WAV per track | MISSING | not found | No per-channel or per-track stems | P1 | M |
 | 68 | Tail options (EXP "Tail") | Leave, wrap or cut the remainder | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-68)` on `gap-closure`.** `render.rs` `TailMode {Cut, Leave, Wrap}`, `MAX_TAIL_SECS = 30`, `ExportOptions`, `render_song_with`, `render_project_with`, `export_wav_with`; `export.rs` Tail selector (Cut is the default, per `assumptions.md` §9). Test: `export_tail_cut_leave_wrap` (Cut has exact length; Leave appends an audible tail ending in silence with the song part bit-identical; Wrap keeps the length and equals song + tail sample by sample; an empty project has no tail). Existing duration tests unchanged. | None in logic. Dialog: §9 E3. | P1 | S |
@@ -408,6 +408,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M49. Drag a clip's right edge to 1.5 bars: the pattern plays one and a half times and stops at the clip end. Drag its left edge right by one beat: the clip starts later and the remaining notes stay where they were. Ctrl+click in the middle of a 2-bar clip: it splits in two and playback is unchanged. Select a clip and press Chop beats: it becomes one-beat clips.
 - M10. On Bass, turn on Mono and draw overlapping notes: only one sounds at a time. Turn on Porta with Slide time 0.3 s: each note audibly glides from the previous pitch.
 - M19. On Bass, turn on Filter at 300 Hz: it sounds muffled. Raise Resonance to 0.8: a whistling peak appears. Set Env amount to 0.7 with Env decay 0.2 s: each note opens bright and closes quickly (a "pluck").
+- M65. Export with Format = FLAC at 24-bit. The `.flac` file plays in another player, is noticeably smaller than the WAV, and its length matches. The 32-bit float button is greyed out while FLAC is selected.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 

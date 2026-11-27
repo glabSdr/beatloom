@@ -82,7 +82,7 @@ pub fn TopBar() -> Element {
                         }
                     }
                 }
-                Button { variant: ButtonVariant::Outline, size: ButtonSize::Sm, title: "Export WAV (Ctrl+E)", onclick: move |_| ui.write().modal = Modal::Export, "Export" }
+                Button { variant: ButtonVariant::Outline, size: ButtonSize::Sm, title: "Export WAV / FLAC (Ctrl+E)", onclick: move |_| ui.write().modal = Modal::Export, "Export" }
                 Button { variant: ButtonVariant::Accent, size: ButtonSize::Sm, title: "Generate an arrangement with AI", onclick: move |_| ui.write().modal = Modal::Ai, "✦ AI" }
             }
             div { class: "flex-1" }

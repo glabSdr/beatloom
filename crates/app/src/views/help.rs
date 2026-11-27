@@ -12,7 +12,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+N", "New project"),
     ("Ctrl+O", "Open project"),
     ("Ctrl+S / Ctrl+Shift+S", "Save / save as"),
-    ("Ctrl+E", "Export WAV"),
+    ("Ctrl+E", "Export audio (WAV / FLAC)"),
     ("F1 or ?", "This help"),
     ("Step: click / Shift+click / wheel / right-click", "Toggle / cycle velocity / fine velocity / clear"),
     ("Piano roll: click / drag / edge-drag / right-click", "Add / move / resize / delete note (Alt = no snap)"),

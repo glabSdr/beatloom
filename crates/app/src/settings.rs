@@ -20,6 +20,9 @@ pub struct Settings {
     /// Export sample rate in Hz; `None` = 44.1 kHz.
     #[serde(default)]
     pub export_rate: Option<u32>,
+    /// FLAC instead of WAV.
+    #[serde(default)]
+    pub export_flac: bool,
     /// Output device name; `None` = system default.
     #[serde(default)]
     pub output_device: Option<String>,
