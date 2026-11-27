@@ -200,7 +200,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 13 | Fill each N steps (CR channel menu) | Fill every 2, 4 or 8 steps | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-13)` on `missing-closure`.** `model.rs` `Pattern::fill_each` (every n-th step on, the rest off, kept values preserved, odd lengths respected); `rack.rs` "Fill each 2 / 4 / 8" buttons for the selected channel. Test: `model::tests::fill_each_n_steps` (mutation-checked). | None in logic. "Advanced fill" (the FL fill tool) is not part of this row. UI: §9 M13. | P1 | S |
 | 14 | Channel filter groups (CR "Channel Filter Groups") | Show subsets of channels | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-14)` on `missing-closure`.** `model.rs` `Channel.group`, `GroupFilter {All, Unsorted, Group}`, `Project::channel_groups`, `Project::filtered_channels`; `rack.rs` Show filter (All / Unsorted / groups) and Page Up/Down to switch; `channel_settings.rs` Group field; `UiState.rack_group`. Test: `model::tests::channel_filter_groups`. | None in logic. UI: §9 M14. | P2 | S |
 | 15 | Layer channels (LAY) | One channel triggers child channels | MISSING | not found | — | P2 | M |
-| 16 | Arpeggiator (MISC "Arpeggiator") | Real-time arpeggio | MISSING | not found | — | P2 | M |
+| 16 | Arpeggiator (MISC "Arpeggiator") | Real-time arpeggio | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-16)` on `missing-closure`.** `model.rs` `ArpDirection` and `ArpOpts {direction, time, gate, range, repeat}` on `Channel.arp`; `compile.rs` `arp_events` (held notes → steps; restarts on chord change; deterministic random); `channel_settings.rs` Arpeggiator section. Test: `compile::tests::arpeggiator_directions_range_gate_repeat` (up / down / up-down, 2-octave range, 50 % gate, repeat ×2, deterministic random, off). | None in logic for these options. No arp slide or chord modes (`decisions.md`). UI: §9 M16. | P2 | M |
 
 ### 7.2 Sampler channel
 
@@ -427,6 +427,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M20. On Pad, turn on the LFO at 5 Hz with → Pitch 0.3 st: gentle vibrato. Set → Volume 0.8: tremolo. Set → Pan 1 at 0.5 Hz: the pad sweeps between the ears. With the filter on, → Cutoff 0.6 gives a wah-like sweep.
 - M32. On Bass, draw a long C3 note, turn on Slide, and draw a short G3 note overlapping its middle: it is dashed with ↗. Playback bends the C3 up to G3 and holds there; no second note starts.
 - M33. Draw C4 then C5 one after the other on a melodic channel with Porta off. Select the C5 note and press "Porta sel." (it shows ⌒): only that transition now glides up; other notes still jump.
+- M16. On Keys, turn on the Arpeggiator (Up, 1/16, 2 oct) and hold a C-minor chord for a bar in the piano roll: it plays as a running 16th-note arpeggio over two octaves. Try Up & down and Repeat ×2.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 

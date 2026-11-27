@@ -61,3 +61,7 @@
   - **Format:** a minimal STORED (uncompressed) ZIP written and read in-house, since no zip crate is on the whitelist. Archives pass `unzip -t` and Python's `zipfile`; audio rarely compresses with deflate, so storing costs little.
   - **What the reader accepts:** only uncompressed entries, which is what Beatloom writes; others get a clear error. Entry names with absolute paths, drive letters or `..` are refused before anything is written (zip-slip guard).
   - **Opening:** a `.zip` is extracted to `<name>_unzipped/` next to it. Save and the reopen-last-project setting then use the extracted `project.beatloom.json`, never the archive.
+- **Arpeggiator (gap 16, 2026-11-27).**
+  - **When it runs:** it is applied when the song is compiled, not in real time, so live playback and export stay identical and deterministic. Beatloom has no live MIDI input that would need a real-time arpeggiator.
+  - **What it has:** direction (up, down, up & down, deterministic random), step time, gate, 1–4 octave range and repeat.
+  - **Not done:** FL's Slide option and its chord modes (classic / template).

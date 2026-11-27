@@ -222,14 +222,63 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
         }
     }
     let index_of = |id| project.channels.iter().position(|c| c.id == id);
+    for (idx, ch) in project.channels.iter().enumerate().filter(|(_, c)| c.arp.enabled) {
+        arp_events(project, pat, idx, ch, out);
+    }
     for n in pat.notes.iter().filter(|n| !n.muted) {
-        if let Some(idx) = index_of(n.channel) {
+        if let Some(idx) = index_of(n.channel).filter(|&i| !project.channels[i].arp.enabled) {
             if n.velocity > 0.0 {
                 let mix = project.channels[idx].swing_mix;
                 let e = Event::note(n.start as f64 + swing_offset(n.start, project.swing * mix), idx as u16, n.pitch, n.velocity, n.length.max(1) as f32);
                 out.push(Event { pan: n.pan, release: n.release, slide: n.slide, porta: n.porta, ..e });
             }
         }
+    }
+}
+
+/// Arpeggiator: at every arp step, the channel's held notes (expanded over the octave range,
+/// ordered by direction) produce one note; the sequence restarts whenever the held chord changes.
+fn arp_events(project: &Project, pat: &Pattern, idx: usize, ch: &crate::model::Channel, out: &mut Vec<Event>) {
+    use crate::model::ArpDirection;
+    let a = ch.arp;
+    let notes: Vec<&crate::model::Note> = pat.notes.iter().filter(|n| n.channel == ch.id && !n.muted && !n.slide).collect();
+    let (Some(t0), Some(t1)) = (notes.iter().map(|n| n.start).min(), notes.iter().map(|n| n.start + n.length).max()) else { return };
+    let step = a.time.max(1);
+    let (mut prev, mut k, mut rng) = (Vec::<u8>::new(), 0u32, 0x2545_F491u32 ^ ch.id);
+    let mut t = t0;
+    while t < t1 {
+        let held_notes: Vec<&&crate::model::Note> = notes.iter().filter(|n| n.start <= t && t < n.start + n.length).collect();
+        let mut held: Vec<u8> = held_notes.iter().map(|n| n.pitch).collect();
+        held.sort_unstable();
+        held.dedup();
+        if held.is_empty() {
+            prev.clear();
+            t += step;
+            continue;
+        }
+        if held != prev {
+            k = 0;
+            prev = held.clone();
+        }
+        let seq: Vec<u8> = (0..a.range as u32).flat_map(|o| held.iter().map(move |p| *p as u32 + 12 * o)).filter(|p| *p <= crate::time::PITCH_MAX as u32).map(|p| p as u8).collect();
+        let order: Vec<u8> = match a.direction {
+            ArpDirection::Up | ArpDirection::Random => seq.clone(),
+            ArpDirection::Down => seq.iter().rev().copied().collect(),
+            ArpDirection::UpDown if seq.len() > 2 => seq.iter().copied().chain(seq[1..seq.len() - 1].iter().rev().copied()).collect(),
+            ArpDirection::UpDown => seq.clone(),
+        };
+        let i = (k / a.repeat.max(1) as u32) as usize % order.len();
+        let pitch = if a.direction == ArpDirection::Random {
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            order[(rng >> 16) as usize % order.len()]
+        } else {
+            order[i]
+        };
+        let vel = held_notes.iter().map(|n| n.velocity).fold(0.0f32, f32::max);
+        let tick = t as f64 + swing_offset(t, project.swing * ch.swing_mix);
+        out.push(Event::note(tick, idx as u16, pitch, vel, (step as f32 * a.gate).max(1.0)));
+        k += 1;
+        t += step;
     }
 }
 
@@ -563,6 +612,41 @@ mod tests {
         p.patterns[0].toggle_mute(&[0, 1]);
         assert!(!p.patterns[0].notes[0].muted && p.patterns[0].notes[1].muted);
         assert!(Project::from_json(&p.to_json()).unwrap().patterns[0].notes[1].muted, "saved");
+    }
+
+    /// gap-16: channel arpeggiator (FL Misc › Arpeggiator): direction, time, gate, range, repeat.
+    #[test]
+    fn arpeggiator_directions_range_gate_repeat() {
+        use crate::model::{ArpDirection, ArpOpts};
+        let mk = |arp: ArpOpts| {
+            let mut p = Project::empty();
+            let k = p.add_channel(|id| Channel::synth(id, "keys", SynthPreset::Keys));
+            p.channel_mut(k).unwrap().arp = arp;
+            // C–E–G held for a quarter bar (96 ticks).
+            for pitch in [60u8, 64, 67] {
+                p.patterns[0].notes.push(Note { channel: k, pitch, start: 0, length: 96, velocity: 0.9, ..Note::default() });
+            }
+            let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+            s.events.iter().map(|e| (e.tick as u32, e.pitch, e.gate as u32)).collect::<Vec<_>>()
+        };
+        let on = |f: fn(&mut ArpOpts)| { let mut a = ArpOpts { enabled: true, ..ArpOpts::default() }; f(&mut a); a };
+        let pitches = |v: &[(u32, u8, u32)]| v.iter().map(|e| e.1).collect::<Vec<_>>();
+        // Up, 1/32 steps (12 ticks): 8 steps across the chord.
+        let up = mk(on(|a| { a.time = 12; }));
+        assert_eq!(pitches(&up), vec![60, 64, 67, 60, 64, 67, 60, 64]);
+        assert_eq!(up.iter().map(|e| e.0).collect::<Vec<_>>(), (0..8).map(|i| i * 12).collect::<Vec<_>>());
+        assert_eq!(pitches(&mk(on(|a| { a.time = 12; a.direction = ArpDirection::Down; }))), vec![67, 64, 60, 67, 64, 60, 67, 64]);
+        assert_eq!(pitches(&mk(on(|a| { a.time = 12; a.direction = ArpDirection::UpDown; }))), vec![60, 64, 67, 64, 60, 64, 67, 64]);
+        // Range 2 octaves; gate 50 %; repeat 2.
+        assert_eq!(pitches(&mk(on(|a| { a.time = 12; a.range = 2; }))), vec![60, 64, 67, 72, 76, 79, 60, 64]);
+        assert!(mk(on(|a| { a.time = 24; a.gate = 0.5; })).iter().all(|e| e.2 == 12), "gate = half a step");
+        assert_eq!(pitches(&mk(on(|a| { a.time = 12; a.repeat = 2; }))), vec![60, 60, 64, 64, 67, 67, 60, 60]);
+        // Random is deterministic and only uses held pitches.
+        let r1 = mk(on(|a| { a.time = 12; a.direction = ArpDirection::Random; }));
+        assert_eq!(r1, mk(on(|a| { a.time = 12; a.direction = ArpDirection::Random; })));
+        assert!(pitches(&r1).iter().all(|p| [60, 64, 67].contains(p)));
+        // Off: the chord plays as written.
+        assert_eq!(mk(ArpOpts::default()).len(), 3);
     }
 
     #[test]

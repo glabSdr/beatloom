@@ -169,6 +169,49 @@ impl FilterOpts {
     }
 }
 
+/// Arpeggio order (FL "Miscellaneous Channel Settings" › Arpeggiator › direction).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArpDirection {
+    #[default]
+    Up,
+    Down,
+    UpDown,
+    /// Deterministic pseudo-random order.
+    Random,
+}
+
+/// Channel arpeggiator: held notes become a sequence (applied when the song is compiled).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArpOpts {
+    pub enabled: bool,
+    pub direction: ArpDirection,
+    /// Step length in ticks (24 = 1/16).
+    pub time: u32,
+    /// Note length as a fraction of a step (0.05–1).
+    pub gate: f32,
+    /// Octaves spanned (1–4).
+    pub range: u8,
+    /// Times each note repeats (1–4).
+    pub repeat: u8,
+}
+
+impl Default for ArpOpts {
+    fn default() -> Self {
+        ArpOpts { enabled: false, direction: ArpDirection::Up, time: 24, gate: 1.0, range: 1, repeat: 1 }
+    }
+}
+
+impl ArpOpts {
+    fn sanitize(&mut self) {
+        self.time = self.time.clamp(3, TICKS_PER_BAR);
+        self.gate = if self.gate.is_finite() { self.gate.clamp(0.05, 1.0) } else { 1.0 };
+        self.range = self.range.clamp(1, 4);
+        self.repeat = self.repeat.clamp(1, 4);
+    }
+}
+
 /// LFO waveform (FL "Instrument" tab › LFO Section).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -382,6 +425,9 @@ pub struct Channel {
     /// LFO (any channel kind).
     #[serde(default, skip_serializing_if = "is_default_lfo")]
     pub lfo: LfoOpts,
+    /// Arpeggiator for this channel's piano-roll notes.
+    #[serde(default, skip_serializing_if = "is_default_arp")]
+    pub arp: ArpOpts,
     /// Root key: the note that plays the sample (or synth) at its native pitch. MIDI, C4 = 60.
     #[serde(default = "default_root")]
     pub root_note: u8,
@@ -395,6 +441,9 @@ fn one() -> f32 {
 }
 fn default_poly() -> u8 {
     DEFAULT_POLYPHONY
+}
+fn is_default_arp(a: &ArpOpts) -> bool {
+    *a == ArpOpts::default()
 }
 fn is_default_lfo(l: &LfoOpts) -> bool {
     *l == LfoOpts::default()
@@ -441,6 +490,7 @@ impl Channel {
             sample: SampleOpts::default(),
             filter: FilterOpts::default(),
             lfo: LfoOpts::default(),
+            arp: ArpOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
         }
@@ -468,6 +518,7 @@ impl Channel {
             sample: SampleOpts::default(),
             filter: FilterOpts::default(),
             lfo: LfoOpts::default(),
+            arp: ArpOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
         }
@@ -492,6 +543,7 @@ impl Channel {
         self.sample.sanitize();
         self.filter.sanitize();
         self.lfo.sanitize();
+        self.arp.sanitize();
         self.swing_mix = if self.swing_mix.is_finite() { self.swing_mix.clamp(0.0, 1.0) } else { 1.0 };
         self.slide_time = if self.slide_time.is_finite() { self.slide_time.clamp(0.0, 5.0) } else { 0.1 };
         if let ChannelKind::Synth { params, .. } = &mut self.kind {

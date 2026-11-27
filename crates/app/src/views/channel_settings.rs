@@ -1,6 +1,6 @@
 //! Right-hand panel: settings of the selected channel.
 
-use beatloom_core::model::{ChannelKind, DeclickMode, LfoShape, LoopMode, StretchMode, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
+use beatloom_core::model::{ArpDirection, ChannelKind, DeclickMode, LfoShape, LoopMode, StretchMode, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
 use beatloom_core::time::{note_name, PITCH_MAX, PITCH_MIN};
 use dioxus::prelude::*;
 
@@ -241,6 +241,33 @@ pub fn ChannelSettings() -> Element {
                         oninput: move |v: f64| edit(Box::new(move |c| c.filter.env.sustain = v as f32)) }
                     Param { label: "Env release", value: ch.filter.env.release as f64, min: 0.0, max: 4.0, step: 0.001, unit: " s",
                         oninput: move |v: f64| edit(Box::new(move |c| c.filter.env.release = v as f32)) }
+                }
+            }
+            div { class: "flex flex-col gap-2 rounded-md border p-2",
+                div { class: "flex items-center justify-between gap-2",
+                    Label { "Arpeggiator" }
+                    Switch { checked: ch.arp.enabled, title: "Play held piano-roll notes as an arpeggio", onchange: move |v: bool| edit(Box::new(move |c| c.arp.enabled = v)) }
+                }
+                if ch.arp.enabled {
+                    div { class: "grid grid-cols-2 gap-2",
+                        Select { class: "h-7", value: format!("{:?}", ch.arp.direction),
+                            options: [("Up", "Up"), ("Down", "Down"), ("UpDown", "Up & down"), ("Random", "Random")].iter().map(|(k, l)| (k.to_string(), l.to_string())).collect::<Vec<_>>(),
+                            onchange: move |v: String| {
+                                let d = match v.as_str() { "Down" => ArpDirection::Down, "UpDown" => ArpDirection::UpDown, "Random" => ArpDirection::Random, _ => ArpDirection::Up };
+                                edit(Box::new(move |c| c.arp.direction = d))
+                            } }
+                        Select { class: "h-7", value: ch.arp.time.to_string(), title: "Step length",
+                            options: [(96u32, "1/4"), (48, "1/8"), (24, "1/16"), (12, "1/32")].iter().map(|(t, l)| (t.to_string(), l.to_string())).collect::<Vec<_>>(),
+                            onchange: move |v: String| if let Ok(t) = v.parse::<u32>() { edit(Box::new(move |c| c.arp.time = t)) } }
+                        Select { class: "h-7", value: ch.arp.range.to_string(), title: "Octave range",
+                            options: (1u8..=4).map(|r| (r.to_string(), format!("{r} oct"))).collect::<Vec<_>>(),
+                            onchange: move |v: String| if let Ok(r) = v.parse::<u8>() { edit(Box::new(move |c| c.arp.range = r)) } }
+                        Select { class: "h-7", value: ch.arp.repeat.to_string(), title: "Repeat each note",
+                            options: (1u8..=4).map(|r| (r.to_string(), format!("×{r}"))).collect::<Vec<_>>(),
+                            onchange: move |v: String| if let Ok(r) = v.parse::<u8>() { edit(Box::new(move |c| c.arp.repeat = r)) } }
+                    }
+                    Param { label: "Gate", value: (ch.arp.gate * 100.0) as f64, min: 5.0, max: 100.0, step: 1.0, unit: " %",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.arp.gate = (v / 100.0) as f32)) }
                 }
             }
             div { class: "flex flex-col gap-2 rounded-md border p-2",
