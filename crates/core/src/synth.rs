@@ -125,7 +125,8 @@ impl Instrument for SynthInstrument {
             SynthPreset::Pad => {
                 v.freq = midi_hz(ctx.pitch as f32 + ctx.transpose + p.tune);
                 v.phase = [0.0, 0.31, 0.67, 0.13];
-                v.amp = 1.0;
+                v.amp = 1.0; // brightness envelope: filter opens fully, then fades
+                v.amp_coef = decay_coef(0.3 + p.decay * 6.0, sr);
             }
         }
     }
@@ -234,7 +235,8 @@ impl Instrument for SynthInstrument {
                     acc += saw(v.phase[k], dt * d);
                     advance(&mut v.phase[k], dt * d);
                 }
-                let a = lp_coef(300.0 + 4000.0 * v.params.tone, sr);
+                let a = lp_coef(300.0 + 4000.0 * v.params.tone * (0.35 + 0.65 * v.amp), sr);
+                v.amp *= v.amp_coef;
                 v.filt[0] += (acc * 0.25 - v.filt[0]) * a;
                 v.filt[1] += (v.filt[0] - v.filt[1]) * a;
                 v.filt[1] * 0.8
@@ -297,6 +299,97 @@ mod tests {
         assert!(hat.len() < 44_100 / 2, "closed hat {}", hat.len());
         let open = render(SynthPreset::OpenHat, 44_100 * 8, None);
         assert!(open.len() > hat.len());
+    }
+
+    fn render_p(preset: SynthPreset, params: SynthParams, max: usize, release_at: Option<usize>) -> Vec<f32> {
+        let inst = SynthInstrument { preset, params };
+        let mut v = VoiceState::default();
+        inst.start(&mut v, &NoteCtx { pitch: 60, velocity: 1.0, sample_rate: 44_100.0, transpose: 0.0, adsr: preset.default_adsr(), seed: 7 });
+        let mut out = Vec::new();
+        let mut f = [0.0; 2];
+        for i in 0..max {
+            if Some(i) == release_at {
+                v.env.release();
+            }
+            if !inst.next(&mut v, &mut f) {
+                break;
+            }
+            out.push(f[0]);
+        }
+        out
+    }
+
+    fn with(tune: f32, decay: f32, tone: f32) -> SynthParams {
+        SynthParams { tune, decay, tone }
+    }
+
+    /// Mean absolute first difference over mean absolute value: higher = brighter.
+    fn brightness(x: &[f32]) -> f32 {
+        let d: f32 = x.windows(2).map(|w| (w[1] - w[0]).abs()).sum();
+        let a: f32 = x.iter().map(|v| v.abs()).sum();
+        d / a.max(1e-9)
+    }
+
+    fn zero_crossings(x: &[f32]) -> usize {
+        x.windows(2).filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0)).count()
+    }
+
+    /// B14: tune shifts pitch on every preset; on tonal presets +12 st doubles the frequency.
+    #[test]
+    fn tune_param_shifts_pitch_on_every_preset() {
+        for preset in SynthPreset::ALL {
+            let base = render_p(preset, with(0.0, 0.5, 0.5), 22_050, None);
+            let up = render_p(preset, with(12.0, 0.5, 0.5), 22_050, None);
+            assert_ne!(base, up, "{preset:?}: tune has no effect");
+        }
+        // The oscillator / band frequency set at note start doubles at +12 st on every preset.
+        let freq = |preset: SynthPreset, tune: f32| {
+            let mut v = VoiceState::default();
+            let ctx = NoteCtx { pitch: 60, velocity: 1.0, sample_rate: 44_100.0, transpose: 0.0, adsr: preset.default_adsr(), seed: 7 };
+            SynthInstrument { preset, params: with(tune, 0.5, 0.5) }.start(&mut v, &ctx);
+            v.freq
+        };
+        for preset in SynthPreset::ALL {
+            let r = freq(preset, 12.0) / freq(preset, 0.0);
+            assert!((r - 2.0).abs() < 1e-3, "{preset:?}: +12 st ratio {r}");
+        }
+        // And audibly for a tonal preset: zero-crossing rate doubles on the bass.
+        let base = render_p(SynthPreset::Bass, with(0.0, 0.5, 0.5), 8_000, None);
+        let up = render_p(SynthPreset::Bass, with(12.0, 0.5, 0.5), 8_000, None);
+        let r = zero_crossings(&up[1000..]) as f32 / zero_crossings(&base[1000..]).max(1) as f32;
+        assert!((r - 2.0).abs() < 0.25, "Bass: +12 st zero-crossing ratio {r}");
+    }
+
+    /// B14: decay changes the sound on every preset; drums ring longer with more decay.
+    #[test]
+    fn decay_param_changes_every_preset() {
+        for preset in SynthPreset::ALL {
+            let release = if preset.is_drum() { None } else { Some(44_100) };
+            let short = render_p(preset, with(0.0, 0.1, 0.5), 44_100 * 6, release);
+            let long = render_p(preset, with(0.0, 0.9, 0.5), 44_100 * 6, release);
+            assert_ne!(short, long, "{preset:?}: decay has no effect");
+            if preset.is_drum() {
+                assert!(long.len() > short.len(), "{preset:?}: decay 0.9 ({}) not longer than 0.1 ({})", long.len(), short.len());
+            }
+        }
+        // Pad: decay is the brightness fade time, so a long decay stays brighter late in the note.
+        let short = render_p(SynthPreset::Pad, with(0.0, 0.1, 0.8), 44_100 * 4, None);
+        let long = render_p(SynthPreset::Pad, with(0.0, 0.9, 0.8), 44_100 * 4, None);
+        let late = 44_100 * 3..44_100 * 4;
+        assert!(brightness(&long[late.clone()]) > brightness(&short[late]) * 1.1, "Pad: long decay should stay brighter");
+    }
+
+    /// B14: tone brightens every preset.
+    #[test]
+    fn tone_param_brightens_every_preset() {
+        for preset in SynthPreset::ALL {
+            let dark = render_p(preset, with(0.0, 0.5, 0.1), 22_050, None);
+            let bright = render_p(preset, with(0.0, 0.5, 0.9), 22_050, None);
+            assert_ne!(dark, bright, "{preset:?}: tone has no effect");
+            let n = dark.len().min(bright.len()).min(8_000);
+            let (bd, bb) = (brightness(&dark[..n]), brightness(&bright[..n]));
+            assert!(bb > bd, "{preset:?}: tone 0.9 brightness {bb} <= tone 0.1 brightness {bd}");
+        }
     }
 
     #[test]
