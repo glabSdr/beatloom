@@ -148,7 +148,8 @@ Grouped by area (numbers refer to the matrix):
 - **Export:** 32-bit float and sample-rate choice #64, MP3/OGG/FLAC #65, stems #67, tail modes #68.
 - **Large systems:**
   - NOT-IN-SCOPE: mixer #69, insert controls and EQ #70, mixer routing #7, time signature #59.
-  - MISSING: PDC #71, audio recording #72, MIDI input #73, VST/AU #74, automation recording #75.
+  - MISSING: PDC #71, audio recording #72, VST/AU #74, automation recording #75.
+  - NOT-IN-SCOPE (moved by the missing-closure work, spec excludes MIDI): MIDI input #73.
 
 ## 7. Full matrix
 
@@ -291,7 +292,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 70 | Insert volume/pan/mute/solo and 3-band EQ (MIX "Level Faders"…; MTP "Panel Controls") | Per-insert controls and built-in EQ | NOT-IN-SCOPE | same | No EQ or effects of any kind | P2 | L |
 | 71 | Plugin Delay Compensation (MTP "Plugin Delay Compensation (PDC)") | Automatic and manual latency compensation | MISSING | not found (no plugins exist, so nothing has latency yet) | — | P2 | L |
 | 72 | Audio recording (REC "Recording Audio") | Arm a mixer track and record | MISSING | no input stream in `device.rs` | — | P2 | L |
-| 73 | MIDI input (REC "Recording Notes") | Play and record from MIDI controllers | MISSING | not found (no MIDI crate) | — | P1 | M |
+| 73 | MIDI input (REC "Recording Notes") | Play and record from MIDI controllers | NOT-IN-SCOPE | **Moved to ROADMAP 2026-11-27 (`docs(gap-73)`, branch `missing-closure`).** Excluded by the gap-closure ground rules ("no VST/recording/MIDI"), which restate the original v1 spec constraint. No code added. | Reason: MIDI input is excluded by the spec; it also needs a MIDI crate outside the whitelist (`deps.md`). | P1 | M |
 | 74 | VST/AU hosting (WRAP; BR "Plugin Database") | Load VST 1/2/3 and AU plugins | MISSING | not found | — | P2 | L |
 | 75 | Automation recording (AREC "Recording automation") | Record knob moves into automation | MISSING | not found | — | P2 | M |
 
