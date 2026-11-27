@@ -597,6 +597,19 @@ impl Pattern {
         }
     }
 
+    /// FL "Fill each N steps": turn on every `n`-th step of channel `ch` (from the first),
+    /// turn the others off. Steps that stay on keep their values.
+    pub fn fill_each(&mut self, ch: ChannelId, n: u32) {
+        let n = n.max(1);
+        for i in 0..self.length_steps {
+            let st = self.step(ch, i);
+            let on = i % n == 0;
+            if st.on != on {
+                self.set_step(ch, i, Step { on, ..st });
+            }
+        }
+    }
+
     /// FL-style "Auto" length: fit the pattern to its content, rounded up to whole bars (>= 1).
     pub fn auto_length(&mut self) {
         let st = self.step_ticks();
@@ -1175,6 +1188,25 @@ mod tests {
         assert_eq!((b.pan, b.release), (-1.0, 1.0));
         // Neutral values are not written, so old files round-trip unchanged.
         assert!(!p.to_json().contains("\"release\": 0.5"));
+    }
+
+    /// gap-13: "Fill each N steps" (FL Channel Rack › channel menu).
+    #[test]
+    fn fill_each_n_steps() {
+        let mut p = Pattern::new(1, "x");
+        p.set_length_steps(16);
+        p.set_step(7, 3, Step { on: true, velocity: 0.4, ..Step::default() });
+        p.fill_each(7, 4);
+        let on: Vec<u32> = (0..16).filter(|&i| p.step(7, i).on).collect();
+        assert_eq!(on, vec![0, 4, 8, 12], "every 4th step on, others cleared");
+        p.fill_each(7, 2);
+        assert_eq!((0..16).filter(|&i| p.step(7, i).on).count(), 8);
+        p.set_step(7, 8, Step { on: true, velocity: 0.3, pan: 0.5, ..Step::default() });
+        p.fill_each(7, 8);
+        assert_eq!(p.step(7, 8).velocity, 0.3, "existing step values are kept");
+        p.set_length_steps(12);
+        p.fill_each(7, 8);
+        assert_eq!((0..12).filter(|&i| p.step(7, i).on).collect::<Vec<_>>(), vec![0, 8], "respects odd lengths");
     }
 
     #[test]

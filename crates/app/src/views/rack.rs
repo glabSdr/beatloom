@@ -62,6 +62,13 @@ pub fn Rack() -> Element {
                         },
                         "+ Sampler"
                     }
+                    if let Some(sel) = s.selected_channel() {
+                        span { class: "text-xs text-muted-foreground pl-2", "Fill each" }
+                        for n in [2u32, 4, 8] {
+                            Button { key: "{n}", variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Turn on every {n}th step of the selected channel (others off)",
+                                onclick: move |_| s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.fill_each(sel, n) }), "{n}" }
+                        }
+                    }
                     span { class: "text-xs text-muted-foreground pl-2",
                         "Click: toggle step · Shift+click: cycle velocity · Wheel: fine velocity · Right-click: clear"
                     }
