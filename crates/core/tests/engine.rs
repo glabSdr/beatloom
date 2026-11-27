@@ -126,9 +126,9 @@ fn polyphony_limit_respected() {
 fn two_notes_on_same_step_both_play() {
     let mut p = Project::empty();
     let k = p.add_channel(|id| Channel::synth(id, "keys", SynthPreset::Keys));
-    p.patterns[0].notes.push(Note { channel: k, pitch: 60, start: 0, length: 96, velocity: 1.0 });
-    p.patterns[0].notes.push(Note { channel: k, pitch: 64, start: 0, length: 96, velocity: 1.0 });
-    p.patterns[0].notes.push(Note { channel: k, pitch: 60, start: 0, length: 96, velocity: 1.0 }); // exact duplicate
+    p.patterns[0].notes.push(Note { channel: k, pitch: 60, start: 0, length: 96, velocity: 1.0, ..Note::default() });
+    p.patterns[0].notes.push(Note { channel: k, pitch: 64, start: 0, length: 96, velocity: 1.0, ..Note::default() });
+    p.patterns[0].notes.push(Note { channel: k, pitch: 60, start: 0, length: 96, velocity: 1.0, ..Note::default() }); // exact duplicate
     let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
     e.play();
     render(&mut e, 64);
@@ -155,7 +155,7 @@ fn voice_pool_overflow_steals_without_panic() {
     });
     for ch in [k, k2, k3] {
         for pitch in 30..90 {
-            p.patterns[0].notes.push(Note { channel: ch, pitch, start: 0, length: 384, velocity: 0.1 });
+            p.patterns[0].notes.push(Note { channel: ch, pitch, start: 0, length: 384, velocity: 0.1, ..Note::default() });
         }
     }
     let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
@@ -205,7 +205,7 @@ fn ten_thousand_notes() {
     let ch = p.add_channel(|id| Channel::synth(id, "hat", SynthPreset::ClosedHat));
     let pat = &mut p.patterns[0];
     for i in 0..10_000u32 {
-        pat.notes.push(Note { channel: ch, pitch: 60 + (i % 12) as u8, start: i * 12, length: 12, velocity: 0.5 });
+        pat.notes.push(Note { channel: ch, pitch: 60 + (i % 12) as u8, start: i * 12, length: 12, velocity: 0.5, ..Note::default() });
     }
     let t = std::time::Instant::now();
     let song = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
@@ -317,7 +317,7 @@ fn root_note_maps_sample_native_pitch() {
         p.channels[0].root_note = root;
         if let Some(pitch) = note {
             p.patterns[0].steps.clear();
-            p.patterns[0].notes.push(Note { channel: p.channels[0].id, pitch, start: 0, length: 384, velocity: 1.0 });
+            p.patterns[0].notes.push(Note { channel: p.channels[0].id, pitch, start: 0, length: 384, velocity: 1.0, ..Note::default() });
         }
         let lib = lib_with("s.wav", sine_sample(441.0, 1.0));
         let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
@@ -379,4 +379,25 @@ fn step_pan_fine_pitch_and_release_in_engine() {
     };
     let (short, mid, long) = (ring(0.0), ring(0.5), ring(1.0));
     assert!(short < mid && mid < long, "release 0/0.5/1 → {short}/{mid}/{long}");
+}
+
+/// gap-30: note pan and release velocity are audible in the engine.
+#[test]
+fn note_pan_and_release_in_engine() {
+    let render_note = |pan: f32, release: f32| {
+        let mut p = Project::empty();
+        let k = p.add_channel(|id| {
+            let mut c = Channel::synth(id, "pad", SynthPreset::Pad);
+            c.volume = 0.5;
+            c
+        });
+        p.patterns[0].notes.push(Note { channel: k, pitch: 60, start: 0, length: 48, velocity: 1.0, pan, release });
+        let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
+        e.play();
+        render(&mut e, SR as usize * 4)
+    };
+    let hard_right = render_note(1.0, 0.5);
+    assert!(peak(&left(&hard_right)) < 1e-6 && peak(&right(&hard_right)) > 0.05, "note pan");
+    let (short, long) = (render_note(0.0, 0.0), render_note(0.0, 1.0));
+    assert!(last_nonzero(&left(&short)) < last_nonzero(&left(&long)), "note release velocity lengthens the release");
 }

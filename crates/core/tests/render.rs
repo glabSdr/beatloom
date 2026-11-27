@@ -97,7 +97,7 @@ fn golden_swing_all_presets() {
     for (i, preset) in SynthPreset::ALL.into_iter().enumerate() {
         let id = p.add_channel(|id| Channel::synth(id, preset.label(), preset));
         p.patterns[0].set_step(id, i as u32, Step { on: true, velocity: 0.8, ..Step::default() });
-        p.patterns[0].notes.push(Note { channel: id, pitch: 48 + i as u8, start: (i as u32) * 24 + 12, length: 18, velocity: 0.6 });
+        p.patterns[0].notes.push(Note { channel: id, pitch: 48 + i as u8, start: (i as u32) * 24 + 12, length: 18, velocity: 0.6, ..Note::default() });
     }
     let audio = render_project(&p, None, &SampleLibrary::default(), EXPORT_SAMPLE_RATE);
     golden("swing_all_presets", rms_profile(&audio, p.bpm));
@@ -259,7 +259,7 @@ fn export_cancel_mid_render_writes_nothing() {
 fn tail_project() -> Project {
     let mut p = Project::empty();
     let pad = p.add_channel(|id| Channel::synth(id, "pad", SynthPreset::Pad));
-    p.patterns[0].notes.push(Note { channel: pad, pitch: 60, start: 288, length: 96, velocity: 1.0 });
+    p.patterns[0].notes.push(Note { channel: pad, pitch: 60, start: 288, length: 96, velocity: 1.0, ..Note::default() });
     p
 }
 

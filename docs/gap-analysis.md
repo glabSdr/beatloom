@@ -130,7 +130,7 @@ Grouped by area (numbers refer to the matrix):
   - Mono/porta #10, root note #11, arbitrary pattern length #12, fill-each-N #13.
   - Filter groups #14, layer channels #15, arpeggiator #16.
 - **Piano roll:**
-  - Note props beyond velocity #30, slide #32, porta #33, ghost channels #34.
+  - Note **MODX / MODY** (moved from #30 by the gap-closure work: they need the instrument filter, #19), slide #32, porta #33, ghost channels #34.
   - Multi-select/copy/paste #35, quantize #36, chop/strum/arp #37, scale/stamp #38.
   - Event editor #39, mute notes #40, color groups #41, time markers #42.
 - **Playlist:**
@@ -217,7 +217,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
 |---|---|---|---|---|---|---|---|
 | 29 | Add, move, resize, delete notes (PR "Adding Notes", "Moving & resizing notes", "Deleting notes") | Draw, drag, resize from the end, right-click to delete | NEEDS-MANUAL-CHECK | `piano_roll.rs:151-236`. Playback of notes is tested by `compile::tests::pattern_mode_events_sorted_with_gates`. | No automated UI test (§9 P1–P4). No resize-from-left. | P0 | — |
-| 30 | Note properties (PR "Note Properties Dialog") | VEL, PAN, REL, MODX, MODY | PARTIAL | `model.rs` `Note{velocity}`; `piano_roll.rs:112-117` velocity slider | Only velocity; no pan, release, mod X/Y per note | P1 | M |
+| 30 | Note properties (PR "Note Properties Dialog") | VEL, PAN, REL, MODX, MODY | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-30)` on `gap-closure`.** `model.rs` `Note{pan, release}` (neutral values not serialised, clamped in `Pattern::sanitize`); `compile.rs` copies them into `Event`; played via `engine.rs` `trigger_with` (from gap-2); `piano_roll.rs` selected-note Pan and Rel sliders next to Vel. Tests: `compile::tests::note_properties_compile_to_events`, `note_pan_and_release_in_engine`, `model::tests::note_properties_defaults_and_sanitize`. | **MODX / MODY moved to ROADMAP:** they need the instrument filter (#19), as in row #2. UI: §9 P7. | P1 | M |
 | 31 | Snap with Alt bypass (PRM "Snap"; PR "Moving & resizing notes") | Snap to Main, Line, Cell, steps, beats, bar…; Alt sets no snap | NEEDS-MANUAL-CHECK | `piano_roll.rs:11` (1/4, 1/8, 1/16, 1/32, None), `:154`, `:175` (Alt) | No triplet, beat, bar or cell snap | P1 | S |
 | 32 | Slide notes (PR "How slide notes work") | Overlapping slide note glides pitch | MISSING | not found | — | P2 | M |
 | 33 | Porta notes (PR "How portamento notes work") | Glide between consecutive notes | MISSING | not found | — | P2 | M |
@@ -350,6 +350,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - P3. Drag a note's right edge: the note resizes.
 - P4. Right-click a note: it is deleted.
 - P5. Change Snap to 1/4, then to 1/32, and confirm that placement and movement follow the new grid.
+- P7. Click a Pad note to select it. Drag Pan fully right: the note plays only in the right ear. Set Rel to 0 %: it stops almost at once. Set Rel to 100 %: its release rings about 4× longer than at 50 %. Save and reopen the project: the values are kept.
 - P6. Confirm the keyboard runs from C0 at the bottom to B8 at the top, and that clicking a key previews that pitch.
 
 **Playlist (B5, B6, #43–#46)**

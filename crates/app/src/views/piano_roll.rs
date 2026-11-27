@@ -115,6 +115,12 @@ pub fn PianoRoll() -> Element {
                         Label { "Vel" }
                         div { class: "w-20 shrink-0", Slider { min: 0.05, max: 1.0, step: 0.05, value: n.velocity as f64,
                             oninput: move |v: f64| edit_note(idx, Box::new(move |n| n.velocity = v as f32)) } }
+                        Label { "Pan" }
+                        div { class: "w-16 shrink-0", title: "Pan {(n.pan * 100.0).round()}", Slider { min: -100.0, max: 100.0, step: 1.0, value: (n.pan * 100.0).round() as f64,
+                            oninput: move |v: f64| edit_note(idx, Box::new(move |n| n.pan = (v / 100.0) as f32)) } }
+                        Label { "Rel" }
+                        div { class: "w-16 shrink-0", title: "Release velocity {(n.release * 100.0).round()}% (50% = channel release)", Slider { min: 0.0, max: 100.0, step: 1.0, value: (n.release * 100.0).round() as f64,
+                            oninput: move |v: f64| edit_note(idx, Box::new(move |n| n.release = (v / 100.0) as f32)) } }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, onclick: move |_| delete_note(idx), "Delete" }
                     }
                 }
@@ -158,7 +164,7 @@ pub fn PianoRoll() -> Element {
                             let vel = ui.peek().new_note_velocity;
                             let mut idx = 0;
                             s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) {
-                                pt.notes.push(Note { channel: ch_id, pitch, start, length: len, velocity: vel });
+                                pt.notes.push(Note { channel: ch_id, pitch, start, length: len, velocity: vel, ..Note::default() });
                                 idx = pt.notes.len() - 1;
                             });
                             selected.set(Some(idx));

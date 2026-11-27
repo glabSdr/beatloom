@@ -50,6 +50,7 @@ pub fn apply_arrangement(project: &Project, a: &Arrangement, resolve_file: &dyn 
                     start: n.step as u32 * st,
                     length: n.length_steps.unwrap_or(1).max(1) as u32 * st,
                     velocity: vel,
+                    ..Note::default()
                 });
             }
         }

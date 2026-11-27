@@ -379,6 +379,18 @@ pub struct Note {
     pub length: u32,
     /// 0..=1.
     pub velocity: f32,
+    /// -1 (left) ..= 1 (right), on top of the channel pan (Piano roll › Note Properties: PAN).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pan: f32,
+    /// Release velocity 0..=1, 0.5 neutral (Note Properties: REL); scales the envelope release.
+    #[serde(default = "neutral_release", skip_serializing_if = "is_neutral_release")]
+    pub release: f32,
+}
+
+impl Default for Note {
+    fn default() -> Self {
+        Note { channel: 0, pitch: ROOT_PITCH, start: 0, length: TICKS_PER_BAR / 16, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -507,6 +519,8 @@ impl Pattern {
         for n in &mut self.notes {
             n.pitch = n.pitch.clamp(PITCH_MIN, PITCH_MAX);
             n.velocity = n.velocity.clamp(0.0, 1.0);
+            n.pan = if n.pan.is_finite() { n.pan.clamp(-1.0, 1.0) } else { 0.0 };
+            n.release = if n.release.is_finite() { n.release.clamp(0.0, 1.0) } else { NEUTRAL_RELEASE };
             n.start = n.start.min(MAX_PATTERN_STEPS * TICKS_PER_BAR);
             n.length = n.length.min(64 * TICKS_PER_BAR);
         }
@@ -653,7 +667,7 @@ impl Project {
             pat.set_step(hat, i, Step { on: true, velocity: 0.7, ..Step::default() });
         }
         for (i, pitch) in [(0u32, 36u8), (6, 36), (10, 39), (14, 41)] {
-            pat.notes.push(Note { channel: bass, pitch, start: i * 24, length: 36, velocity: 0.9 });
+            pat.notes.push(Note { channel: bass, pitch, start: i * 24, length: 36, velocity: 0.9, ..Note::default() });
         }
         p.playlist.clips.push(Clip { pattern: pat.id, track: 0, start_bar: 0, offset: 0, repeat: 4 });
         p
@@ -886,7 +900,7 @@ mod tests {
         assert_eq!(p.length_steps, 8);
         assert!(p.step(1, 2).on, "step 4 @16 → step 2 @8");
         assert_eq!(p.steps[&1].iter().filter(|s| s.on).count(), 1, "off-grid step dropped");
-        p.notes.push(Note { channel: 1, pitch: 60, start: 380, length: 100, velocity: 1.0 });
+        p.notes.push(Note { channel: 1, pitch: 60, start: 380, length: 100, velocity: 1.0, ..Note::default() });
         assert_eq!(p.bars(), 2);
     }
 
@@ -915,7 +929,7 @@ mod tests {
         p.auto_length();
         assert_eq!(p.length_steps, 32, "step 21 → two bars");
         assert!(p.step(1, 20).on, "content kept");
-        p.notes.push(Note { channel: 1, pitch: 60, start: 1000, length: 100, velocity: 1.0 });
+        p.notes.push(Note { channel: 1, pitch: 60, start: 1000, length: 100, velocity: 1.0, ..Note::default() });
         p.auto_length();
         assert_eq!(p.length_steps, 48, "note ending at tick 1100 → three bars");
         p.set_steps_per_bar(8);
@@ -1008,6 +1022,20 @@ mod tests {
         }
         assert_eq!(GraphParam::Pan.label(), "Pan");
         assert!(GraphParam::Pan.bipolar() && GraphParam::FinePitch.bipolar() && !GraphParam::Velocity.bipolar());
+    }
+
+    /// gap-30: notes without pan/release load neutral; values are clamped.
+    #[test]
+    fn note_properties_defaults_and_sanitize() {
+        let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"synth","preset":"bass"}}],
+            "patterns":[{"id":1,"name":"P","notes":[{"channel":1,"pitch":40,"start":0,"length":24,"velocity":1},
+              {"channel":1,"pitch":40,"start":0,"length":24,"velocity":1,"pan":-5,"release":3}]}]}"#;
+        let p = Project::from_json(j).unwrap();
+        let (a, b) = (p.patterns[0].notes[0], p.patterns[0].notes[1]);
+        assert_eq!((a.pan, a.release), (0.0, NEUTRAL_RELEASE));
+        assert_eq!((b.pan, b.release), (-1.0, 1.0));
+        // Neutral values are not written, so old files round-trip unchanged.
+        assert!(!p.to_json().contains("\"release\": 0.5"));
     }
 
     #[test]

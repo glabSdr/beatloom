@@ -148,7 +148,8 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
     for n in &pat.notes {
         if let Some(idx) = index_of(n.channel) {
             if n.velocity > 0.0 {
-                out.push(Event::note(n.start as f64 + swing_offset(n.start, project.swing), idx as u16, n.pitch, n.velocity, n.length.max(1) as f32));
+                let e = Event::note(n.start as f64 + swing_offset(n.start, project.swing), idx as u16, n.pitch, n.velocity, n.length.max(1) as f32);
+                out.push(Event { pan: n.pan, release: n.release, ..e });
             }
         }
     }
@@ -234,7 +235,7 @@ mod tests {
         let pat = &mut p.patterns[0];
         pat.set_step(k, 0, Step { on: true, velocity: 1.0, ..Step::default() });
         pat.set_step(k, 1, Step { on: true, velocity: 1.0, ..Step::default() });
-        pat.notes.push(Note { channel: b, pitch: 40, start: 0, length: 48, velocity: 0.5 });
+        pat.notes.push(Note { channel: b, pitch: 40, start: 0, length: 48, velocity: 0.5, ..Note::default() });
         p
     }
 
@@ -296,7 +297,7 @@ mod tests {
         let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
         assert_eq!(s.loop_end, 7.0 * 12.0, "7 steps of 1/32");
         // A note running past the steps still extends the loop to whole bars.
-        p.patterns[0].notes.push(Note { channel: 2, pitch: 40, start: 300, length: 200, velocity: 0.5 });
+        p.patterns[0].notes.push(Note { channel: 2, pitch: 40, start: 300, length: 200, velocity: 0.5, ..Note::default() });
         let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
         assert_eq!(s.loop_end, 768.0);
     }
@@ -334,6 +335,17 @@ mod tests {
         assert_eq!(reps, vec![192.0, 200.0, 208.0]);
         // Defaults are neutral.
         assert_eq!((s.events[1].pan, s.events[1].release, s.events[1].detune), (0.0, 0.5, 0.0));
+    }
+
+    /// gap-30: piano-roll note pan and release velocity reach the events.
+    #[test]
+    fn note_properties_compile_to_events() {
+        let mut p = proj();
+        p.patterns[0].steps.clear();
+        p.patterns[0].notes[0].pan = 0.7;
+        p.patterns[0].notes[0].release = 0.9;
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        assert_eq!((s.events[0].pan, s.events[0].release, s.events[0].detune), (0.7, 0.9, 0.0));
     }
 
     #[test]
