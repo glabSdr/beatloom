@@ -31,6 +31,18 @@ enum EdgeDrag {
     Left { slip0: u32, len0: u32 },
 }
 
+/// Dragging an audio clip: move (`resize = false`) or right-edge resize.
+#[derive(Clone, Copy, PartialEq)]
+struct AudioDrag {
+    idx: usize,
+    x0: f64,
+    y0: f64,
+    start0: u32,
+    track0: u32,
+    len0: u32,
+    resize: bool,
+}
+
 fn hue(id: u32) -> u32 {
     (id.wrapping_mul(67) + 30) % 360
 }
@@ -44,6 +56,11 @@ pub fn Playlist() -> Element {
     let px_per_tick = bar_w / TICKS_PER_BAR as f64;
     let snap = ui.read().playlist_snap;
     let mut drag = use_signal(|| None::<ClipDrag>);
+    let mut adrag = use_signal(|| None::<AudioDrag>);
+    let audio: Vec<(usize, beatloom_core::model::AudioClip, String)> = {
+        let p = s.project.read();
+        p.playlist.audio_clips.iter().enumerate().map(|(i, a)| (i, *a, p.channel(a.channel).map(|c| c.name.clone()).unwrap_or_default())).collect()
+    };
     let cur_pat = s.current_pattern();
     let sel_clip = ui.read().selected_clip;
 
@@ -174,6 +191,30 @@ pub fn Playlist() -> Element {
                             class: "relative",
                             style: "width: {width}px; height: {tracks as f64 * TRACK_H}px; {bg}",
                             oncontextmenu: move |e: MouseEvent| e.prevent_default(),
+                            // Drop a browser sample on a track → audio clip, as long as the sample at this tempo.
+                            ondragover: move |e: DragEvent| e.prevent_default(),
+                            ondrop: move |e: DragEvent| {
+                                e.prevent_default();
+                                let dragged = ui.write().dragged_sample.take();
+                                let Some(path) = dragged else { return };
+                                let c = e.element_coordinates();
+                                let q = if e.modifiers().alt() { 1 } else { snap };
+                                let start = snap_tick((c.x / px_per_tick).max(0.0) as u32, q);
+                                let track = ((c.y / TRACK_H).floor().max(0.0) as u32).min(tracks.saturating_sub(1));
+                                spawn(async move {
+                                    match crate::views::browser::load_sample(s, path.clone()).await {
+                                        Ok(data) => {
+                                            let bpm = s.project.peek().bpm;
+                                            let len = (data.duration_secs() * bpm / 60.0 * PPQ as f64).round().max(1.0) as u32;
+                                            let name = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Audio".into());
+                                            let key = path.display().to_string();
+                                            s.edit(|p| { p.add_audio_clip(&key, &name, track, start, len); });
+                                            s.notify(format!("Audio clip: {name}"), false);
+                                        }
+                                        Err(err) => s.notify(err, true),
+                                    }
+                                });
+                            },
                             onmousedown: move |e: MouseEvent| {
                                 if e.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                                 let c = e.element_coordinates();
@@ -188,6 +229,21 @@ pub fn Playlist() -> Element {
                                 ui.write().selected_clip = Some(idx);
                             },
                             onmousemove: move |e: MouseEvent| {
+                                if let Some(d) = adrag() {
+                                    let cc = e.client_coordinates();
+                                    let q = if e.modifiers().alt() { 1 } else { snap };
+                                    let dt = (cc.x - d.x0) / px_per_tick;
+                                    let near = |v: f64| snap_tick(v.max(0.0) as u32 + q / 2, q);
+                                    if d.resize {
+                                        let nl = near(d.len0 as f64 + dt).max(1);
+                                        s.edit(|p| if let Some(a) = p.playlist.audio_clips.get_mut(d.idx) { a.length = nl });
+                                    } else {
+                                        let ns = near(d.start0 as f64 + dt);
+                                        let nt = (d.track0 as i64 + ((cc.y - d.y0) / TRACK_H).round() as i64).clamp(0, tracks as i64 - 1) as u32;
+                                        s.edit(|p| if let Some(a) = p.playlist.audio_clips.get_mut(d.idx) { a.start = ns; a.track = nt; });
+                                    }
+                                    return;
+                                }
                                 let Some(d) = drag() else { return };
                                 let cc = e.client_coordinates();
                                 let q = if e.modifiers().alt() { 1 } else { snap };
@@ -215,8 +271,8 @@ pub fn Playlist() -> Element {
                                     }
                                 }
                             },
-                            onmouseup: move |_| drag.set(None),
-                            onmouseleave: move |_| drag.set(None),
+                            onmouseup: move |_| { drag.set(None); adrag.set(None); },
+                            onmouseleave: move |_| { drag.set(None); adrag.set(None); },
                             for (idx, clip, name, bars) in clips.clone() {
                                 {
                                     let left = clip.start_tick() as f64 * px_per_tick;
@@ -279,6 +335,37 @@ pub fn Playlist() -> Element {
                                                     ui.write().selected_clip = Some(idx);
                                                     let cc = e.client_coordinates();
                                                     drag.set(Some(ClipDrag { idx, x0: cc.x, y0: cc.y, tick0: clip.start_tick(), track0: clip.track, mode: EdgeDrag::Right { len0: len } }));
+                                                },
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for (ai, a, aname) in audio.clone() {
+                                {
+                                    let dim = if track_state.2.track_audible(a.track) { "" } else { " opacity: 0.35;" };
+                                    rsx! {
+                                        div {
+                                            key: "audio-{ai}",
+                                            class: "absolute overflow-hidden rounded-md border border-black/50 text-[11px] text-foreground",
+                                            style: "left: {a.start as f64 * px_per_tick}px; top: {a.track as f64 * TRACK_H + 2.0}px; width: {(a.length as f64 * px_per_tick - 1.0).max(4.0)}px; height: {TRACK_H - 4.0}px; background: repeating-linear-gradient(90deg, rgba(56,189,248,0.55) 0 3px, rgba(56,189,248,0.35) 3px 6px);{dim}",
+                                            title: "Audio clip: {aname} (drag to move, right edge to resize, right-click to delete)",
+                                            onmousedown: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
+                                                    s.edit(|p| { if ai < p.playlist.audio_clips.len() { p.playlist.audio_clips.remove(ai); } });
+                                                    return;
+                                                }
+                                                let cc = e.client_coordinates();
+                                                adrag.set(Some(AudioDrag { idx: ai, x0: cc.x, y0: cc.y, start0: a.start, track0: a.track, len0: a.length, resize: false }));
+                                            },
+                                            oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
+                                            span { class: "pointer-events-none px-1 font-medium", "♪ {aname}" }
+                                            div { class: "absolute right-0 top-0 h-full w-1.5 cursor-ew-resize bg-black/20 hover:bg-white/50",
+                                                onmousedown: move |e: MouseEvent| {
+                                                    e.stop_propagation();
+                                                    let cc = e.client_coordinates();
+                                                    adrag.set(Some(AudioDrag { idx: ai, x0: cc.x, y0: cc.y, start0: a.start, track0: a.track, len0: a.length, resize: true }));
                                                 },
                                             }
                                         }

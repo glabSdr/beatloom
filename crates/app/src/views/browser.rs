@@ -39,7 +39,7 @@ fn list(dir: &Path) -> Result<Vec<Entry>, String> {
 }
 
 /// Decode (cached) off the UI thread.
-async fn load_sample(s: Studio, path: PathBuf) -> Result<Arc<beatloom_core::sample::SampleData>, String> {
+pub async fn load_sample(s: Studio, path: PathBuf) -> Result<Arc<beatloom_core::sample::SampleData>, String> {
     let key = path.display().to_string();
     if let Some(x) = s.library.peek().get(&key) {
         return Ok(x);

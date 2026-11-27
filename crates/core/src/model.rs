@@ -869,6 +869,18 @@ impl Clip {
     }
 }
 
+/// A sample placed directly on the playlist (FL "Audio Clips - Playlist"). It plays its
+/// sampler channel's sample at native pitch from `start` for `length` ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioClip {
+    pub channel: ChannelId,
+    pub track: u32,
+    /// Absolute start in ticks.
+    pub start: u32,
+    /// Length in ticks (>= 1); the sound is released at the clip end.
+    pub length: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopRegion {
     pub start_bar: u32,
@@ -884,6 +896,9 @@ pub struct Playlist {
     pub loop_region: Option<LoopRegion>,
     #[serde(default = "default_tracks")]
     pub tracks: u32,
+    /// Audio clips (samples placed on the playlist).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_clips: Vec<AudioClip>,
     /// Muted playlist tracks (0-based).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub muted_tracks: std::collections::BTreeSet<u32>,
@@ -893,6 +908,11 @@ pub struct Playlist {
 }
 
 impl Playlist {
+    /// True when nothing is arranged (no pattern clips and no audio clips).
+    pub fn is_empty(&self) -> bool {
+        self.clips.is_empty() && self.audio_clips.is_empty()
+    }
+
     pub fn track_muted(&self, t: u32) -> bool {
         self.muted_tracks.contains(&t)
     }
@@ -921,7 +941,7 @@ fn default_tracks() -> u32 {
 
 impl Default for Playlist {
     fn default() -> Self {
-        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), muted_tracks: Default::default(), solo_tracks: Default::default() }
+        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default() }
     }
 }
 
@@ -1033,6 +1053,7 @@ impl Project {
 
     pub fn remove_channel(&mut self, id: ChannelId) {
         self.channels.retain(|c| c.id != id);
+        self.playlist.audio_clips.retain(|a| a.channel != id);
         for p in &mut self.patterns {
             p.steps.remove(&id);
             p.notes.retain(|n| n.channel != id);
@@ -1120,6 +1141,20 @@ impl Project {
         Some(slices.len())
     }
 
+    /// Place a sample on the playlist as an audio clip (FL: drag a sample onto the Playlist).
+    /// Reuses a sampler channel already playing `path`, else creates one. Returns its id.
+    pub fn add_audio_clip(&mut self, path: &str, name: &str, track: u32, start: u32, length: u32) -> ChannelId {
+        let id = match self.channels.iter().find(|c| c.sample_path() == Some(path)) {
+            Some(c) => c.id,
+            None => {
+                let n = self.unique_channel_name(name);
+                self.add_channel(|id| Channel::sampler(id, n, path))
+            }
+        };
+        self.playlist.audio_clips.push(AudioClip { channel: id, track, start, length: length.max(1) });
+        id
+    }
+
     /// Slice clip `idx` at absolute tick `at` (FL Playlist "Slicing Clips"): the clip ends at
     /// `at` and a new clip continues from there with the matching slip. Returns the new index.
     pub fn playlist_slice_clip(&mut self, idx: usize, at: u32) -> Option<usize> {
@@ -1173,6 +1208,7 @@ impl Project {
             .clips
             .iter()
             .filter_map(|c| self.pattern(c.pattern).map(|p| (c.start_tick() + c.len_ticks(p.bars())).div_ceil(TICKS_PER_BAR)))
+            .chain(self.playlist.audio_clips.iter().map(|a| (a.start + a.length).div_ceil(TICKS_PER_BAR)))
             .max()
             .unwrap_or(0)
     }
@@ -1198,6 +1234,11 @@ impl Project {
             p.sanitize();
             p.steps.retain(|k, _| ids.contains(k));
             p.notes.retain(|n| ids.contains(&n.channel));
+        }
+        self.playlist.audio_clips.retain(|a| ids.contains(&a.channel));
+        for a in &mut self.playlist.audio_clips {
+            a.length = a.length.clamp(1, 1000 * TICKS_PER_BAR);
+            a.start = a.start.min(10_000 * TICKS_PER_BAR);
         }
         let pids: std::collections::HashSet<_> = self.patterns.iter().map(|p| p.id).collect();
         self.playlist.clips.retain(|c| pids.contains(&c.pattern));

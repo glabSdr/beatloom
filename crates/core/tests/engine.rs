@@ -717,3 +717,46 @@ fn time_stretch_and_tempo_sync() {
     // Nominal level = sine 0.5 × master 0.5 = 0.25; grains must not dip below 80 % of it.
     assert!(lo > 0.2, "no gaps between grains: min chunk peak {lo}");
 }
+
+/// gap-50: audio clips play a sample straight from the playlist (FL Playlist › Audio Clips).
+#[test]
+fn audio_clips_on_the_playlist() {
+    let mut p = Project::empty();
+    p.bpm = 120.0; // bar = 2 s
+    p.master_volume = 0.5;
+    // Dropping a file creates a sampler channel and an audio clip at bar 2, 1 s (= 192 ticks) long.
+    let ch = p.add_audio_clip("loop.wav", "loop", 0, 384, 192);
+    assert_eq!(p.channel(ch).unwrap().sample_path(), Some("loop.wav"));
+    // A second drop of the same file reuses that channel.
+    assert_eq!(p.add_audio_clip("loop.wav", "loop", 1, 768, 96), ch);
+    assert_eq!(p.channels.len(), 1);
+    assert_eq!(p.song_bars(), 3, "song covers the audio clips");
+    p.channel_mut(ch).unwrap().root_note = 48; // the clip plays at native pitch regardless of root
+    p.channel_mut(ch).unwrap().declick = DeclickMode::None;
+    let lib = lib_with("loop.wav", sine_sample(441.0, 3.0));
+    let song = compile(&p, PlayMode::Song, &lib);
+    let ev: Vec<(f64, u8, f32)> = song.events.iter().map(|e| (e.tick, e.pitch, e.gate)).collect();
+    assert_eq!(ev, vec![(384.0, 48, 192.0), (768.0, 48, 96.0)]);
+    let mut e = Engine::offline(SR, song);
+    e.play();
+    let out = left(&render(&mut e, SR as usize * 5));
+    let s = SR as usize;
+    assert!(peak(&out[..2 * s - 100]) < 1e-6, "silent before bar 2");
+    assert!((zc_rate(&out[2 * s + 2000..3 * s - 2000]) - 441.0).abs() < 5.0, "native pitch");
+    assert!(peak(&out[3 * s + 2000..4 * s - 100]) < 1e-3, "stops at the clip end");
+    // Track mute applies to audio clips too; the data survives save/load.
+    p.playlist.toggle_track_mute(0);
+    let song = compile(&Project::from_json(&p.to_json()).unwrap(), PlayMode::Song, &lib);
+    assert_eq!(song.events.iter().map(|e| e.tick).collect::<Vec<_>>(), vec![768.0]);
+}
+
+/// gap-50: a song made only of audio clips exports as a song, not as the current pattern.
+#[test]
+fn export_song_with_only_audio_clips() {
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    p.add_audio_clip("loop.wav", "loop", 0, 768, 384);
+    let s = beatloom_core::compile_for_export(&p, None, &lib_with("loop.wav", sine_sample(441.0, 3.0)));
+    assert_eq!(s.length_ticks, 3.0 * 384.0, "song length covers the audio clip");
+    assert_eq!(s.events.len(), 1);
+}

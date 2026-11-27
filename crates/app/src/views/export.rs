@@ -38,7 +38,7 @@ pub fn ExportDialog() -> Element {
     let (what, secs) = {
         let p = s.project.read();
         let song = compile_for_export(&p, Some(s.current_pattern()), &s.library.read());
-        let what = if p.playlist.clips.is_empty() { "current pattern (playlist is empty)".to_string() } else { format!("song, {} bars", p.song_bars()) };
+        let what = if p.playlist.is_empty() { "current pattern (playlist is empty)".to_string() } else { format!("song, {} bars", p.song_bars()) };
         (what, song_frames(&song, EXPORT_SAMPLE_RATE) as f64 / EXPORT_SAMPLE_RATE as f64) // duration is rate-independent
     };
 

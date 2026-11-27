@@ -216,6 +216,12 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
 }
 
 fn arrangement_events(project: &Project, out: &mut Vec<Event>) {
+    // Audio clips: their sampler channel at its root key (native pitch), gated to the clip length.
+    for a in project.playlist.audio_clips.iter().filter(|a| project.playlist.track_audible(a.track)) {
+        if let Some((idx, ch)) = project.channels.iter().enumerate().find(|(_, c)| c.id == a.channel) {
+            out.push(Event::note(a.start as f64, idx as u16, ch.root_note, 1.0, a.length as f32));
+        }
+    }
     let mut scratch = Vec::new();
     for clip in project.playlist.clips.iter().filter(|c| project.playlist.track_audible(c.track)) {
         let Some(pat) = project.pattern(clip.pattern) else { continue };
@@ -243,7 +249,7 @@ fn arrangement_events(project: &Project, out: &mut Vec<Event>) {
 /// * else → `fallback_pattern` (or the first pattern) once,
 /// * a pattern with nothing in it still yields one bar of silence.
 pub fn compile_for_export(project: &Project, fallback_pattern: Option<PatternId>, lib: &SampleLibrary) -> CompiledSong {
-    let mut song = if project.playlist.clips.is_empty() {
+    let mut song = if project.playlist.is_empty() {
         compile(project, PlayMode::Pattern(fallback_pattern.unwrap_or(0)), lib)
     } else {
         let mut s = compile(project, PlayMode::Song, lib);
