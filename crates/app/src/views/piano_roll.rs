@@ -147,6 +147,22 @@ pub fn PianoRoll() -> Element {
             s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.duplicate_notes(&sel, grid_q()) });
             multi.set(new);
             true
+        } else if ctrl && ch("u") {
+            let sel = multi.peek().clone();
+            let mut new = Vec::new();
+            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.chop_notes(&sel, grid_q()) });
+            multi.set(new);
+            true
+        } else if e.modifiers().alt() && ch("s") {
+            let sel = multi.peek().clone();
+            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.strum_notes(&sel, 6, true) });
+            true
+        } else if e.modifiers().alt() && ch("a") {
+            let sel = multi.peek().clone();
+            let mut new = Vec::new();
+            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.arpeggiate_notes(&sel, grid_q(), true) });
+            multi.set(new);
+            true
         } else if e.modifiers().alt() && ch("m") {
             let sel = multi.peek().clone();
             s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.toggle_mute(&sel) });
@@ -254,6 +270,16 @@ pub fn PianoRoll() -> Element {
                 }
                 if n_sel > 1 { Badge { variant: BadgeVariant::Secondary, "{n_sel} selected" } }
                 if n_sel > 0 {
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Chop the selection into snap-sized pieces (Ctrl+U)",
+                        onclick: move |_| { let sel = multi.peek().clone(); let mut new = Vec::new(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.chop_notes(&sel, grid_q()) }); multi.set(new) }, "Chop" }
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Strum the selected chords upward (Alt+S)",
+                        onclick: move |_| { let sel = multi.peek().clone(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.strum_notes(&sel, 6, true) }) }, "Strum ↑" }
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Strum the selected chords downward",
+                        onclick: move |_| { let sel = multi.peek().clone(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.strum_notes(&sel, 6, false) }) }, "Strum ↓" }
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Arpeggiate the selected chords in snap steps (Alt+A)",
+                        onclick: move |_| { let sel = multi.peek().clone(); let mut new = Vec::new(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.arpeggiate_notes(&sel, grid_q(), true) }); multi.set(new) }, "Arp ↑" }
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Arpeggiate downward",
+                        onclick: move |_| { let sel = multi.peek().clone(); let mut new = Vec::new(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.arpeggiate_notes(&sel, grid_q(), false) }); multi.set(new) }, "Arp ↓" }
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Mute / unmute the selected notes (Alt+M)",
                         onclick: move |_| { let sel = multi.peek().clone(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.toggle_mute(&sel) }) }, "Mute" }
                 }

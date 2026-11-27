@@ -991,6 +991,79 @@ impl Pattern {
         }
     }
 
+    /// Selected notes grouped into chords (same channel and start), each group's indices.
+    fn chords(&self, idx: &[usize]) -> Vec<Vec<usize>> {
+        let mut groups: BTreeMap<(ChannelId, u32), Vec<usize>> = BTreeMap::new();
+        for &i in idx {
+            if let Some(n) = self.notes.get(i) {
+                groups.entry((n.channel, n.start)).or_default().push(i);
+            }
+        }
+        groups.into_values().collect()
+    }
+
+    /// Tools › Chop: split each selected note into `grid`-tick pieces. Returns the new indices.
+    pub fn chop_notes(&mut self, idx: &[usize], grid: u32) -> Vec<usize> {
+        let g = grid.max(1);
+        let picked: Vec<Note> = idx.iter().filter_map(|&i| self.notes.get(i).copied()).collect();
+        self.delete_notes(idx);
+        let first = self.notes.len();
+        for n in picked {
+            let mut t = 0;
+            while t < n.length {
+                self.notes.push(Note { start: n.start + t, length: g.min(n.length - t), ..n });
+                t += g;
+            }
+        }
+        (first..self.notes.len()).collect()
+    }
+
+    /// Tools › Strum: delay successive notes of each selected chord by `ticks` (lowest first when
+    /// `upward`, else highest first); each note keeps its end.
+    pub fn strum_notes(&mut self, idx: &[usize], ticks: u32, upward: bool) {
+        for mut group in self.chords(idx) {
+            group.sort_by_key(|&i| self.notes[i].pitch);
+            if !upward {
+                group.reverse();
+            }
+            for (k, &i) in group.iter().enumerate() {
+                let d = ticks * k as u32;
+                let n = &mut self.notes[i];
+                n.start += d;
+                n.length = n.length.saturating_sub(d).max(1);
+            }
+        }
+    }
+
+    /// Tools › Arpeggiate: turn each selected chord into consecutive `step`-tick notes cycling
+    /// through its pitches (up or down) across the chord's length. Returns the new indices.
+    pub fn arpeggiate_notes(&mut self, idx: &[usize], step: u32, upward: bool) -> Vec<usize> {
+        let step = step.max(1);
+        let mut new_notes = Vec::new();
+        for group in self.chords(idx) {
+            let chord: Vec<Note> = group.iter().map(|&i| self.notes[i]).collect();
+            let mut pitches: Vec<u8> = chord.iter().map(|n| n.pitch).collect();
+            pitches.sort_unstable();
+            pitches.dedup();
+            if !upward {
+                pitches.reverse();
+            }
+            let span = chord.iter().map(|n| n.length).max().unwrap_or(step);
+            let vel = chord.iter().map(|n| n.velocity).fold(0.0f32, f32::max);
+            let mut t = 0;
+            let mut k = 0;
+            while t < span {
+                new_notes.push(Note { pitch: pitches[k % pitches.len()], start: chord[0].start + t, length: step.min(span - t), velocity: vel, ..chord[0] });
+                t += step;
+                k += 1;
+            }
+        }
+        self.delete_notes(idx);
+        let first = self.notes.len();
+        self.notes.extend(new_notes);
+        (first..self.notes.len()).collect()
+    }
+
     /// Notes of every channel except `ch`: drawn as "ghost notes" in the piano roll (FL Ghost channels).
     pub fn ghost_notes(&self, ch: ChannelId) -> impl Iterator<Item = &Note> {
         self.notes.iter().filter(move |n| n.channel != ch)
@@ -2268,6 +2341,37 @@ mod tests {
         assert_eq!(p.playlist.clips.len(), 1);
         assert_eq!(p.playlist.clips[0].start_bar, 8);
         assert!(!p.remove_clip(5), "out of range is a no-op");
+    }
+
+    /// gap-37: piano roll Tools — Chop, Strum, Arpeggiate (destructive edits on the selection).
+    #[test]
+    fn chop_strum_arpeggiate_tools() {
+        let n = |pitch, start, length| Note { channel: 1, pitch, start, length, velocity: 0.8, ..Note::default() };
+        // Chop a 1/4 note into 1/16s.
+        let mut p = Pattern::new(1, "x");
+        p.notes = vec![n(60, 0, 96)];
+        let new = p.chop_notes(&[0], 24);
+        assert_eq!(new.len(), 4);
+        assert_eq!(p.notes.iter().map(|x| (x.start, x.length)).collect::<Vec<_>>(), vec![(0, 24), (24, 24), (48, 24), (72, 24)]);
+        // Strum a C-E-G chord upward by 6 ticks per note (lengths shortened to keep the end).
+        let mut p = Pattern::new(1, "x");
+        p.notes = vec![n(67, 0, 96), n(60, 0, 96), n(64, 0, 96)];
+        p.strum_notes(&[0, 1, 2], 6, true);
+        let mut got: Vec<(u8, u32, u32)> = p.notes.iter().map(|x| (x.pitch, x.start, x.length)).collect();
+        got.sort();
+        assert_eq!(got, vec![(60, 0, 96), (64, 6, 90), (67, 12, 84)]);
+        let mut p2 = Pattern::new(1, "x");
+        p2.notes = vec![n(60, 0, 96), n(64, 0, 96), n(67, 0, 96)];
+        p2.strum_notes(&[0, 1, 2], 6, false);
+        assert_eq!(p2.notes.iter().find(|x| x.pitch == 67).unwrap().start, 0, "downward strum starts at the top");
+        // Arpeggiate a chord into 1/16 steps across its length, upward.
+        let mut p = Pattern::new(1, "x");
+        p.notes = vec![n(60, 0, 96), n(64, 0, 96), n(67, 0, 96), n(72, 192, 24)];
+        let new = p.arpeggiate_notes(&[0, 1, 2], 24, true);
+        assert_eq!(new.len(), 4);
+        let mut got: Vec<(u32, u8, u32)> = p.notes.iter().map(|x| (x.start, x.pitch, x.length)).collect();
+        got.sort();
+        assert_eq!(got, vec![(0, 60, 24), (24, 64, 24), (48, 67, 24), (72, 60, 24), (192, 72, 24)], "unselected notes untouched");
     }
 
     #[test]
