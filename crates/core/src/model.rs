@@ -597,6 +597,65 @@ impl Pattern {
         }
     }
 
+    /// Indices of channel `ch`'s notes overlapping ticks `t0..t1` within pitches `lo..=hi` (lasso).
+    pub fn notes_in_rect(&self, ch: ChannelId, t0: u32, t1: u32, lo: u8, hi: u8) -> Vec<usize> {
+        let (t0, t1) = (t0.min(t1), t0.max(t1));
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        self.notes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.channel == ch && n.start < t1 && n.start + n.length > t0 && (lo..=hi).contains(&n.pitch))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Copy notes (by index) with starts made relative to the earliest one (clipboard).
+    pub fn copy_notes(&self, idx: &[usize]) -> Vec<Note> {
+        let picked: Vec<Note> = idx.iter().filter_map(|&i| self.notes.get(i).copied()).collect();
+        let base = picked.iter().map(|n| n.start).min().unwrap_or(0);
+        picked.into_iter().map(|n| Note { start: n.start - base, ..n }).collect()
+    }
+
+    /// Paste clipboard notes onto channel `ch` starting at `at`. Returns the new indices.
+    pub fn paste_notes(&mut self, clip: &[Note], at: u32, ch: ChannelId) -> Vec<usize> {
+        let first = self.notes.len();
+        self.notes.extend(clip.iter().map(|n| Note { channel: ch, start: n.start.saturating_add(at), ..*n }));
+        (first..self.notes.len()).collect()
+    }
+
+    /// Duplicate notes right after themselves (FL Ctrl+B): the copy is shifted by the
+    /// selection's span rounded up to `grid` ticks. Returns the new indices.
+    pub fn duplicate_notes(&mut self, idx: &[usize], grid: u32) -> Vec<usize> {
+        let picked: Vec<Note> = idx.iter().filter_map(|&i| self.notes.get(i).copied()).collect();
+        let (Some(a), Some(b)) = (picked.iter().map(|n| n.start).min(), picked.iter().map(|n| n.start + n.length).max()) else { return Vec::new() };
+        let span = (b - a).div_ceil(grid.max(1)) * grid.max(1);
+        let first = self.notes.len();
+        self.notes.extend(picked.into_iter().map(|n| Note { start: n.start + span, ..n }));
+        (first..self.notes.len()).collect()
+    }
+
+    /// Move notes by `dt` ticks and `dp` semitones (clamped to tick 0 and the pitch range).
+    pub fn move_notes(&mut self, idx: &[usize], dt: i64, dp: i32) {
+        for &i in idx {
+            if let Some(n) = self.notes.get_mut(i) {
+                n.start = (n.start as i64 + dt).max(0) as u32;
+                n.pitch = (n.pitch as i32 + dp).clamp(PITCH_MIN as i32, PITCH_MAX as i32) as u8;
+            }
+        }
+    }
+
+    /// Delete notes by index (any order, duplicates ignored).
+    pub fn delete_notes(&mut self, idx: &[usize]) {
+        let mut v: Vec<usize> = idx.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        for &i in v.iter().rev() {
+            if i < self.notes.len() {
+                self.notes.remove(i);
+            }
+        }
+    }
+
     /// Notes of every channel except `ch`: drawn as "ghost notes" in the piano roll (FL Ghost channels).
     pub fn ghost_notes(&self, ch: ChannelId) -> impl Iterator<Item = &Note> {
         self.notes.iter().filter(move |n| n.channel != ch)
@@ -1423,6 +1482,36 @@ mod tests {
         assert_eq!(h.undo(13), Some(10), "the coalesced step goes back to before the drag");
         h.clear();
         assert!(!h.can_undo() && !h.can_redo());
+    }
+
+    /// gap-35: multi-select (lasso), copy/paste, duplicate, group move and delete.
+    #[test]
+    fn note_selection_clipboard_duplicate() {
+        let mut p = Pattern::new(1, "x");
+        let n = |start, pitch| Note { channel: 1, pitch, start, length: 24, ..Note::default() };
+        p.notes = vec![n(0, 60), n(24, 64), n(96, 67), Note { channel: 2, ..n(0, 60) }];
+        // Lasso: ticks 0..50, pitches 60..=64 on channel 1.
+        let sel = p.notes_in_rect(1, 0, 50, 60, 64);
+        assert_eq!(sel, vec![0, 1]);
+        // Copy is relative to the earliest start; paste at tick 192.
+        let clip = p.copy_notes(&sel);
+        assert_eq!(clip.iter().map(|n| n.start).collect::<Vec<_>>(), vec![0, 24]);
+        let pasted = p.paste_notes(&clip, 192, 1);
+        assert_eq!(pasted, vec![4, 5]);
+        assert_eq!((p.notes[4].start, p.notes[5].start, p.notes[5].pitch), (192, 216, 64));
+        // Duplicate (Ctrl+B) places a copy right after the selection, span rounded up to the grid.
+        let dup = p.duplicate_notes(&[0, 1], 24);
+        assert_eq!(dup.iter().map(|&i| p.notes[i].start).collect::<Vec<_>>(), vec![48, 72]);
+        // Group move: +24 ticks, +2 semitones, clamped at 0 / pitch range.
+        p.move_notes(&[0, 1], 24, 2);
+        assert_eq!((p.notes[0].start, p.notes[0].pitch, p.notes[1].start), (24, 62, 48));
+        p.move_notes(&[0], -1000, 200);
+        assert_eq!((p.notes[0].start, p.notes[0].pitch), (0, PITCH_MAX));
+        // Delete several at once (indices in any order).
+        let before = p.notes.len();
+        p.delete_notes(&[5, 0]);
+        assert_eq!(p.notes.len(), before - 2);
+        assert!(p.copy_notes(&[]).is_empty() && p.paste_notes(&[], 0, 1).is_empty());
     }
 
     #[test]

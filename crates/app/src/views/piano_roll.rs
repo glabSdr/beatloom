@@ -15,6 +15,10 @@ enum Drag {
     None,
     Move { idx: usize, x0: f64, y0: f64, start0: u32, pitch0: u8 },
     Resize { idx: usize, x0: f64, len0: u32 },
+    /// Moving every selected note; start positions are in `group_base`.
+    Group { x0: f64, y0: f64 },
+    /// Ctrl-drag rectangle: element-space start, client-space start, current element-space end.
+    Lasso { ex0: f64, ey0: f64, cx0: f64, cy0: f64, ex1: f64, ey1: f64 },
 }
 
 fn rows() -> u32 {
@@ -63,6 +67,10 @@ pub fn PianoRoll() -> Element {
     let px = 22.0 / 24.0 * zoom();
     let mut drag = use_signal(|| Drag::None);
     let mut selected = use_signal(|| None::<usize>);
+    // Multi-selection (note indices in the pattern) and the base positions of a group drag.
+    let mut multi = use_signal(Vec::<usize>::new);
+    let mut group_base = use_signal(Vec::<(usize, u32, u8)>::new);
+    let mut cursor_tick = use_signal(|| 0u32);
     let mut last_len = use_signal(|| 24u32);
     let mut moved = use_signal(|| false);
     let mut show_ghosts = use_signal(|| true);
@@ -96,14 +104,69 @@ pub fn PianoRoll() -> Element {
     let mut delete_note = move |idx: usize| {
         s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { if idx < pt.notes.len() { pt.notes.remove(idx); } });
         selected.set(None);
+        multi.set(Vec::new());
+    };
+    let mut start_group_drag = move |idx: Vec<usize>, x0: f64, y0: f64| {
+        let p = s.project.peek();
+        let base = p.pattern(pat_id).map(|pt| idx.iter().filter_map(|&i| pt.notes.get(i).map(|n| (i, n.start, n.pitch))).collect()).unwrap_or_default();
+        drop(p);
+        group_base.set(base);
+        drag.set(Drag::Group { x0, y0 });
+    };
+    let grid_q = move || if snap > 1 { snap } else { 24 };
+    // Selection shortcuts: Ctrl+A / C / V / B, Delete (handled here so the global keys don't see them).
+    let on_key = move |e: KeyboardEvent| {
+        let ctrl = e.modifiers().ctrl() || e.modifiers().meta();
+        let key = e.key();
+        let ch = |c: &str| matches!(&key, Key::Character(k) if k.eq_ignore_ascii_case(c));
+        let handled = if ctrl && ch("a") {
+            let all: Vec<usize> = s.project.peek().pattern(pat_id).map(|pt| pt.notes.iter().enumerate().filter(|(_, n)| n.channel == ch_id).map(|(i, _)| i).collect()).unwrap_or_default();
+            multi.set(all);
+            true
+        } else if ctrl && ch("c") {
+            let clip = s.project.peek().pattern(pat_id).map(|pt| pt.copy_notes(&multi.peek())).unwrap_or_default();
+            ui.write().note_clipboard = clip;
+            true
+        } else if ctrl && ch("v") {
+            let clip = ui.peek().note_clipboard.clone();
+            let at = cursor_tick();
+            let mut new = Vec::new();
+            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.paste_notes(&clip, at, ch_id) });
+            multi.set(new);
+            true
+        } else if ctrl && ch("b") {
+            let sel = multi.peek().clone();
+            let mut new = Vec::new();
+            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.duplicate_notes(&sel, grid_q()) });
+            multi.set(new);
+            true
+        } else if matches!(key, Key::Delete | Key::Backspace) && !multi.peek().is_empty() {
+            let sel = multi.peek().clone();
+            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.delete_notes(&sel) });
+            multi.set(Vec::new());
+            selected.set(None);
+            true
+        } else {
+            false
+        };
+        if handled {
+            e.prevent_default();
+            e.stop_propagation();
+        }
     };
 
     let (tick, playing) = *s.transport.read();
     let song_mode = ui.read().song_mode;
     let playhead = if playing && !song_mode { Some(tick % (pat_bars * TICKS_PER_BAR) as f64 * px) } else { None };
 
+    let lasso_rect = match drag() {
+        Drag::Lasso { ex0, ey0, ex1, ey1, .. } => Some((ex0.min(ex1), ey0.min(ey1), (ex1 - ex0).abs(), (ey1 - ey0).abs())),
+        _ => None,
+    };
+    let n_sel = multi.read().len();
+
     rsx! {
-        div { class: "flex h-full flex-col",
+        div { class: "flex h-full flex-col outline-none", tabindex: 0, onkeydown: on_key,
             // Toolbar
             div { class: "flex items-center gap-3 whitespace-nowrap border-b bg-card/40 px-3 py-1.5 text-sm",
                 Label { "Channel" }
@@ -141,8 +204,9 @@ pub fn PianoRoll() -> Element {
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, onclick: move |_| delete_note(idx), "Delete" }
                     }
                 }
+                if n_sel > 1 { Badge { variant: BadgeVariant::Secondary, "{n_sel} selected" } }
                 div { class: "flex-1" }
-                span { class: "min-w-0 truncate text-xs text-muted-foreground", title: "{ch_name} · {notes.len()} notes · Click: add · Drag: move · Drag edge: resize · Right-click: delete · Alt: no snap", "{ch_name} · {notes.len()} notes · Click: add · Drag: move · Drag edge: resize · Right-click: delete · Alt: no snap" }
+                span { class: "min-w-0 truncate text-xs text-muted-foreground", title: "{ch_name} · {notes.len()} notes · Click: add · Drag: move · Drag edge: resize · Right-click: delete · Alt: no snap · Ctrl+drag: select · Ctrl+click: add to selection · Shift+drag: copy · Ctrl+A/C/V/B, Del", "{ch_name} · {notes.len()} notes · Click: add · Drag: move · Ctrl+drag: select · Shift+drag: copy · Ctrl+C/V/B · Del" }
             }
             // Keys + grid share one scroll container
             div { class: "relative flex-1 overflow-auto",
@@ -176,6 +240,13 @@ pub fn PianoRoll() -> Element {
                             let c = e.element_coordinates();
                             let q = if e.modifiers().alt() { 1 } else { snap.max(1) };
                             let start = ((c.x / px) as u32 / q) * q;
+                            cursor_tick.set(start);
+                            if e.modifiers().ctrl() || e.modifiers().meta() {
+                                let cc = e.client_coordinates();
+                                drag.set(Drag::Lasso { ex0: c.x, ey0: c.y, cx0: cc.x, cy0: cc.y, ex1: c.x, ey1: c.y });
+                                return;
+                            }
+                            multi.set(Vec::new());
                             let pitch = pitch_at(c.y);
                             let len = last_len().max(1);
                             let vel = ui.peek().new_note_velocity;
@@ -185,6 +256,7 @@ pub fn PianoRoll() -> Element {
                                 idx = pt.notes.len() - 1;
                             });
                             selected.set(Some(idx));
+                            multi.set(vec![idx]);
                             s.preview_note(ch_id, pitch);
                             // Dragging right after placing resizes the new note.
                             let cc = e.client_coordinates();
@@ -210,10 +282,33 @@ pub fn PianoRoll() -> Element {
                                     let nl = (len0 as i64 + dt).max(q.max(1)) as u32;
                                     edit_note(idx, Box::new(move |n| n.length = nl));
                                 }
+                                Drag::Group { x0, y0 } => {
+                                    let dt = (((cc.x - x0) / px) as i64 / q) * q;
+                                    let dp = -((cc.y - y0) / ROW_H).round() as i64;
+                                    let base = group_base.peek().clone();
+                                    s.edit(move |p| if let Some(pt) = p.pattern_mut(pat_id) {
+                                        for (i, st0, p0) in base {
+                                            if let Some(n) = pt.notes.get_mut(i) {
+                                                n.start = (st0 as i64 + dt).max(0) as u32;
+                                                n.pitch = (p0 as i64 + dp).clamp(PITCH_MIN as i64, PITCH_MAX as i64) as u8;
+                                            }
+                                        }
+                                    });
+                                }
+                                Drag::Lasso { ex0, ey0, cx0, cy0, .. } => {
+                                    drag.set(Drag::Lasso { ex0, ey0, cx0, cy0, ex1: ex0 + (cc.x - cx0), ey1: ey0 + (cc.y - cy0) });
+                                }
                                 Drag::None => {}
                             }
                         },
                         onmouseup: move |_| {
+                            if let Drag::Lasso { ex0, ey0, ex1, ey1, .. } = drag() {
+                                let (t0, t1) = ((ex0.min(ex1) / px).max(0.0) as u32, (ex0.max(ex1) / px).max(0.0) as u32 + 1);
+                                let (hi, lo) = (pitch_at(ey0.min(ey1)), pitch_at(ey0.max(ey1)));
+                                let sel = s.project.peek().pattern(pat_id).map(|pt| pt.notes_in_rect(ch_id, t0, t1, lo, hi)).unwrap_or_default();
+                                selected.set(sel.first().copied());
+                                multi.set(sel);
+                            }
                             if let Drag::Resize { idx, .. } | Drag::Move { idx, .. } = drag() {
                                 if let Some(n) = s.project.peek().pattern(pat_id).and_then(|p| p.notes.get(idx)) {
                                     last_len.set(n.length);
@@ -235,7 +330,7 @@ pub fn PianoRoll() -> Element {
                                 let left = n.start as f64 * px;
                                 let w = (n.length as f64 * px).max(3.0);
                                 let top = (PITCH_MAX - n.pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H;
-                                let is_sel = selected() == Some(idx);
+                                let is_sel = multi.read().contains(&idx) || selected() == Some(idx);
                                 let alpha = 0.35 + 0.65 * n.velocity;
                                 rsx! {
                                     div {
@@ -249,9 +344,35 @@ pub fn PianoRoll() -> Element {
                                                 delete_note(idx);
                                                 return;
                                             }
-                                            selected.set(Some(idx));
                                             let cc = e.client_coordinates();
-                                            drag.set(Drag::Move { idx, x0: cc.x, y0: cc.y, start0: n.start, pitch0: n.pitch });
+                                            let m = e.modifiers();
+                                            if m.ctrl() || m.meta() {
+                                                // Ctrl+click: add to / remove from the selection.
+                                                let mut v = multi.peek().clone();
+                                                if let Some(pos) = v.iter().position(|&i| i == idx) { v.remove(pos); } else { v.push(idx); }
+                                                multi.set(v);
+                                                selected.set(Some(idx));
+                                                return;
+                                            }
+                                            let in_sel = multi.peek().contains(&idx);
+                                            let group: Vec<usize> = if in_sel { multi.peek().clone() } else { vec![idx] };
+                                            selected.set(Some(idx));
+                                            if m.shift() {
+                                                // Shift+drag: copy the selection and drag the copies.
+                                                let mut new = Vec::new();
+                                                s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) {
+                                                    let clip = pt.copy_notes(&group);
+                                                    let at = group.iter().filter_map(|&i| pt.notes.get(i).map(|n| n.start)).min().unwrap_or(0);
+                                                    new = pt.paste_notes(&clip, at, ch_id);
+                                                });
+                                                multi.set(new.clone());
+                                                start_group_drag(new, cc.x, cc.y);
+                                            } else if group.len() > 1 {
+                                                start_group_drag(group, cc.x, cc.y);
+                                            } else {
+                                                multi.set(vec![idx]);
+                                                drag.set(Drag::Move { idx, x0: cc.x, y0: cc.y, start0: n.start, pitch0: n.pitch });
+                                            }
                                             s.preview_note(ch_id, n.pitch);
                                         },
                                         oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
@@ -267,6 +388,9 @@ pub fn PianoRoll() -> Element {
                                     }
                                 }
                             }
+                        }
+                        if let Some((x, y, w, h)) = lasso_rect {
+                            div { class: "pointer-events-none absolute border border-primary bg-primary/15", style: "left: {x}px; top: {y}px; width: {w}px; height: {h}px;" }
                         }
                         // pattern end marker
                         div { class: "pointer-events-none absolute top-0 h-full bg-black/40",
