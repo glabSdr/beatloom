@@ -26,13 +26,39 @@ pub fn new_project(s: Studio) {
     s.notify("New project", false);
 }
 
+/// Save the project and its samples as `<project>.zip` next to the project file (or in Documents).
+pub fn save_zip(s: Studio) {
+    let base = s.ui.peek().project_path.clone().unwrap_or_else(|| default_project_path(&s.project.peek().name));
+    let stem = base.file_name().map(|n| n.to_string_lossy().replace(".beatloom.json", "").replace(".json", "")).unwrap_or_else(|| "project".into());
+    let zip = base.with_file_name(format!("{stem}.zip"));
+    if let Some(dir) = zip.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match beatloom_core::library::save_project_zip(&s.project.peek(), &s.library.peek(), &zip) {
+        Ok(w) if w.is_empty() => s.notify(format!("Saved project with samples to {}", zip.display()), false),
+        Ok(w) => s.notify(format!("Saved {} — not included: {}", zip.display(), w.join("; ")), true),
+        Err(e) => s.notify(e, true),
+    }
+}
+
 /// Load a project. Missing samples mark channels as missing; the project still opens.
+/// A `.zip` (saved with [`save_zip`]) is extracted into `<name>_unzipped` next to it first.
 pub fn open_project(s: Studio, path: &Path) -> bool {
     let mut s = s;
-    match Project::load(path) {
-        Ok(mut p) => {
+    let loaded = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+        let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+        let dir = path.with_file_name(format!("{stem}_unzipped"));
+        // Saving afterwards writes the extracted project file, never over the archive.
+        beatloom_core::library::load_project_zip(path, &dir)
+            .map(|(p, d)| (p, Some(d.clone()), d.join(beatloom_core::library::ZIP_PROJECT_ENTRY)))
+            .map_err(beatloom_core::model::ProjectError::Io)
+    } else {
+        Project::load(path).map(|p| (p, path.parent().map(Path::to_path_buf), path.to_path_buf()))
+    };
+    match loaded {
+        Ok((mut p, base, proj_path)) => {
             s.stop();
-            let mut lib = SampleLibrary::new(path.parent().map(Path::to_path_buf));
+            let mut lib = SampleLibrary::new(base);
             let warnings = lib.resolve_project(&mut p);
             let first_pattern = p.patterns.first().map(|p| p.id).unwrap_or(1);
             let first_channel = p.channels.first().map(|c| c.id);
@@ -45,10 +71,10 @@ pub fn open_project(s: Studio, path: &Path) -> bool {
             s.project.set(p);
             s.history.write().clear();
             let view = s.ui.peek().view;
-            s.ui.set(UiState { view, pattern: first_pattern, channel: first_channel, project_path: Some(path.to_path_buf()), ..UiState::default() });
+            s.ui.set(UiState { view, pattern: first_pattern, channel: first_channel, project_path: Some(proj_path.clone()), ..UiState::default() });
             {
                 let mut st = s.settings.write();
-                st.last_project = Some(path.display().to_string());
+                st.last_project = Some(proj_path.display().to_string());
                 st.save();
             }
             if warnings.is_empty() {

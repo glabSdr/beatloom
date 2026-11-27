@@ -91,6 +91,186 @@ impl SampleLibrary {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Zipped projects (FL "FL Studio project files" › .zip: the project plus its samples).
+// Minimal ZIP: STORED entries only, UTF-8 names, CRC-32. Archive entry names are validated so a
+// crafted archive cannot write outside the extraction folder.
+
+/// Archive entry holding the project JSON.
+pub const ZIP_PROJECT_ENTRY: &str = "project.beatloom.json";
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for (i, t) in table.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+        *t = c;
+    }
+    !data.iter().fold(!0u32, |c, &b| table[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
+}
+
+/// Build a ZIP archive of uncompressed (STORED) entries.
+pub fn zip_stored(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    let le16 = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
+    let le32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+    for (name, data) in entries {
+        let (crc, size, offset) = (crc32(data), data.len() as u32, out.len() as u32);
+        // Local file header.
+        le32(&mut out, 0x0403_4B50);
+        le16(&mut out, 20); // version needed
+        le16(&mut out, 0x0800); // UTF-8 names
+        le16(&mut out, 0); // stored
+        le16(&mut out, 0); // time
+        le16(&mut out, 0x21); // date: 1980-01-01
+        le32(&mut out, crc);
+        le32(&mut out, size);
+        le32(&mut out, size);
+        le16(&mut out, name.len() as u16);
+        le16(&mut out, 0);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        // Central directory entry.
+        le32(&mut central, 0x0201_4B50);
+        le16(&mut central, 20); // made by
+        le16(&mut central, 20); // needed
+        le16(&mut central, 0x0800);
+        le16(&mut central, 0);
+        le16(&mut central, 0);
+        le16(&mut central, 0x21);
+        le32(&mut central, crc);
+        le32(&mut central, size);
+        le32(&mut central, size);
+        le16(&mut central, name.len() as u16);
+        le16(&mut central, 0); // extra
+        le16(&mut central, 0); // comment
+        le16(&mut central, 0); // disk
+        le16(&mut central, 0); // internal attrs
+        le32(&mut central, 0); // external attrs
+        le32(&mut central, offset);
+        central.extend_from_slice(name.as_bytes());
+    }
+    let (cd_offset, cd_size) = (out.len() as u32, central.len() as u32);
+    out.extend_from_slice(&central);
+    le32(&mut out, 0x0605_4B50);
+    le16(&mut out, 0);
+    le16(&mut out, 0);
+    le16(&mut out, entries.len() as u16);
+    le16(&mut out, entries.len() as u16);
+    le32(&mut out, cd_size);
+    le32(&mut out, cd_offset);
+    le16(&mut out, 0);
+    out
+}
+
+/// A safe relative path for an archive entry (no absolute paths, drive letters or `..`).
+fn safe_entry_path(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.starts_with('/') || name.starts_with('\\') || name.contains(':') {
+        return None;
+    }
+    let mut p = PathBuf::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            x => p.push(x),
+        }
+    }
+    (!p.as_os_str().is_empty()).then_some(p)
+}
+
+/// Read the entries of a STORED-only ZIP archive (as written by [`zip_stored`]).
+fn unzip_stored(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let rd16 = |o: usize| bytes.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).ok_or("truncated zip");
+    let rd32 = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).ok_or("truncated zip");
+    let eocd = (0..=bytes.len().saturating_sub(22)).rev().find(|&i| bytes[i..].starts_with(&[0x50, 0x4B, 0x05, 0x06])).ok_or("not a zip archive")?;
+    let (count, mut cd) = (rd16(eocd + 10)?, rd32(eocd + 16)?);
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if rd32(cd)? != 0x0201_4B50 {
+            return Err("corrupt zip central directory".into());
+        }
+        let (method, size, name_len, extra, comment, local) = (rd16(cd + 10)?, rd32(cd + 20)?, rd16(cd + 28)?, rd16(cd + 30)?, rd16(cd + 32)?, rd32(cd + 42)?);
+        let name = String::from_utf8_lossy(bytes.get(cd + 46..cd + 46 + name_len).ok_or("truncated zip")?).to_string();
+        if method != 0 {
+            return Err(format!("{name}: compressed zip entries are not supported (Beatloom writes uncompressed zips)"));
+        }
+        let data_at = local + 30 + rd16(local + 26)? + rd16(local + 28)?;
+        let data = bytes.get(data_at..data_at + size).ok_or("truncated zip entry")?.to_vec();
+        if crc32(&data) != rd32(cd + 16)? as u32 {
+            return Err(format!("{name}: checksum mismatch"));
+        }
+        out.push((name, data));
+        cd += 46 + name_len + extra + comment;
+    }
+    Ok(out)
+}
+
+/// Save `project` with its samples as one ZIP: sampler paths become `samples/<file>` inside the
+/// archive. Samples that cannot be read are reported and keep their old path.
+pub fn save_project_zip(project: &Project, lib: &SampleLibrary, path: &Path) -> Result<Vec<String>, String> {
+    let mut p = project.clone();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut by_source: HashMap<PathBuf, String> = HashMap::new();
+    let mut warnings = Vec::new();
+    for ch in &mut p.channels {
+        let ChannelKind::Sampler { path: sp } = &mut ch.kind else { continue };
+        if sp.is_empty() {
+            continue;
+        }
+        let full = lib.resolve(sp);
+        if let Some(name) = by_source.get(&full) {
+            *sp = name.clone();
+            continue;
+        }
+        match std::fs::read(&full) {
+            Ok(bytes) => {
+                let file = full.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "sample".into());
+                let mut name = format!("samples/{file}");
+                let mut n = 2;
+                while files.iter().any(|(f, _)| *f == name) {
+                    name = format!("samples/{n}_{file}");
+                    n += 1;
+                }
+                files.push((name.clone(), bytes));
+                by_source.insert(full, name.clone());
+                *sp = name;
+            }
+            Err(e) => warnings.push(format!("{}: {e} (not included)", ch.name)),
+        }
+    }
+    let json = p.to_json();
+    let mut entries: Vec<(&str, &[u8])> = vec![(ZIP_PROJECT_ENTRY, json.as_bytes())];
+    entries.extend(files.iter().map(|(n, b)| (n.as_str(), b.as_slice())));
+    std::fs::write(path, zip_stored(&entries)).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(warnings)
+}
+
+/// Extract a zipped project into `dir` and load it. Returns the project and the folder its
+/// relative sample paths resolve against.
+pub fn load_project_zip(path: &Path, dir: &Path) -> Result<(Project, PathBuf), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let entries = unzip_stored(&bytes)?;
+    // Validate every name before writing anything.
+    let mut planned = Vec::new();
+    for (name, data) in &entries {
+        let rel = safe_entry_path(name).ok_or_else(|| format!("unsafe path in archive: {name}"))?;
+        planned.push((rel, data));
+    }
+    let json = entries.iter().find(|(n, _)| n == ZIP_PROJECT_ENTRY).map(|(_, d)| d).ok_or("the archive has no project.beatloom.json")?;
+    for (rel, data) in planned {
+        let target = dir.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&target, data).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    }
+    let project = Project::from_json(&String::from_utf8_lossy(json)).map_err(|e| e.to_string())?;
+    Ok((project, dir.to_path_buf()))
+}
+
 /// Substring match where `*` matches any run of characters: the pieces between `*`
 /// must occur in `text` in order (e.g. `h*open` matches `hat_open.ogg`).
 fn glob_match(pattern: &str, text: &str) -> bool {

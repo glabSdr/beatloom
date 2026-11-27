@@ -65,6 +65,7 @@ pub fn TopBar() -> Element {
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Open project (Ctrl+O)", onclick: move |_| ui.write().modal = Modal::Open, "Open" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Save (Ctrl+S)", onclick: move |_| files::save(s), "Save" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Save as (Ctrl+Shift+S)", onclick: move |_| ui.write().modal = Modal::SaveAs, "Save as" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Save the project with all its samples as one .zip (open it with Open)", onclick: move |_| files::save_zip(s), "Save .zip" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Undo (Ctrl+Z)", disabled: !s.history.read().can_undo(), onclick: move |_| s.undo(), "↶" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Redo (Ctrl+Shift+Z / Ctrl+Y)", disabled: !s.history.read().can_redo(), onclick: move |_| s.redo(), "↷" }
                 {

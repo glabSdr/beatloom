@@ -400,3 +400,41 @@ fn export_stems_per_channel_sum_to_mix() {
     let dir2 = tmpdir("stems2");
     assert_eq!(export_stems(&p, None, &lib, &dir2, "x", false, &ExportOptions::default(), &|_| {}, None).unwrap().len(), 3);
 }
+
+/// gap-63: zipped project — the archive carries the project and its samples (FL "FL Studio project files" › .zip).
+#[test]
+fn zipped_project_roundtrip_and_zip_slip_guard() {
+    use beatloom_core::library::{load_project_zip, save_project_zip};
+    let dir = tmpdir("zip");
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    write_test_wav(&src.join("🥁 kick ü.wav"), 44_100, 0.25);
+    let mut p = Project::starter();
+    let k = p.add_channel(|id| Channel::sampler(id, "Kick sample", src.join("🥁 kick ü.wav").display().to_string()));
+    let gone = p.add_channel(|id| Channel::sampler(id, "Gone", "nowhere/missing.wav"));
+    p.patterns[0].set_step(k, 0, Step { on: true, velocity: 1.0, ..Step::default() });
+    let lib = SampleLibrary::new(Some(src.clone()));
+    let zip = dir.join("song.zip");
+    let warnings = save_project_zip(&p, &lib, &zip).unwrap();
+    assert_eq!(warnings.len(), 1, "the missing sample is reported: {warnings:?}");
+    let bytes = std::fs::read(&zip).unwrap();
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    // Move the original away: the zip must be self-contained.
+    std::fs::rename(&src, dir.join("moved")).unwrap();
+    let out = dir.join("opened");
+    let (mut q, base) = load_project_zip(&zip, &out).unwrap();
+    assert_eq!(q.channels.len(), p.channels.len());
+    let path = q.channel(k).unwrap().sample_path().unwrap().to_string();
+    assert!(path.starts_with("samples/"), "rewritten to a relative path inside the archive: {path}");
+    let mut lib2 = SampleLibrary::new(Some(base));
+    let w = lib2.resolve_project(&mut q);
+    assert!(!q.channel(k).unwrap().missing, "bundled sample loads");
+    assert!(q.channel(gone).unwrap().missing && w.len() == 1, "missing stays missing");
+    let a = decode_file(&dir.join("moved").join("🥁 kick ü.wav")).unwrap();
+    assert_eq!(lib2.get(&path).unwrap().data, a.data, "bit-identical sample");
+    // A hostile archive that tries to write outside the target folder is refused.
+    let evil = dir.join("evil.zip");
+    std::fs::write(&evil, beatloom_core::library::zip_stored(&[("../escape.txt", b"x".as_slice())])).unwrap();
+    assert!(load_project_zip(&evil, &dir.join("evil_out")).is_err());
+    assert!(!dir.join("escape.txt").exists());
+}

@@ -57,3 +57,7 @@
   - **Targets:** channel volume (0–200 %), pan, filter cutoff, and main volume. Tempo automation is not included: changing the BPM mid-song would make ticks-to-samples non-linear across the engine, the exporter and the duration tests.
   - **Shape:** clips are linear between points. A value holds after its clip ends, and before the first clip a target keeps its static setting.
   - **Engine:** automation is evaluated every 16 frames, in live playback and in export alike.
+- **Zipped projects (gap 63, 2026-11-27).**
+  - **Format:** a minimal STORED (uncompressed) ZIP written and read in-house, since no zip crate is on the whitelist. Archives pass `unzip -t` and Python's `zipfile`; audio rarely compresses with deflate, so storing costs little.
+  - **What the reader accepts:** only uncompressed entries, which is what Beatloom writes; others get a clear error. Entry names with absolute paths, drive letters or `..` are refused before anything is written (zip-slip guard).
+  - **Opening:** a `.zip` is extracted to `<name>_unzipped/` next to it. Save and the reopen-last-project setting then use the extracted `project.beatloom.json`, never the archive.
