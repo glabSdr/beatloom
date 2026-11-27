@@ -84,6 +84,8 @@ pub struct Sampler {
     pub root: u8,
     /// Time factor: source seconds per output second (tempo sync "fit to beats"); 1 = native.
     pub speed: f64,
+    /// Fixed gain (normalize); 1 = unchanged.
+    pub gain: f32,
 }
 
 /// Grain length for [`StretchMode::Stretch`] (two grains overlap by half).
@@ -92,7 +94,7 @@ pub const GRAIN_SECS: f32 = 0.06;
 impl Sampler {
     /// A sampler with default options (forward, whole sample).
     pub fn new(sample: Arc<SampleData>, declick: DeclickMode) -> Self {
-        Sampler { sample, declick, opts: SampleOpts::default(), root: ROOT_PITCH, speed: 1.0 }
+        Sampler { sample, declick, opts: SampleOpts::default(), root: ROOT_PITCH, speed: 1.0, gain: 1.0 }
     }
 
     /// Interpolated stereo frame at fractional playback position `p` (silence outside).
@@ -121,7 +123,7 @@ impl Sampler {
         let w_cur = (0.5 - 0.5 * (std::f64::consts::PI * a / h).cos()) as f32;
         let (cl, cr) = self.read(v.gs[0] + a * pr, frames);
         let (pl, prr) = self.read(v.gs[1] + (a + h) * pr, frames);
-        let mut g = v.env.next() * v.vel;
+        let mut g = v.env.next() * v.vel * self.gain;
         if self.declick != DeclickMode::None {
             let fade = (DECLICK_SECS * v.sr).max(1.0) as f64;
             g *= (((v.end - v.pos) / v.speed.max(1e-9)) / fade).clamp(0.0, 1.0) as f32;
@@ -242,7 +244,7 @@ impl Instrument for Sampler {
         let frac = (v.pos - i as f64) as f32;
         let (l0, r0) = self.frame_at(i, frames);
         let (l1, r1) = self.frame_at(i + 1, frames);
-        let mut g = v.env.next() * v.vel;
+        let mut g = v.env.next() * v.vel * self.gain;
         if self.declick != DeclickMode::None {
             // Fade window in output frames; positions measured in output frames too.
             let fade = (DECLICK_SECS * v.sr).max(1.0) as f64;

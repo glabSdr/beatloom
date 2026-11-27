@@ -55,6 +55,11 @@ impl SampleData {
         out
     }
 
+    /// Largest absolute sample value (0 for silence).
+    pub fn peak(&self) -> f32 {
+        self.data.iter().fold(0.0f32, |m, v| if v.is_finite() { m.max(v.abs()) } else { m })
+    }
+
     pub fn frames(&self) -> usize {
         self.data.len() / self.channels.max(1)
     }

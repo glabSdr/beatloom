@@ -213,11 +213,13 @@ pub struct SampleOpts {
     pub stretch: StretchMode,
     /// Fit the sample to this many beats at the project tempo (0 = native length).
     pub stretch_beats: f32,
+    /// Raise the sample so its peak reaches full scale (Tools › Normalize).
+    pub normalize: bool,
 }
 
 impl Default for SampleOpts {
     fn default() -> Self {
-        SampleOpts { reverse: false, start: 0.0, loop_mode: LoopMode::Off, loop_start: 0.0, loop_end: 1.0, slices: Vec::new(), slice_map: false, stretch: StretchMode::Resample, stretch_beats: 0.0 }
+        SampleOpts { reverse: false, start: 0.0, loop_mode: LoopMode::Off, loop_start: 0.0, loop_end: 1.0, slices: Vec::new(), slice_map: false, stretch: StretchMode::Resample, stretch_beats: 0.0, normalize: false }
     }
 }
 

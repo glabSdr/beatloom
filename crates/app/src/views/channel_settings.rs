@@ -154,6 +154,10 @@ pub fn ChannelSettings() -> Element {
                         oninput: move |v: f64| edit(Box::new(move |c| { c.sample.loop_end = (v / 100.0) as f32; c.sample.loop_start = c.sample.loop_start.min(c.sample.loop_end - 0.01); })) }
                 }
                 div { class: "flex items-center justify-between gap-2",
+                    Label { "Normalize" }
+                    Switch { checked: ch.sample.normalize, title: "Raise the sample so its loudest point reaches full scale", onchange: move |v: bool| edit(Box::new(move |c| c.sample.normalize = v)) }
+                }
+                div { class: "flex items-center justify-between gap-2",
                     Label { "Declick" }
                     Select {
                         class: "h-7 w-36",

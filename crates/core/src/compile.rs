@@ -148,7 +148,9 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                         } else {
                             1.0
                         };
-                        InstrumentSlot::Sampler(Sampler { sample, declick: c.declick, opts: c.sample.clone(), root: c.root_note, speed })
+                        let peak = if c.sample.normalize { sample.peak() } else { 0.0 };
+                        let gain = if peak > 1e-9 { 1.0 / peak } else { 1.0 };
+                        InstrumentSlot::Sampler(Sampler { sample, declick: c.declick, opts: c.sample.clone(), root: c.root_note, speed, gain })
                     }
                     _ => InstrumentSlot::Silent,
                 },

@@ -832,3 +832,22 @@ fn automation_clips_drive_parameters() {
     p.remove_channel(ch);
     assert!(p.playlist.automation.is_empty());
 }
+
+/// gap-27: normalize raises the sample so its peak reaches full scale (FL Sampler › Tools › Normalize).
+#[test]
+fn sampler_normalize() {
+    let quiet = || Arc::new(SampleData::mono((0..SR as usize).map(|i| (i as f32 * 0.05).sin() * 0.2).collect(), SR));
+    assert!((quiet().peak() - 0.2).abs() < 1e-3);
+    let run = |norm: bool| {
+        let mut p = plain_sampler();
+        p.master_volume = 0.5;
+        p.channels[0].volume = 1.0;
+        p.channels[0].sample.normalize = norm;
+        peak(&render_sampler(&p, quiet(), SR as usize))
+    };
+    let (off, on) = (run(false), run(true));
+    assert!((off - 0.1).abs() < 2e-3, "unnormalized: {off}");
+    assert!((on - 0.5).abs() < 5e-3, "peak raised to full scale (× master 0.5): {on}");
+    // Silence stays silent (no division by zero).
+    assert_eq!(SampleData::mono(vec![0.0; 10], SR).peak(), 0.0);
+}
