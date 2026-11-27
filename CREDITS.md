@@ -8,7 +8,7 @@ test suites generate their own test tones.
 ## UI components
 The Button, Badge, Card, Dialog, Input, Label, Select, Slider and Switch components in
 `crates/app/src/ui/` are adapted from the **rust-ui** registry (https://rust-ui.com,
-https://github.com/rust-ui/ui), which is MIT licensed. We modified them: `tw_merge` is replaced
+https://github.com/rust-ui/ui), which is MIT licensed (compatible with Beatloom's GPL-3.0). We modified them: `tw_merge` is replaced
 by a local `cn()` helper, and the Switch is a controlled component. The theme token names
 follow the shadcn/ui convention that rust-ui uses.
 

@@ -20,6 +20,12 @@ An optional AI module can generate whole arrangements from a text prompt.
 - **Project files.** A project is a single JSON file. If a sample file is missing, its channel is flagged and the project still loads.
 - **AI (feature `ai`).** Works with Anthropic or any OpenAI-compatible API. The response is validated against a strict JSON contract, and only a fully valid result is applied.
 
+## Website
+
+The project website lives in [`site/`](site/). It is built with React, Vite and shadcn/ui.
+Prebuilt binaries for Linux, Windows and macOS are published on
+[GitHub Releases](https://github.com/glabSdr/beatloom/releases).
+
 ## Build & run
 
 You need stable Rust 1.85 or newer (`rustup`).
@@ -158,4 +164,4 @@ To update the goldens after an intended change to the sound, run `BEATLOOM_BLESS
 
 ## License
 
-MIT. See `LICENSE`. Credits for third-party work are in `CREDITS.md`.
+GPL-3.0. See `LICENSE`. Credits for third-party work are in `CREDITS.md`.

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Beatloom — free, open-source beat maker &amp; DAW</title>
+    <meta name="description" content="Beatloom is a free, open-source, pattern-based DAW written in Rust. Step sequencer, piano roll, playlist, sampler, built-in synths and WAV export for Linux, Windows and macOS." />
+    <meta property="og:title" content="Beatloom — free, open-source beat maker" />
+    <meta property="og:description" content="Step sequencer, piano roll, playlist and WAV export. GPL-3.0 licensed. Linux, Windows, macOS." />
+    <meta property="og:image" content="./screenshots/playlist.webp" />
+    <meta name="theme-color" content="#18191f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <script>
+      // Apply the saved theme before first paint (no flash).
+      (function () {
+        try {
+          var t = localStorage.getItem('beatloom-theme') || 'system';
+          var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', dark);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

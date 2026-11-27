@@ -6,9 +6,9 @@ default-members = ["crates/core", "crates/ai", "crates/app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 rust-version = "1.85"
-repository = "https://example.invalid/beatloom"
+repository = "https://github.com/glabSdr/beatloom"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

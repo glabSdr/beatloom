@@ -2,7 +2,7 @@
 
 These are decisions we made where the spec was open. We recorded them here instead of asking.
 
-1. **Name / license.** The project is called **Beatloom**. The license is **MIT**, which matches the MIT-licensed rust-ui components we copy from.
+1. **Name / license.** The project is called **Beatloom**. The license is **GPL-3.0** (`GPL-3.0-only`), as chosen for the GitHub repository. The MIT-licensed rust-ui components we adapt are GPL-compatible, and their notice is kept in `CREDITS.md`.
 2. **Meter.** Time signature is fixed at 4/4. A bar is 4 beats, and 1 beat is 96 ticks (PPQ = 96).
 3. **Step resolution.** Each pattern has its own `steps_per_bar` (8, 16 or 32; default 16). `length_steps` counts steps at that resolution.
 4. **Swing.** Swing delays every off-beat 16th (tick ≡ 24 mod 48) by `swing × 12` ticks, so 100 % equals half a 16th. Swing is applied when the project is compiled, so offline export and live playback match exactly.
