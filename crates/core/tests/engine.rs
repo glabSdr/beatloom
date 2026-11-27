@@ -391,7 +391,7 @@ fn note_pan_and_release_in_engine() {
             c.volume = 0.5;
             c
         });
-        p.patterns[0].notes.push(Note { channel: k, pitch: 60, start: 0, length: 48, velocity: 1.0, pan, release });
+        p.patterns[0].notes.push(Note { channel: k, pitch: 60, start: 0, length: 48, velocity: 1.0, pan, release, ..Note::default() });
         let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
         e.play();
         render(&mut e, SR as usize * 4)

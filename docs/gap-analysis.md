@@ -234,7 +234,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 37 | Chop / Strum / Arpeggiate (PRM Tools) | Note-transform tools | MISSING | not found | — | P2 | M |
 | 38 | Scale highlighting / Stamp (PRM View › Helpers; toolbar Stamp) | Scale guides and chord stamping | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-38)` on `missing-closure`.** `time.rs` `Scale` (10 scales, `contains`) and `Chord` (9 shapes); `model.rs` `Pattern::stamp`; `piano_roll.rs` Scale and key selectors (out-of-scale rows shaded, root rows tinted) and Stamp selector (a click places the chord). Tests: `time::tests::scales_and_chords`, `model::tests::stamp_chord`. | None in logic. No "snap to scale" (moving notes into the scale) or percussion stamps. UI: §9 M38. | P2 | S |
 | 39 | Event editor (PR "Event Editor") | Velocity, pan, pitch, cutoff lanes | MISSING | not found | — | P2 | M |
-| 40 | Mute notes (PR toolbar "Mute"; PRM Edit) | Mute or unmute notes | MISSING | not found | — | P2 | S |
+| 40 | Mute notes (PR toolbar "Mute"; PRM Edit) | Mute or unmute notes | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-40)` on `missing-closure`.** `model.rs` `Note.muted` and `Pattern::toggle_mute`; `compile.rs` skips muted notes; `piano_roll.rs` Mute button and Alt+M on the selection, muted notes drawn grey and hatched. Test: `compile::tests::muted_notes_are_silent`. | None in logic. UI: §9 M40. | P2 | S |
 | 41 | Note color groups (PR "Color Groups") | Up to 16 note colors | MISSING | not found | — | P2 | S |
 | 42 | Piano roll time markers (PRM "Time Markers") | Markers, time signature and key markers | MISSING | not found | — | P2 | S |
 
@@ -417,6 +417,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M14. Set Group = Drums on Kick, Clap and Hat. In the rack, choose Show → Drums: only those three rows remain. Unsorted shows the others. With the rack focused, Page Down cycles through All, Unsorted and Drums.
 - M27. Load a quiet sample and turn on Normalize: it gets noticeably louder without distorting. Turn it off: back to the original level.
 - M38. Choose Scale = Minor and key A: rows outside A minor are shaded and the A rows are tinted. Choose Stamp = Min7 and click at C4: four notes (C, E♭, G, B♭) appear together and are selected.
+- M40. Select two notes and press Alt+M: they turn grey and hatched and fall silent, but stay where they are. Press Alt+M again: they play again.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 

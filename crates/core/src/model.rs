@@ -597,11 +597,14 @@ pub struct Note {
     /// Release velocity 0..=1, 0.5 neutral (Note Properties: REL); scales the envelope release.
     #[serde(default = "neutral_release", skip_serializing_if = "is_neutral_release")]
     pub release: f32,
+    /// Kept in the pattern but not played (Piano roll › Mute).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 impl Default for Note {
     fn default() -> Self {
-        Note { channel: 0, pitch: ROOT_PITCH, start: 0, length: TICKS_PER_BAR / 16, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE }
+        Note { channel: 0, pitch: ROOT_PITCH, start: 0, length: TICKS_PER_BAR / 16, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE, muted: false }
     }
 }
 
@@ -764,6 +767,15 @@ impl Pattern {
             }
         }
         (first..self.notes.len()).collect()
+    }
+
+    /// Flip the mute state of the given notes.
+    pub fn toggle_mute(&mut self, idx: &[usize]) {
+        for &i in idx {
+            if let Some(n) = self.notes.get_mut(i) {
+                n.muted = !n.muted;
+            }
+        }
     }
 
     /// Notes of every channel except `ch`: drawn as "ghost notes" in the piano roll (FL Ghost channels).

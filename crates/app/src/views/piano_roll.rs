@@ -144,6 +144,10 @@ pub fn PianoRoll() -> Element {
             s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.duplicate_notes(&sel, grid_q()) });
             multi.set(new);
             true
+        } else if e.modifiers().alt() && ch("m") {
+            let sel = multi.peek().clone();
+            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.toggle_mute(&sel) });
+            true
         } else if matches!(key, Key::Delete | Key::Backspace) && !multi.peek().is_empty() {
             let sel = multi.peek().clone();
             s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.delete_notes(&sel) });
@@ -220,6 +224,10 @@ pub fn PianoRoll() -> Element {
                     }
                 }
                 if n_sel > 1 { Badge { variant: BadgeVariant::Secondary, "{n_sel} selected" } }
+                if n_sel > 0 {
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Mute / unmute the selected notes (Alt+M)",
+                        onclick: move |_| { let sel = multi.peek().clone(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.toggle_mute(&sel) }) }, "Mute" }
+                }
                 div { class: "flex-1" }
                 span { class: "min-w-0 truncate text-xs text-muted-foreground", title: "{ch_name} · {notes.len()} notes · Click: add · Drag: move · Drag edge: resize · Right-click: delete · Alt: no snap · Ctrl+drag: select · Ctrl+click: add to selection · Shift+drag: copy · Ctrl+A/C/V/B, Del", "{ch_name} · {notes.len()} notes · Click: add · Drag: move · Ctrl+drag: select · Shift+drag: copy · Ctrl+C/V/B · Del" }
             }
@@ -369,11 +377,12 @@ pub fn PianoRoll() -> Element {
                                 let top = (PITCH_MAX - n.pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H;
                                 let is_sel = multi.read().contains(&idx) || selected() == Some(idx);
                                 let alpha = 0.35 + 0.65 * n.velocity;
+                                let muted_style = if n.muted { " filter: grayscale(1); opacity: 0.3; background-image: repeating-linear-gradient(45deg, transparent 0 3px, rgba(0,0,0,0.4) 3px 5px);" } else { "" };
                                 rsx! {
                                     div {
                                         key: "{idx}",
                                         class: if is_sel { "absolute rounded-[3px] border border-white bg-primary text-[9px] text-primary-foreground overflow-hidden" } else { "absolute rounded-[3px] border border-black/40 bg-primary text-[9px] text-primary-foreground overflow-hidden" },
-                                        style: "left: {left}px; top: {top + 1.0}px; width: {w}px; height: {ROW_H - 2.0}px; opacity: {alpha};",
+                                        style: "left: {left}px; top: {top + 1.0}px; width: {w}px; height: {ROW_H - 2.0}px; opacity: {alpha};{muted_style}",
                                         title: "{note_name(n.pitch)} vel {(n.velocity * 100.0).round()}%",
                                         onmousedown: move |e: MouseEvent| {
                                             e.stop_propagation();

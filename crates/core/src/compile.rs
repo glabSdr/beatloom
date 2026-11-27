@@ -214,7 +214,7 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
         }
     }
     let index_of = |id| project.channels.iter().position(|c| c.id == id);
-    for n in &pat.notes {
+    for n in pat.notes.iter().filter(|n| !n.muted) {
         if let Some(idx) = index_of(n.channel) {
             if n.velocity > 0.0 {
                 let mix = project.channels[idx].swing_mix;
@@ -541,6 +541,20 @@ mod tests {
         assert_eq!(tick_of_step1(&p), 24.0, "0 %: straight");
         let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"synth","preset":"kick"},"swing_mix":7}]}"#;
         assert_eq!(Project::from_json(j).unwrap().channels[0].swing_mix, 1.0, "clamped; old files default to 100 %");
+    }
+
+    /// gap-40: muted notes stay in the pattern but are not played (FL Piano roll › Mute tool).
+    #[test]
+    fn muted_notes_are_silent() {
+        let mut p = proj();
+        p.patterns[0].steps.clear();
+        p.patterns[0].notes.push(Note { channel: 2, pitch: 45, start: 96, length: 24, ..Note::default() });
+        p.patterns[0].notes[0].muted = true;
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        assert_eq!(s.events.iter().map(|e| e.pitch).collect::<Vec<_>>(), vec![45]);
+        p.patterns[0].toggle_mute(&[0, 1]);
+        assert!(!p.patterns[0].notes[0].muted && p.patterns[0].notes[1].muted);
+        assert!(Project::from_json(&p.to_json()).unwrap().patterns[0].notes[1].muted, "saved");
     }
 
     #[test]
