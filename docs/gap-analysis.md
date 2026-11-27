@@ -66,7 +66,7 @@ Key fact: the whole `crates/app` crate (UI, file handling, device selection) has
 | B3 | Piano roll, C0–B8, start/length/velocity (README) | `model.rs` `Note`; `time.rs` PITCH_MIN/MAX; `piano_roll.rs` | `time::tests::conversions` asserts C0/B8. `compile::tests::pattern_mode_events_sorted_with_gates` asserts that the note gate equals its length. Editing gestures are untested. | IMPLEMENTED (core) / NEEDS-MANUAL-CHECK (UI) |
 | B4 | Snap 1/4–1/32, default 1/16, Alt disables snap (README) | `piano_roll.rs:11`, `:154`, `:175`; `state.rs` default snap 24 | none | NEEDS-MANUAL-CHECK |
 | B5 | Playlist: repeat, make unique, loop region, pattern/song mode (README) | `compile.rs:138-179`, `playlist.rs` | `compile::tests::song_mode_repeats_clips_and_loop_region`, `model::tests::clone_and_song_bars`, `loop_wraps_in_pattern_mode` | IMPLEMENTED |
-| B6 | "Shift-click removes a clip" (`research.md` concept map, Playlist row) | Shift is read only on the ruler (`playlist.rs:106`). The clip handler deletes on right-click only (`playlist.rs:174`). | none | **MISSING (documented)**. The doc contradicts the code and README, which say right-click. |
+| B6 | "Shift-click removes a clip" (`research.md` concept map, Playlist row) | `model.rs` `Project::remove_clip`; `playlist.rs` clip mousedown: right-click **or Shift-click** removes; Help lists both | `model::tests::remove_clip_by_index` | **IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK** (closed 2026-11-27, `fix(gap-B6)` on `missing-closure`; §9 MB6) |
 | B7 | Browser: click to audition, assign to channel (README) | `engine.rs:283` `audition`; `browser.rs:55` `assign`, `:160`, `:173`, `:176` | `metronome_and_audition_and_preview_note` (engine side only) | IMPLEMENTED (engine) / NEEDS-MANUAL-CHECK (UI) |
 | B8 | Sampler plays WAV, MP3, OGG, FLAC (README) | `sample.rs:54` extension list; `decode_symphonia` | `sample::tests::decodes_wav_16_and_24_bit_and_unicode_names`, `decodes_mp3_ogg_flac_fixtures`, `sampler_channels_play_mp3_ogg_flac` | IMPLEMENTED (closed by gap-28) |
 | B9 | Sampler pitch shift in semitones by resampling (README) | `instrument.rs:71-78` | `pitch_plus_12_is_octave_up_and_twice_as_fast`, `instrument::tests::octave_up_is_twice_as_fast`, `instrument::tests::extreme_pitch_does_not_hang` | IMPLEMENTED. The UI slider now matches the model's ±48 st (gap-11). |
@@ -96,10 +96,10 @@ Key fact: the whole `crates/app` crate (UI, file handling, device selection) has
 Beatloom's own promises (section 3a, 21 rows) break down as follows after gap closure:
 - 17 IMPLEMENTED: B1–B3, B5, B7–B19. B3, B7 and B19 count for their core part; their UI part is in the manual checklist. B2, B8, B14 and B17 moved here from PARTIAL.
 - 0 PARTIAL.
-- 1 MISSING (documented): B6.
+- 0 MISSING (B6 closed by the missing-closure work; it is now IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK).
 - 3 NEEDS-MANUAL-CHECK only: B4, B20, B21.
 
-## 5. Ledger A: DEBT (promised, not delivered or not proven): 5 items, 4 closed, 1 open (D5)
+## 5. Ledger A: DEBT (promised, not delivered or not proven): 5 items, all closed
 
 Fix these first. They are promises the repository makes about itself.
 
@@ -109,7 +109,7 @@ Fix these first. They are promises the repository makes about itself.
 | D2 | ✅ **Closed (gap-28).** **MP3/OGG/FLAC decoding** is promised but has no positive test (matrix #28, B8) | `sample.rs` tests cover only WAV and a garbage `.mp3` | Add tiny fixture files, or generate a FLAC; assert frames and sample rate. Today a broken symphonia feature flag would ship silently. | S |
 | D3 | ✅ **Closed (gap-B14). The decay test also found that Pad ignored `decay` (fixed).** **Synth tune/decay/tone** have no test (B14) | `synth.rs:256` always uses `SynthParams::default()` | A test that tune +12 doubles the pitch, decay changes the tail length, and tone changes spectral content (zero-crossing rate) | S |
 | D4 | ✅ **Closed (gap-B17).** **Export cancel** is untested (B17) | `render.rs:224` branch never exercised | A test that sets the `AtomicBool` and asserts `render_song` returns `None` | S |
-| D5 | **Open.** It is MISSING (documented), not PARTIAL, so it was outside the gap-closure queue. **"Shift-click removes a clip"** (`research.md`) is not implemented | `playlist.rs:174` deletes on right-click only; Shift is read only on the ruler (`playlist.rs:106`) | Either implement Shift-click delete or correct `research.md`. README already says right-click. | S |
+| D5 | ✅ **Closed (gap-B6, missing-closure).** **"Shift-click removes a clip"** (`research.md`) is not implemented | `playlist.rs:174` deletes on right-click only; Shift is read only on the ruler (`playlist.rs:106`) | Either implement Shift-click delete or correct `research.md`. README already says right-click. | S |
 
 Also note, though not counted as debt: every UI promise (B3–B5 editing, B4, B7, B19–B21) rests on zero automated tests. See the manual checklist in section 9.
 
@@ -423,6 +423,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M52. Alt+click the playlist ruler at bars 5 and 9: "Marker 1" and "Marker 2" labels appear. Click Marker 2 while playing: the playhead jumps to bar 9. Double-click Marker 1: the loop region becomes bars 5–8. Right-click a label to delete it.
 - M53. In the playlist press Picker (or Alt+P): a side panel lists every pattern. Unused ones show an "unused" badge, and Delete unused removes them. Click a swatch: that pattern's clips change colour. Edit a name: the clips show the new name. Audio and automation clips are listed below.
 - M63. With a sampler channel in the project, press "Save .zip". Move or rename the original sample folder, then use Open on the `.zip`: the project opens with the sample playing (from `<name>_unzipped/samples/`). Edit and save: the changes go to the extracted project and the archive is unchanged.
+- MB6. In the playlist, Shift-click a clip: it is removed, the same as right-click.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 

@@ -1452,6 +1452,16 @@ impl Project {
         pieces
     }
 
+    /// Remove playlist clip `idx`. Returns false when there is no such clip.
+    pub fn remove_clip(&mut self, idx: usize) -> bool {
+        if idx < self.playlist.clips.len() {
+            self.playlist.clips.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Patterns no playlist clip uses (Picker panel "Select unused").
     pub fn unused_patterns(&self) -> Vec<PatternId> {
         self.patterns.iter().map(|p| p.id).filter(|id| !self.playlist.clips.iter().any(|c| c.pattern == *id)).collect()
@@ -2087,6 +2097,17 @@ mod tests {
         assert_eq!(p.pattern(b).unwrap().clip_hue(), 200);
         assert_eq!(p.pattern(1).unwrap().clip_hue(), (1u32.wrapping_mul(67) + 30) % 360, "default hue from the id");
         assert_eq!(Project::from_json(&p.to_json()).unwrap().pattern(b).unwrap().color, Some(200));
+    }
+
+    /// B6 (debt D5): removing a playlist clip — used by right-click, Shift-click and the Delete button.
+    #[test]
+    fn remove_clip_by_index() {
+        let mut p = Project::starter();
+        p.playlist.clips.push(Clip { pattern: 1, start_bar: 8, ..Clip::default() });
+        assert!(p.remove_clip(0));
+        assert_eq!(p.playlist.clips.len(), 1);
+        assert_eq!(p.playlist.clips[0].start_bar, 8);
+        assert!(!p.remove_clip(5), "out of range is a no-op");
     }
 
     #[test]

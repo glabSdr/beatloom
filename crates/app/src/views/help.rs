@@ -16,7 +16,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("F1 or ?", "This help"),
     ("Step: click / Shift+click / wheel / right-click", "Toggle / cycle velocity / fine velocity / clear"),
     ("Piano roll: click / drag / edge-drag / right-click", "Add / move / resize / delete note (Alt = no snap)"),
-    ("Playlist: click / drag / right-click / double-click", "Place pattern / move / delete / edit"),
+    ("Playlist: click / drag / right- or Shift+click / double-click", "Place pattern / move / delete / edit"),
     ("Playlist ruler: click / Shift+click", "Set loop start / loop end"),
 ];
 

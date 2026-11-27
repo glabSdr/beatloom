@@ -166,7 +166,7 @@ pub fn Playlist() -> Element {
                                 if let Some(np) = newp { ui.write().pattern = np; }
                             }, "Make unique" }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs,
-                            onclick: move |_| { s.edit(|p| { if idx < p.playlist.clips.len() { p.playlist.clips.remove(idx); } }); ui.write().selected_clip = None; }, "Delete" }
+                            onclick: move |_| { s.edit(|p| { p.remove_clip(idx); }); ui.write().selected_clip = None; }, "Delete" }
                     }
                 }
                 div { class: "flex-1" }
@@ -421,8 +421,9 @@ pub fn Playlist() -> Element {
                                             title: "{name} × {clip.repeat}",
                                             onmousedown: move |e: MouseEvent| {
                                                 e.stop_propagation();
-                                                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
-                                                    s.edit(|p| { if idx < p.playlist.clips.len() { p.playlist.clips.remove(idx); } });
+                                                // Right-click or Shift-click removes the clip (README / research.md).
+                                                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) || e.modifiers().shift() {
+                                                    s.edit(|p| { p.remove_clip(idx); });
                                                     ui.write().selected_clip = None;
                                                     return;
                                                 }
