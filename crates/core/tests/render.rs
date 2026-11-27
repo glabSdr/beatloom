@@ -228,3 +228,29 @@ fn sampler_channels_play_mp3_ogg_flac() {
         assert!(w.iter().any(|v| v.abs() > 0.05), "{} silent", names[i]);
     }
 }
+
+/// B17: export can be cancelled mid-render; nothing is written.
+#[test]
+fn export_cancel_mid_render_writes_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let p = four_bar_project(60.0); // 16 s of audio → many progress callbacks
+    let dir = tmpdir("cancel");
+    let path = dir.join("cancelled.wav");
+    let _ = std::fs::remove_file(&path);
+    let cancel = AtomicBool::new(false);
+    let calls = std::cell::Cell::new(0u32);
+    let progress = |f: f32| {
+        calls.set(calls.get() + 1);
+        if f > 0.0 {
+            cancel.store(true, Ordering::Relaxed); // user presses "Cancel render" mid-way
+        }
+    };
+    let r = export_wav(&p, None, &SampleLibrary::default(), &path, BitDepth::Sixteen, &progress, Some(&cancel));
+    assert_eq!(r, Err("export cancelled".to_string()));
+    assert!(calls.get() >= 2, "cancel happened after rendering started");
+    assert!(!path.exists(), "no partial file left behind");
+    // Not cancelled → the same call succeeds.
+    let ok = AtomicBool::new(false);
+    assert!(export_wav(&p, None, &SampleLibrary::default(), &path, BitDepth::Sixteen, &|_| {}, Some(&ok)).is_ok());
+    assert!(path.exists());
+}
