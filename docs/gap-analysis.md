@@ -260,7 +260,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
 |---|---|---|---|---|---|---|---|
 | 55 | Audition on click (BR "Preview Player") | Click a sample to preview it | IMPLEMENTED | `engine.rs:283`; `browser.rs` onclick; `metronome_and_audition_and_preview_note` | The UI click path needs §9 B1 | P0 | — |
-| 56 | Tags (BR "Tags") | Tag files and filter by tag | MISSING | not found | — | P2 | M |
+| 56 | Tags (BR "Tags") | Tag files and filter by tag | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-56)` on `missing-closure`.** `library.rs` `TagStore` (`set_tags` / `add_tags` with comma-separated input, `tags_of`, `all_tags`, `files_with` Any/All; serde) and `TagMatch`; `settings.rs` `tags`, persisted per user; `browser.rs` Tags field for the selected file, tag chips that filter the list, any/all toggle. Test: `library::tests::browser_tags`. | None in logic. Tags are per user (settings file), not written into the audio files. UI: §9 M56. | P2 | M |
 | 57 | Search (BR "Search") | Find with wildcards and AND/OR/NOT | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-57)` on `missing-closure`.** `library.rs` `search_samples` (recursive, hidden entries skipped, depth ≤ 12, limit) and `query_matches` (spaces = AND, `a|b` = OR, `-x` = NOT, `*` wildcard, case-insensitive); `browser.rs` search box (Enter runs it in the background), results list with click to audition, double-click to assign and drag to the rack. Test: `library::tests::search_samples_by_name`. | None in logic. No F2/F3 previous/next hotkeys. UI: §9 M57. | P1 | S |
 
 ### 7.6 Transport & project
@@ -431,6 +431,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M15. Press "+ Layer". In its settings, switch on Kick and Bass as children. Steps on the layer row now play both, and the layer row itself makes no sound. Set Mode = Sequential: the steps alternate kick, bass, kick…
 - M37. Select a long chord and press Strum ↑: its notes start one after another, lowest first. Press Arp ↑ on another chord: it becomes a run of single notes. Select a long note and press Ctrl+U: it splits into snap-sized pieces.
 - M39. In the piano roll choose Lane = Velocity and drag across the lane: the bars follow and the notes get louder or softer. Choose Pitch, click a point at the centre at bar 1 and another at the top at bar 2: a held note bends up two semitones. Right-click a point to delete it.
+- M56. Select a sample in the browser and type `Kick, 808` in the Tags field: chips "#808" and "#Kick" appear. Tag another file `808`. Click #808: both files are listed. Switch to "all" and add #Kick: only the first file remains. Restart the app: the tags are still there.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 

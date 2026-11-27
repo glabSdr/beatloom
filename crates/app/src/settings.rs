@@ -23,6 +23,9 @@ pub struct Settings {
     /// FLAC instead of WAV.
     #[serde(default)]
     pub export_flac: bool,
+    /// Browser tags (file path → tags).
+    #[serde(default)]
+    pub tags: beatloom_core::library::TagStore,
     /// Output device name; `None` = system default.
     #[serde(default)]
     pub output_device: Option<String>,

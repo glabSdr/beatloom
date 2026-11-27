@@ -271,6 +271,74 @@ pub fn load_project_zip(path: &Path, dir: &Path) -> Result<(Project, PathBuf), S
     Ok((project, dir.to_path_buf()))
 }
 
+/// How several tags combine in the browser tag filter (FL Browser › Search: Any / All).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagMatch {
+    Any,
+    All,
+}
+
+/// Browser tags (FL "Browser" › File Menu › Tags): file path → tags. Stored in user settings.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TagStore {
+    #[serde(default)]
+    files: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// Sort case-insensitively (exact spelling breaks ties) and drop case-insensitive duplicates.
+fn sort_dedup_ci(v: &mut Vec<String>) {
+    v.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+}
+
+fn parse_tags(csv: &str) -> Vec<String> {
+    let mut v: Vec<String> = csv.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    sort_dedup_ci(&mut v);
+    v
+}
+
+impl TagStore {
+    /// Replace a file's tags with a comma-separated list (empty clears them).
+    pub fn set_tags(&mut self, path: &str, csv: &str) {
+        let tags = parse_tags(csv);
+        if tags.is_empty() {
+            self.files.remove(path);
+        } else {
+            self.files.insert(path.to_string(), tags);
+        }
+    }
+
+    /// Add comma-separated tags to a file.
+    pub fn add_tags(&mut self, path: &str, csv: &str) {
+        let merged = format!("{},{csv}", self.tags_of(path).join(","));
+        self.set_tags(path, &merged);
+    }
+
+    pub fn tags_of(&self, path: &str) -> Vec<String> {
+        self.files.get(path).cloned().unwrap_or_default()
+    }
+
+    /// Every tag in use (case-insensitive; the sorted-first spelling wins).
+    pub fn all_tags(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.files.values().flatten().cloned().collect();
+        sort_dedup_ci(&mut v);
+        v
+    }
+
+    /// Files carrying any / all of `tags` (case-insensitive), sorted by path.
+    pub fn files_with(&self, tags: &[String], how: TagMatch) -> Vec<String> {
+        let has = |ft: &Vec<String>, t: &String| ft.iter().any(|x| x.eq_ignore_ascii_case(t));
+        self.files
+            .iter()
+            .filter(|(_, ft)| match how {
+                TagMatch::Any => tags.iter().any(|t| has(ft, t)),
+                TagMatch::All => !tags.is_empty() && tags.iter().all(|t| has(ft, t)),
+            })
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+}
+
 /// Substring match where `*` matches any run of characters: the pieces between `*`
 /// must occur in `text` in order (e.g. `h*open` matches `hat_open.ogg`).
 fn glob_match(pattern: &str, text: &str) -> bool {
@@ -356,6 +424,25 @@ mod tests {
         assert_eq!(names("h*open"), vec!["hat_open.ogg"], "wildcard, found in a sub-sub-folder");
         assert!(names("").is_empty() && names("txt").is_empty());
         assert_eq!(search_samples(&root, "8", 1).len(), 1, "result limit");
+    }
+
+    /// gap-56: browser tags — comma-separated tags per file, Any / All filtering, JSON round trip.
+    #[test]
+    fn browser_tags() {
+        let mut t = TagStore::default();
+        t.set_tags("/s/kick808.wav", "Kick, 808 ,C#");
+        t.set_tags("/s/snare.wav", "Snare,808");
+        t.add_tags("/s/kick2.wav", "kick");
+        assert_eq!(t.tags_of("/s/kick808.wav"), vec!["808", "C#", "Kick"], "trimmed, sorted");
+        assert_eq!(t.all_tags(), vec!["808", "C#", "Kick", "Snare"], "case-insensitive merge; the sorted-first spelling wins");
+        let mut any = t.files_with(&["kick".into(), "snare".into()], TagMatch::Any);
+        any.sort();
+        assert_eq!(any, vec!["/s/kick2.wav", "/s/kick808.wav", "/s/snare.wav"]);
+        assert_eq!(t.files_with(&["Kick".into(), "808".into()], TagMatch::All), vec!["/s/kick808.wav"]);
+        t.set_tags("/s/snare.wav", "");
+        assert!(t.tags_of("/s/snare.wav").is_empty(), "clearing removes the entry");
+        let json = serde_json::to_string(&t).unwrap();
+        assert_eq!(serde_json::from_str::<TagStore>(&json).unwrap(), t);
     }
 
     #[test]

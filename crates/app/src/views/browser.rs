@@ -108,6 +108,21 @@ pub fn Browser() -> Element {
             results.set(Some(found));
         });
     };
+    // Tags (FL Browser › Tags): chips filter the list, Any / All.
+    let mut tag_filter = use_signal(Vec::<String>::new);
+    let mut tag_all = use_signal(|| false);
+    let all_tags = settings.read().tags.all_tags();
+    let mut apply_tags = move || {
+        let tags = tag_filter.peek().clone();
+        if tags.is_empty() {
+            results.set(None);
+            return;
+        }
+        let how = if *tag_all.peek() { beatloom_core::library::TagMatch::All } else { beatloom_core::library::TagMatch::Any };
+        let found: Vec<PathBuf> = settings.peek().tags.files_with(&tags, how).into_iter().map(PathBuf::from).filter(|p| p.exists()).collect();
+        results.set(Some(found));
+    };
+    let sel_tags = selected.read().as_ref().map(|p| settings.read().tags.tags_of(&p.display().to_string()).join(", "));
     let mut audition = move |p: PathBuf| {
         selected.set(Some(p.clone()));
         spawn(async move {
@@ -141,6 +156,27 @@ pub fn Browser() -> Element {
                     placeholder: "Search (Enter) — kick 808, kick|snare, -loop, h*open",
                     oninput: move |v: String| { if v.trim().is_empty() { results.set(None); } query.set(v) },
                     onenter: run_search,
+                }
+                if !all_tags.is_empty() {
+                    div { class: "flex flex-wrap items-center gap-1",
+                        for t in all_tags {
+                            {
+                                let on = tag_filter.read().iter().any(|x| x.eq_ignore_ascii_case(&t));
+                                let t2 = t.clone();
+                                rsx! {
+                                    button { key: "{t}", class: if on { "rounded-full bg-primary px-2 text-[10px] text-primary-foreground" } else { "rounded-full bg-secondary px-2 text-[10px] text-muted-foreground hover:text-foreground" },
+                                        onclick: move |_| {
+                                            let mut v = tag_filter.peek().clone();
+                                            if let Some(i) = v.iter().position(|x| x.eq_ignore_ascii_case(&t2)) { v.remove(i); } else { v.push(t2.clone()); }
+                                            tag_filter.set(v);
+                                            apply_tags();
+                                        }, "#{t}" }
+                                }
+                            }
+                        }
+                        button { class: "text-[10px] text-muted-foreground hover:text-foreground", title: "Match any / all selected tags",
+                            onclick: move |_| { let v = !tag_all(); tag_all.set(v); apply_tags(); }, if tag_all() { "all" } else { "any" } }
+                    }
                 }
             }
             if let Some(found) = results() {
@@ -220,6 +256,16 @@ pub fn Browser() -> Element {
                     },
                 }
             }
+            }
+            if let (Some(p), Some(tags)) = (selected.read().clone(), sel_tags) {
+                div { class: "border-t px-2 pt-2",
+                    Input { class: "h-7 text-xs", value: tags, placeholder: "Tags, comma-separated (e.g. Kick, 808)",
+                        onchange: move |v: String| {
+                            let mut st = settings.write();
+                            st.tags.set_tags(&p.display().to_string(), &v);
+                            st.save();
+                        } }
+                }
             }
             div { class: "flex gap-1 border-t p-2",
                 Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, class: "flex-1", disabled: selected.read().is_none(),
