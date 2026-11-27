@@ -1091,6 +1091,9 @@ pub struct Playlist {
     /// Automation clips.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automation: Vec<AutomationClip>,
+    /// Timeline markers (absolute ticks).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
     /// Muted playlist tracks (0-based).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub muted_tracks: std::collections::BTreeSet<u32>,
@@ -1100,6 +1103,26 @@ pub struct Playlist {
 }
 
 impl Playlist {
+    /// FL "Song loop" on a marker: loop from marker `i` to the next marker (or one bar after it
+    /// when it is the last), in whole bars. Returns false if there is no such marker.
+    pub fn loop_from_marker(&mut self, i: usize) -> bool {
+        let Some(m) = self.markers.get(i) else { return false };
+        let start_bar = m.tick / TICKS_PER_BAR;
+        let end_bar = self.markers.get(i + 1).map_or(start_bar + 1, |n| n.tick.div_ceil(TICKS_PER_BAR)).max(start_bar + 1);
+        self.loop_region = Some(LoopRegion { start_bar, end_bar });
+        true
+    }
+
+    /// First marker strictly after `tick` (jump forward).
+    pub fn marker_after(&self, tick: u32) -> Option<&Marker> {
+        self.markers.iter().find(|m| m.tick > tick)
+    }
+
+    /// Last marker strictly before `tick` (jump back).
+    pub fn marker_before(&self, tick: u32) -> Option<&Marker> {
+        self.markers.iter().rev().find(|m| m.tick < tick)
+    }
+
     /// True when nothing is arranged (no pattern clips and no audio clips).
     pub fn is_empty(&self) -> bool {
         self.clips.is_empty() && self.audio_clips.is_empty()
@@ -1133,7 +1156,7 @@ fn default_tracks() -> u32 {
 
 impl Default for Playlist {
     fn default() -> Self {
-        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), automation: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default() }
+        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), automation: Vec::new(), markers: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default() }
     }
 }
 
@@ -2016,6 +2039,27 @@ mod tests {
         let mut proj = Project::empty();
         proj.patterns[0] = p.clone();
         assert_eq!(Project::from_json(&proj.to_json()).unwrap().patterns[0].markers, p.markers);
+    }
+
+    /// gap-52: playlist time markers, loop between markers, jump targets.
+    #[test]
+    fn playlist_markers_and_loop() {
+        let mut p = Project::starter();
+        add_marker(&mut p.playlist.markers, 384 * 8, "Chorus");
+        add_marker(&mut p.playlist.markers, 384 * 4, "Verse");
+        add_marker(&mut p.playlist.markers, 384 * 12 + 96, "Outro");
+        assert_eq!(p.playlist.markers[0].name, "Verse");
+        // "Song loop" from a marker: until the next marker (whole bars).
+        assert!(p.playlist.loop_from_marker(0));
+        assert_eq!(p.playlist.loop_region, Some(LoopRegion { start_bar: 4, end_bar: 8 }));
+        // The last marker loops to the end of the song (at least one bar).
+        assert!(p.playlist.loop_from_marker(2));
+        assert_eq!(p.playlist.loop_region, Some(LoopRegion { start_bar: 12, end_bar: 13 }));
+        assert!(!p.playlist.loop_from_marker(9));
+        // Jump targets: next / previous marker from a playhead position.
+        assert_eq!(p.playlist.marker_after(384 * 5).map(|m| m.name.as_str()), Some("Chorus"));
+        assert_eq!(p.playlist.marker_before(384 * 5).map(|m| m.name.as_str()), Some("Verse"));
+        assert_eq!(Project::from_json(&p.to_json()).unwrap().playlist.markers, p.playlist.markers);
     }
 
     #[test]

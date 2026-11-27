@@ -102,6 +102,7 @@ pub fn Playlist() -> Element {
         let p = s.project.read();
         (p.playlist.muted_tracks.clone(), p.playlist.solo_tracks.clone(), p.playlist.clone())
     };
+    let markers: Vec<beatloom_core::model::Marker> = s.project.read().playlist.markers.clone();
     let (clips, tracks, song_bars, loop_region, pats) = {
         let p = s.project.read();
         let clips: Vec<(usize, Clip, String, u32)> = p
@@ -206,6 +207,11 @@ pub fn Playlist() -> Element {
                             style: "width: {width}px",
                             onmousedown: move |e: MouseEvent| {
                                 let bar = (e.element_coordinates().x / bar_w).floor().max(0.0) as u32;
+                                if e.modifiers().alt() {
+                                    // Alt+click: add a time marker on this bar.
+                                    s.edit(|p| { let n = p.playlist.markers.len() + 1; beatloom_core::model::add_marker(&mut p.playlist.markers, bar * TICKS_PER_BAR, &format!("Marker {n}")); });
+                                    return;
+                                }
                                 let shift = e.modifiers().shift();
                                 s.edit(|p| {
                                     let cur = p.playlist.loop_region;
@@ -221,6 +227,31 @@ pub fn Playlist() -> Element {
                             if let Some(r) = loop_region {
                                 div { class: "pointer-events-none absolute top-0 h-full bg-accent/30 border-x border-accent",
                                     style: "left: {r.start_bar as f64 * bar_w}px; width: {(r.end_bar - r.start_bar) as f64 * bar_w}px" }
+                            }
+                            for (mi, m) in markers.iter().enumerate() {
+                                {
+                                    let t = m.tick;
+                                    rsx! {
+                                        span {
+                                            key: "pm-{mi}",
+                                            class: "absolute top-0 z-10 cursor-pointer whitespace-nowrap rounded-sm bg-accent/80 px-1 text-[9px] text-black",
+                                            style: "left: {t as f64 * px_per_tick}px",
+                                            title: "{m.name} — click: jump here · double-click: loop to the next marker · right-click: delete",
+                                            onmousedown: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
+                                                    s.edit(|p| { beatloom_core::model::remove_marker_near(&mut p.playlist.markers, t, 0); });
+                                                } else {
+                                                    let mut a = s.audio;
+                                                    a.write().send(beatloom_core::engine::Command::Seek(t as f64));
+                                                }
+                                            },
+                                            ondoubleclick: move |e: MouseEvent| { e.stop_propagation(); s.edit(|p| { p.playlist.loop_from_marker(mi); }); },
+                                            oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
+                                            "{m.name}"
+                                        }
+                                    }
+                                }
                             }
                             for b in 0..total_bars {
                                 div { key: "{b}", class: "pointer-events-none absolute top-0 text-[10px] text-muted-foreground pl-1",
