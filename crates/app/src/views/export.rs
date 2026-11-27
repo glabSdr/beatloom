@@ -29,6 +29,8 @@ pub fn ExportDialog() -> Element {
     });
     let mut rate = use_signal(|| s.settings.peek().export_rate.filter(|r| EXPORT_RATES.contains(r)).unwrap_or(EXPORT_SAMPLE_RATE));
     let mut format = use_signal(|| if s.settings.peek().export_flac { ExportFormat::Flac } else { ExportFormat::Wav });
+    let mut stems = use_signal(|| false);
+    let mut with_master = use_signal(|| true);
     let mut tail = use_signal(|| TailMode::Cut);
     let mut progress = use_signal(|| None::<f32>);
     let mut cancel = use_signal(|| Arc::new(AtomicBool::new(false)));
@@ -71,7 +73,17 @@ pub fn ExportDialog() -> Element {
             st.export_flac = fmt == ExportFormat::Flac;
             st.save();
         }
-        let song = compile_for_export(&s.project.peek(), Some(s.current_pattern()), &s.library.peek());
+        // One job for a normal export; with Stems, one per audible channel (+ master), named after the file.
+        let jobs: Vec<(PathBuf, beatloom_core::CompiledSong)> = if stems() {
+            let dir = out.parent().map(PathBuf::from).unwrap_or_default();
+            let base = out.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "export".into());
+            beatloom_core::render::stem_jobs(&s.project.peek(), &dir, &base, with_master(), fmt)
+                .into_iter()
+                .map(|(path, p)| (path, compile_for_export(&p, Some(s.current_pattern()), &s.library.peek())))
+                .collect()
+        } else {
+            vec![(out.clone(), compile_for_export(&s.project.peek(), Some(s.current_pattern()), &s.library.peek()))]
+        };
         let pr = Arc::new(AtomicU32::new(0));
         let c = Arc::new(AtomicBool::new(false));
         cancel.set(c.clone());
@@ -80,12 +92,19 @@ pub fn ExportDialog() -> Element {
         let tail_mode = tail();
         spawn(async move {
             let job = background(move || {
-                let audio = render_song_with(song, sr, tail_mode, &|f| pr2.store(f.to_bits(), Ordering::Relaxed), Some(&c)).ok_or_else(|| "Export cancelled".to_string())?;
-                match fmt {
-                    ExportFormat::Wav => write_wav(&out, &audio, sr, depth)?,
-                    ExportFormat::Flac => std::fs::write(&out, encode_flac(&audio, sr, depth)?).map_err(|e| format!("cannot write {}: {e}", out.display()))?,
+                let n = jobs.len().max(1) as f32;
+                let mut secs = 0.0;
+                let count = jobs.len();
+                for (k, (path, song)) in jobs.into_iter().enumerate() {
+                    let audio = render_song_with(song, sr, tail_mode, &|f| pr2.store(((k as f32 + f) / n).to_bits(), Ordering::Relaxed), Some(&c)).ok_or_else(|| "Export cancelled".to_string())?;
+                    match fmt {
+                        ExportFormat::Wav => write_wav(&path, &audio, sr, depth)?,
+                        ExportFormat::Flac => std::fs::write(&path, encode_flac(&audio, sr, depth)?).map_err(|e| format!("cannot write {}: {e}", path.display()))?,
+                    }
+                    secs = audio.len() as f64 / 2.0 / sr as f64;
                 }
-                Ok::<_, String>((out, audio.len() as f64 / 2.0 / sr as f64))
+                let shown = if count > 1 { out.parent().map(PathBuf::from).unwrap_or(out.clone()).join(format!("({count} files)")) } else { out };
+                Ok::<_, String>((shown, secs))
             });
             // Poll progress while the render runs.
             let poll = async {
@@ -143,6 +162,14 @@ pub fn ExportDialog() -> Element {
                     value: rate().to_string(),
                     options: EXPORT_RATES.iter().map(|r| (r.to_string(), format!("{:.1} kHz", *r as f64 / 1000.0))).collect::<Vec<_>>(),
                     onchange: move |v: String| if let Ok(r) = v.parse::<u32>() { rate.set(r) },
+                }
+            }
+            div { class: "flex items-center gap-3",
+                Label { "Stems" }
+                Switch { checked: stems(), title: "One file per audible channel, named after the output file (Split tracks)", onchange: move |v| stems.set(v) }
+                if stems() {
+                    Label { "Include master" }
+                    Switch { checked: with_master(), title: "Also write the full mix", onchange: move |v| with_master.set(v) }
                 }
             }
             div { class: "flex items-center gap-3",

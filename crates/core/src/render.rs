@@ -440,3 +440,64 @@ pub fn export_wav_with(
     }
     Ok(audio.len() as f64 / 2.0 / rate as f64)
 }
+
+/// File-name-safe version of a channel or project name.
+fn safe_name(s: &str) -> String {
+    let t: String = s.chars().map(|c| if c.is_alphanumeric() || " -_().".contains(c) { c } else { '_' }).collect();
+    let t = t.trim().to_string();
+    if t.is_empty() { "Untitled".into() } else { t }
+}
+
+/// The files [`export_stems`] writes: each output path with the project variant to render
+/// (all other channels muted for a stem; the project as is for the master).
+pub fn stem_jobs(project: &Project, dir: &Path, base: &str, include_master: bool, format: ExportFormat) -> Vec<(std::path::PathBuf, Project)> {
+    let any_solo = project.channels.iter().any(|c| c.solo);
+    let ext = format.extension();
+    let base = safe_name(base);
+    let mut jobs = Vec::new();
+    if include_master {
+        jobs.push((dir.join(format!("{base} - Master.{ext}")), project.clone()));
+    }
+    for (i, c) in project.channels.iter().enumerate() {
+        let audible = !c.mute && (!any_solo || c.solo);
+        let has_content = project.patterns.iter().any(|p| p.has_content_for(c.id));
+        if audible && has_content {
+            let mut p = project.clone();
+            for o in &mut p.channels {
+                o.mute = o.id != c.id;
+                o.solo = false;
+            }
+            jobs.push((dir.join(format!("{base} - {} {}.{ext}", i + 1, safe_name(&c.name))), p));
+        }
+    }
+    jobs
+}
+
+/// Stems (FL "Split Mixer Tracks"; Beatloom has no mixer, so one stem per channel): render every
+/// audible channel that has content on its own into `dir`, named `"{base} - {n} {channel}.{ext}"`
+/// (`n` = position in the rack), plus `"{base} - Master.{ext}"` when `include_master`.
+/// Muted (or un-soloed) and empty channels are skipped. All files are sample-aligned and equally long.
+#[allow(clippy::too_many_arguments)]
+pub fn export_stems(
+    project: &Project,
+    current_pattern: Option<PatternId>,
+    lib: &SampleLibrary,
+    dir: &Path,
+    base: &str,
+    include_master: bool,
+    opts: &ExportOptions,
+    progress: &dyn Fn(f32),
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let jobs = stem_jobs(project, dir, base, include_master, opts.format);
+    let n = jobs.len().max(1) as f32;
+    let mut written = Vec::new();
+    for (k, (path, p)) in jobs.into_iter().enumerate() {
+        let sub = |f: f32| progress((k as f32 + f) / n);
+        export_wav_with(&p, current_pattern, lib, &path, opts, &sub, cancel)?;
+        written.push(path);
+    }
+    progress(1.0);
+    Ok(written)
+}

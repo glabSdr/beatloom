@@ -369,3 +369,34 @@ fn export_flac_lossless_roundtrip() {
     let opts = ExportOptions { depth: BitDepth::Float32, format: ExportFormat::Flac, ..ExportOptions::default() };
     assert!(export_wav_with(&p, None, &lib, &bad, &opts, &|_| {}, None).is_err() && !bad.exists());
 }
+
+/// gap-67: stems — one file per audible channel (FL "Split Mixer Tracks" analogue; Beatloom has no mixer).
+#[test]
+fn export_stems_per_channel_sum_to_mix() {
+    use beatloom_core::render::{export_stems, ExportOptions};
+    let mut p = four_bar_project(128.0);
+    p.master_volume = 0.25; // keep the mix below the soft-clip knee so stems add up exactly
+    let muted = p.channels[1].id;
+    p.channel_mut(muted).unwrap().mute = true;
+    let dir = tmpdir("stems");
+    let lib = SampleLibrary::default();
+    let files = export_stems(&p, None, &lib, &dir, "My Song", true, &ExportOptions::default(), &|_| {}, None).unwrap();
+    let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().to_string()).collect();
+    // Starter: Kick, Clap (muted), Closed Hat, Bass, Keys (no content) → 3 stems + master.
+    assert_eq!(names, vec!["My Song - Master.wav", "My Song - 1 Kick.wav", "My Song - 3 Closed Hat.wav", "My Song - 4 Bass.wav"]);
+    let read = |f: &std::path::Path| -> Vec<f32> { hound::WavReader::open(f).unwrap().samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect() };
+    let master = read(&files[0]);
+    let mut sum = vec![0.0f32; master.len()];
+    for f in &files[1..] {
+        let st = read(f);
+        assert_eq!(st.len(), master.len(), "stems are sample-aligned and equally long");
+        for (a, b) in sum.iter_mut().zip(st) {
+            *a += b;
+        }
+    }
+    let worst = sum.iter().zip(&master).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(worst < 4.0 / 32768.0, "stems sum to the master within rounding: {worst}");
+    // Without the master option only stems are written.
+    let dir2 = tmpdir("stems2");
+    assert_eq!(export_stems(&p, None, &lib, &dir2, "x", false, &ExportOptions::default(), &|_| {}, None).unwrap().len(), 3);
+}
