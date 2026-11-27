@@ -65,6 +65,23 @@ pub fn TopBar() -> Element {
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Open project (Ctrl+O)", onclick: move |_| ui.write().modal = Modal::Open, "Open" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Save (Ctrl+S)", onclick: move |_| files::save(s), "Save" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Save as (Ctrl+Shift+S)", onclick: move |_| ui.write().modal = Modal::SaveAs, "Save as" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Undo (Ctrl+Z)", disabled: !s.history.read().can_undo(), onclick: move |_| s.undo(), "↶" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Redo (Ctrl+Shift+Z / Ctrl+Y)", disabled: !s.history.read().can_redo(), onclick: move |_| s.redo(), "↷" }
+                {
+                    let labels: Vec<String> = s.history.read().labels().iter().map(|l| l.to_string()).collect();
+                    let n = labels.len();
+                    rsx! {
+                        Select {
+                            class: "h-7 w-36 text-xs",
+                            title: "History: pick an earlier point to go back to it",
+                            value: "now",
+                            options: std::iter::once(("now".to_string(), format!("History ({n})")))
+                                .chain(labels.iter().enumerate().rev().map(|(i, l)| ((n - i).to_string(), format!("{}. before {l}", i + 1))))
+                                .collect::<Vec<_>>(),
+                            onchange: move |v: String| if let Ok(steps) = v.parse::<usize>() { s.undo_steps(steps) },
+                        }
+                    }
+                }
                 Button { variant: ButtonVariant::Outline, size: ButtonSize::Sm, title: "Export WAV (Ctrl+E)", onclick: move |_| ui.write().modal = Modal::Export, "Export" }
                 Button { variant: ButtonVariant::Accent, size: ButtonSize::Sm, title: "Generate an arrangement with AI", onclick: move |_| ui.write().modal = Modal::Ai, "✦ AI" }
             }

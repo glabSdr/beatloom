@@ -44,7 +44,8 @@ fn App() -> Element {
     let audio = use_signal(|| AudioBridge::open(settings.peek().output_device.clone()));
     let toast = use_signal(Toast::default);
     let transport = use_signal(|| (0.0f64, false));
-    let s = use_context_provider(|| Studio { project, ui, audio, library, settings, toast, transport });
+    let history = use_signal(|| beatloom_core::model::History::new(state::UNDO_LEVELS));
+    let s = use_context_provider(|| Studio { project, ui, audio, library, settings, toast, transport, history });
 
     // Reopen the last project once (missing files are reported, never fatal).
     use_hook(move || {
@@ -149,6 +150,14 @@ fn handle_key(s: Studio, e: KeyboardEvent) {
             } else {
                 files::save(s);
             }
+        }
+        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("z") => {
+            e.prevent_default();
+            if mods.shift() { s.redo() } else { s.undo() }
+        }
+        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("y") => {
+            e.prevent_default();
+            s.redo();
         }
         Key::Character(c) if ctrl && c.eq_ignore_ascii_case("o") => ui.write().modal = Modal::Open,
         Key::Character(c) if ctrl && c.eq_ignore_ascii_case("e") => ui.write().modal = Modal::Export,

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use beatloom_core::engine::Command;
-use beatloom_core::model::{ChannelId, PatternId, Project};
+use beatloom_core::model::{ChannelId, History, PatternId, Project};
 use beatloom_core::{compile, AudioOutput, Controller, PlayMode, SampleLibrary};
 use dioxus::prelude::*;
 
@@ -145,6 +145,34 @@ pub struct Studio {
     pub toast: Signal<Toast>,
     /// (playhead ticks, playing) — updated ~30 Hz.
     pub transport: Signal<(f64, bool)>,
+    /// Undo / redo snapshots of the project.
+    pub history: Signal<History<Project>>,
+}
+
+/// Undo points kept in memory.
+pub const UNDO_LEVELS: usize = 200;
+
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// History label for an edit made at `loc`: the view it came from plus the source line,
+/// so rapid edits from one control coalesce but different controls stay separate.
+fn edit_label(loc: &std::panic::Location) -> String {
+    let stem = std::path::Path::new(loc.file()).file_stem().and_then(|s| s.to_str()).unwrap_or("edit");
+    let area = match stem {
+        "rack" => "Channel rack",
+        "piano_roll" => "Piano roll",
+        "playlist" => "Playlist",
+        "channel_settings" => "Channel settings",
+        "tabs" => "Pattern",
+        "topbar" => "Transport",
+        "browser" => "Browser",
+        "ai" => "AI arrangement",
+        other => other,
+    };
+    format!("{area} · line {}", loc.line())
 }
 
 pub fn studio() -> Studio {
@@ -157,10 +185,44 @@ impl Studio {
         self.toast.set(Toast { text: text.into(), error, serial });
     }
 
-    /// Mutate the project and mark it dirty.
+    /// Mutate the project, record an undo point and mark it dirty.
+    #[track_caller]
     pub fn edit(mut self, f: impl FnOnce(&mut Project)) {
+        let label = edit_label(std::panic::Location::caller());
+        let before = self.project.peek().clone();
+        self.history.write().push(&label, before, now_ms());
         f(&mut self.project.write());
         if !self.ui.peek().dirty {
+            self.ui.write().dirty = true;
+        }
+    }
+
+    /// Ctrl+Z.
+    pub fn undo(mut self) {
+        let cur = self.project.peek().clone();
+        let prev = self.history.write().undo(cur);
+        match prev {
+            Some(p) => { self.project.set(p); self.ui.write().dirty = true; }
+            None => self.notify("Nothing to undo", false),
+        }
+    }
+
+    /// Ctrl+Shift+Z / Ctrl+Y.
+    pub fn redo(mut self) {
+        let cur = self.project.peek().clone();
+        let next = self.history.write().redo(cur);
+        match next {
+            Some(p) => { self.project.set(p); self.ui.write().dirty = true; }
+            None => self.notify("Nothing to redo", false),
+        }
+    }
+
+    /// Jump back `steps` undo points (history list).
+    pub fn undo_steps(mut self, steps: usize) {
+        let cur = self.project.peek().clone();
+        let prev = self.history.write().jump_back(steps, cur);
+        if let Some(p) = prev {
+            self.project.set(p);
             self.ui.write().dirty = true;
         }
     }

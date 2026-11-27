@@ -1044,6 +1044,85 @@ impl Project {
     }
 }
 
+/// Edits closer together than this (with the same label) form one undo step.
+pub const HISTORY_COALESCE_MS: u64 = 500;
+
+/// Undo / redo history of snapshots (FL "Edit Menu" › Undo; Browser › History).
+/// `push` records the state *before* an edit.
+#[derive(Clone, Debug)]
+pub struct History<T> {
+    undo: Vec<(String, T)>,
+    redo: Vec<(String, T)>,
+    cap: usize,
+    last: Option<(String, u64)>,
+}
+
+impl<T> History<T> {
+    pub fn new(cap: usize) -> Self {
+        History { undo: Vec::new(), redo: Vec::new(), cap: cap.max(1), last: None }
+    }
+
+    /// Record `before` (the state prior to an edit labelled `label`, at time `now_ms`).
+    /// Same-label edits within [`HISTORY_COALESCE_MS`] of the previous one are merged.
+    pub fn push(&mut self, label: &str, before: T, now_ms: u64) {
+        let coalesce = matches!(&self.last, Some((l, t)) if l == label && now_ms.saturating_sub(*t) < HISTORY_COALESCE_MS) && !self.undo.is_empty();
+        self.last = Some((label.to_string(), now_ms));
+        self.redo.clear();
+        if coalesce {
+            return;
+        }
+        self.undo.push((label.to_string(), before));
+        if self.undo.len() > self.cap {
+            self.undo.remove(0);
+        }
+    }
+
+    /// Step back: returns the previous state; `current` becomes redoable.
+    pub fn undo(&mut self, current: T) -> Option<T> {
+        let (label, prev) = self.undo.pop()?;
+        self.redo.push((label, current));
+        self.last = None;
+        Some(prev)
+    }
+
+    /// Step forward again after an undo.
+    pub fn redo(&mut self, current: T) -> Option<T> {
+        let (label, next) = self.redo.pop()?;
+        self.undo.push((label, current));
+        self.last = None;
+        Some(next)
+    }
+
+    /// Undo `steps` history points at once (jump to an entry in the history list).
+    pub fn jump_back(&mut self, steps: usize, current: T) -> Option<T> {
+        let steps = steps.min(self.undo.len());
+        if steps == 0 {
+            return None;
+        }
+        let mut state = current;
+        for _ in 0..steps {
+            state = self.undo(state).expect("checked length");
+        }
+        Some(state)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    /// Labels of the undo points, oldest first.
+    pub fn labels(&self) -> Vec<&str> {
+        self.undo.iter().map(|(l, _)| l.as_str()).collect()
+    }
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.last = None;
+    }
+}
+
 pub fn unique_name(base: &str, exists: impl Fn(&str) -> bool) -> String {
     let base = if base.trim().is_empty() { "Untitled" } else { base.trim() };
     if !exists(base) {
@@ -1302,6 +1381,48 @@ mod tests {
         let mut p = mk();
         p.quantize(1, 0, 1.0, false);
         assert_eq!(p.notes, mk().notes);
+    }
+
+    /// gap-61: undo / redo / history jump (FL Edit menu › Undo; Browser › History).
+    #[test]
+    fn history_undo_redo_jump_and_coalesce() {
+        let mut h: History<u32> = History::new(3);
+        assert!(!h.can_undo() && h.undo(0).is_none());
+        // Edits: 0 → 1 → 2 → 3 (each push records the state *before* the edit).
+        h.push("a", 0, 0);
+        h.push("b", 1, 1_000);
+        h.push("c", 2, 2_000);
+        assert_eq!(h.labels(), vec!["a", "b", "c"]);
+        assert_eq!(h.undo(3), Some(2));
+        assert_eq!(h.undo(2), Some(1));
+        assert!(h.can_redo());
+        assert_eq!(h.redo(1), Some(2));
+        // A new edit clears the redo stack.
+        h.push("d", 2, 3_000);
+        assert!(!h.can_redo());
+        assert_eq!(h.labels(), vec!["a", "b", "d"]);
+        // Jump back two history points at once (current state 5).
+        assert_eq!(h.jump_back(2, 5), Some(1));
+        assert_eq!(h.labels(), vec!["a"]);
+        assert_eq!(h.redo(1), Some(2));
+        assert_eq!(h.redo(2), Some(5), "redo returns to where the jump started");
+        // Capacity: the oldest entries are dropped.
+        let mut c: History<u32> = History::new(3);
+        for (i, l) in ["a", "b", "c", "d"].iter().enumerate() {
+            c.push(l, i as u32, i as u64 * 1_000);
+        }
+        assert_eq!(c.labels(), vec!["b", "c", "d"]);
+        // Rapid edits with the same label coalesce (slider drags): one undo step.
+        let mut h: History<u32> = History::new(10);
+        h.push("vol", 10, 0);
+        h.push("vol", 11, 100);
+        h.push("vol", 12, 300);
+        h.push("vol", 13, 2_000); // later than the window → new step
+        assert_eq!(h.labels().len(), 2);
+        assert_eq!(h.undo(14), Some(13));
+        assert_eq!(h.undo(13), Some(10), "the coalesced step goes back to before the drag");
+        h.clear();
+        assert!(!h.can_undo() && !h.can_redo());
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub fn new_project(s: Studio) {
     s.stop();
     s.library.set(SampleLibrary::default());
     s.project.set(Project::empty());
+    s.history.write().clear();
     let mut ui = UiState::default();
     ui.view = s.ui.peek().view;
     s.ui.set(ui);
@@ -42,6 +43,7 @@ pub fn open_project(s: Studio, path: &Path) -> bool {
             }
             s.library.set(lib);
             s.project.set(p);
+            s.history.write().clear();
             let view = s.ui.peek().view;
             s.ui.set(UiState { view, pattern: first_pattern, channel: first_channel, project_path: Some(path.to_path_buf()), ..UiState::default() });
             {

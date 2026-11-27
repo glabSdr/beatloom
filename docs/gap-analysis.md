@@ -270,7 +270,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 58 | Tempo (TB "Tempo") | Song tempo 10–522 BPM | IMPLEMENTED | `time.rs` `clamp_bpm`; `time::tests::bpm_extremes_clamped`, `bpm_extremes` | Range is 20–999 (wider at the top, narrower at the bottom). No tempo automation. | P0 | — |
 | 59 | Time signature (PGS "Time Settings"; TB "Pattern Panel") | Project and per-pattern time signature, plus markers | NOT-IN-SCOPE | `assumptions.md` §2, `research.md`; `time.rs:3` `BEATS_PER_BAR = 4` | 4/4 only | P2 | M |
 | 60 | Metronome (TB "Toolbar Shortcut Icons" †) | Click on each beat | IMPLEMENTED | `engine.rs:402-409`; `metronome_and_audition_and_preview_note` | Not rendered into exports (deliberate, `assumptions.md` §16) | P1 | — |
-| 61 | Undo / history (EDIT "Undo"; BR "History") | Multi-level undo with a history list | MISSING | `state.rs` `Studio::edit` mutates in place; no history anywhere | No undo at all | P1 | M |
+| 61 | Undo / history (EDIT "Undo"; BR "History") | Multi-level undo with a history list | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-61)` on `missing-closure`.** `model.rs` `History<T>` (undo/redo, cap, `jump_back`, same-label coalescing within `HISTORY_COALESCE_MS`); `state.rs` `Studio::edit` (`#[track_caller]`) records a labelled snapshot for every edit, plus `undo`/`redo`/`undo_steps` (200 levels); `main.rs` Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y; `topbar.rs` ↶ ↷ buttons and a History list; history clears on New/Open; AI arrangements are undoable. Test: `model::tests::history_undo_redo_jump_and_coalesce`. | None in logic. Labels name the view and source line, not the action (e.g. "Piano roll · line 197"). UI: §9 M61. | P1 | M |
 | 62 | Project save / load (BR "FL Studio project files") | `.flp` project files | IMPLEMENTED | `model.rs` save and load; `model::tests::json_roundtrip`, `missing_sample_project_still_renders` | App-level Save As path rebasing (`files.rs:87-100`) is untested | P0 | — |
 | 63 | Zipped project with samples (BR "FL Studio project files") | `.zip` bundles the samples | MISSING | not found | Projects with samples aren't portable between machines | P2 | S |
 
@@ -403,6 +403,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M36. Draw notes off-grid with Alt held, set Snap to 1/8 and press Quantize: the notes jump to the 1/8 grid and their lengths become whole eighths. Undo-free check: draw again, choose 50 % and Q starts: the starts move half-way and the lengths are unchanged.
 - M47. Put clips on tracks 1–3 and play in SONG mode. Click M on track 2: its clips dim and fall silent. Click S on track 3: only track 3 plays. Clear the solo: tracks 1 and 3 play again.
 - M57. In the browser search box, type `kick -loop` and press Enter: matching kicks from all sub-folders are listed. Click one to audition it, double-click to assign it, or drag it onto the rack. Press ✕ clear to return to the folder view.
+- M61. Toggle three steps, then press Ctrl+Z three times: they revert one by one. Ctrl+Shift+Z redoes them. Drag a volume slider back and forth, then undo once: it returns to the value before the drag. Open the History list and pick an older entry: the project jumps back to that point. Ctrl+N clears the history.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 
