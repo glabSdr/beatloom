@@ -192,7 +192,7 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
                 if s.on && s.velocity > 0.0 {
                     let t = i as u32 * step_ticks;
                     // Shift: 100 % = 99 % of a 16th (FL Graph Editor). Rep: retrigger within the step.
-                    let start = t as f64 + swing_offset(t, project.swing) + s.shift as f64 * 0.99 * TICKS_PER_16TH as f64;
+                    let start = t as f64 + swing_offset(t, project.swing * ch.swing_mix) + s.shift as f64 * 0.99 * TICKS_PER_16TH as f64;
                     let rep = s.rep.max(1) as u32;
                     let sub = step_ticks as f64 / rep as f64;
                     for k in 0..rep {
@@ -215,7 +215,8 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
     for n in &pat.notes {
         if let Some(idx) = index_of(n.channel) {
             if n.velocity > 0.0 {
-                let e = Event::note(n.start as f64 + swing_offset(n.start, project.swing), idx as u16, n.pitch, n.velocity, n.length.max(1) as f32);
+                let mix = project.channels[idx].swing_mix;
+                let e = Event::note(n.start as f64 + swing_offset(n.start, project.swing * mix), idx as u16, n.pitch, n.velocity, n.length.max(1) as f32);
                 out.push(Event { pan: n.pan, release: n.release, ..e });
             }
         }
@@ -522,6 +523,22 @@ mod tests {
         // Old files: no length → bars × repeat.
         let q = Project::from_json(r#"{"bpm":120,"patterns":[{"id":1,"name":"P"}],"playlist":{"clips":[{"pattern":1,"track":0,"start_bar":0,"repeat":3}]}}"#).unwrap();
         assert_eq!((q.playlist.clips[0].length, q.song_bars()), (None, 3));
+    }
+
+    /// gap-4: per-channel swing mix scales the global swing (FL Misc › Time › Swing mix).
+    #[test]
+    fn per_channel_swing_mix() {
+        let mut p = proj();
+        p.swing = 1.0;
+        let k = p.channels[0].id;
+        let tick_of_step1 = |p: &Project| compile(p, PlayMode::Pattern(1), &SampleLibrary::default()).events.iter().filter(|e| e.channel == 0).map(|e| e.tick).nth(1).unwrap();
+        assert_eq!(tick_of_step1(&p), 36.0, "default mix 100 %: full swing");
+        p.channel_mut(k).unwrap().swing_mix = 0.5;
+        assert_eq!(tick_of_step1(&p), 30.0, "50 % mix: half the swing");
+        p.channel_mut(k).unwrap().swing_mix = 0.0;
+        assert_eq!(tick_of_step1(&p), 24.0, "0 %: straight");
+        let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"synth","preset":"kick"},"swing_mix":7}]}"#;
+        assert_eq!(Project::from_json(j).unwrap().channels[0].swing_mix, 1.0, "clamped; old files default to 100 %");
     }
 
     #[test]

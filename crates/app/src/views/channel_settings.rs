@@ -242,6 +242,8 @@ pub fn ChannelSettings() -> Element {
                     Label { "Porta" }
                     Switch { checked: ch.porta, title: "Glide from the previous note's pitch", onchange: move |v: bool| edit(Box::new(move |c| c.porta = v)) }
                 }
+                Param { label: "Swing mix", value: (ch.swing_mix * 100.0) as f64, min: 0.0, max: 100.0, step: 1.0, unit: " %",
+                    oninput: move |v: f64| edit(Box::new(move |c| c.swing_mix = (v / 100.0) as f32)) }
                 Param { label: "Slide time", value: ch.slide_time as f64, min: 0.0, max: 2.0, step: 0.01, unit: " s",
                     oninput: move |v: f64| edit(Box::new(move |c| c.slide_time = v as f32)) }
             }

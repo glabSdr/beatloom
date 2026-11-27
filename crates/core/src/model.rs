@@ -308,6 +308,9 @@ pub struct Channel {
     pub choke_group: u8,
     #[serde(default = "default_poly")]
     pub polyphony: u8,
+    /// Share of the global swing this channel follows, 0..1 (Misc › Time › Swing mix).
+    #[serde(default = "one", skip_serializing_if = "is_one_f32")]
+    pub swing_mix: f32,
     /// One note at a time (Misc › Polyphony › Mono).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mono: bool,
@@ -346,6 +349,9 @@ fn is_default_filter(f: &FilterOpts) -> bool {
 fn is_default_opts(o: &SampleOpts) -> bool {
     *o == SampleOpts::default()
 }
+fn is_one_f32(v: &f32) -> bool {
+    *v == 1.0
+}
 fn default_slide() -> f32 {
     0.1
 }
@@ -370,6 +376,7 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            swing_mix: 1.0,
             mono: false,
             porta: false,
             slide_time: 0.1,
@@ -394,6 +401,7 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            swing_mix: 1.0,
             mono: false,
             porta: false,
             slide_time: 0.1,
@@ -423,6 +431,7 @@ impl Channel {
         self.root_note = self.root_note.clamp(PITCH_MIN, PITCH_MAX);
         self.sample.sanitize();
         self.filter.sanitize();
+        self.swing_mix = if self.swing_mix.is_finite() { self.swing_mix.clamp(0.0, 1.0) } else { 1.0 };
         self.slide_time = if self.slide_time.is_finite() { self.slide_time.clamp(0.0, 5.0) } else { 0.1 };
         if let ChannelKind::Synth { params, .. } = &mut self.kind {
             *params = params.sanitized();
