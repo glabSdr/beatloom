@@ -4,6 +4,7 @@
 |---|---|
 | Date | 2026-11-27 |
 | Commit | `0a117d7e8f5afa6ef66b979a63bbc22d850b9877` (`git rev-parse HEAD`), working tree clean |
+| Updated | 2026-11-27: every PARTIAL row was closed on branch `gap-closure` (head `333abcc`); see §10. Statuses and counts below reflect that state. |
 | Method | Read-only audit. Every status below cites code (`file:line`), a test name exactly as `cargo test` prints it, or a manual click-path. Docs were not trusted on their own. |
 
 ## 1. Test baseline (verbatim)
@@ -84,21 +85,21 @@ Key fact: the whole `crates/app` crate (UI, file handling, device selection) has
 
 ## 4. Summary counts (FL Studio matrix, section 7: 75 rows)
 
-| Status | Count |
-|---|---|
-| IMPLEMENTED | **15** |
-| PARTIAL | **11** |
-| MISSING | **43** |
-| NOT-IN-SCOPE | **4** |
-| NEEDS-MANUAL-CHECK | **2** |
+| Status | Audit (0a117d7) | After gap closure (333abcc) |
+|---|---|---|
+| IMPLEMENTED | 15 | **26**: 16 fully headless, plus 10 "IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK" whose logic is tested and whose UI or sound needs §9 |
+| PARTIAL | 11 | **0** |
+| MISSING | 43 | **43** |
+| NOT-IN-SCOPE | 4 | **4** |
+| NEEDS-MANUAL-CHECK | 2 | **2** |
 
-Beatloom's own promises (section 3a, 21 rows) break down as:
-- 13 IMPLEMENTED: B1, B3, B5, B7, B9–B13, B15, B16, B18, B19. B3, B7 and B19 count for their core part; their UI part is in the manual checklist.
-- 4 PARTIAL: B2, B8, B14, B17.
+Beatloom's own promises (section 3a, 21 rows) break down as follows after gap closure:
+- 17 IMPLEMENTED: B1–B3, B5, B7–B19. B3, B7 and B19 count for their core part; their UI part is in the manual checklist. B2, B8, B14 and B17 moved here from PARTIAL.
+- 0 PARTIAL.
 - 1 MISSING (documented): B6.
 - 3 NEEDS-MANUAL-CHECK only: B4, B20, B21.
 
-## 5. Ledger A: DEBT (promised, not delivered or not proven): 5 items
+## 5. Ledger A: DEBT (promised, not delivered or not proven): 5 items, 4 closed, 1 open (D5)
 
 Fix these first. They are promises the repository makes about itself.
 
@@ -108,16 +109,20 @@ Fix these first. They are promises the repository makes about itself.
 | D2 | ✅ **Closed (gap-28).** **MP3/OGG/FLAC decoding** is promised but has no positive test (matrix #28, B8) | `sample.rs` tests cover only WAV and a garbage `.mp3` | Add tiny fixture files, or generate a FLAC; assert frames and sample rate. Today a broken symphonia feature flag would ship silently. | S |
 | D3 | ✅ **Closed (gap-B14). The decay test also found that Pad ignored `decay` (fixed).** **Synth tune/decay/tone** have no test (B14) | `synth.rs:256` always uses `SynthParams::default()` | A test that tune +12 doubles the pitch, decay changes the tail length, and tone changes spectral content (zero-crossing rate) | S |
 | D4 | ✅ **Closed (gap-B17).** **Export cancel** is untested (B17) | `render.rs:224` branch never exercised | A test that sets the `AtomicBool` and asserts `render_song` returns `None` | S |
-| D5 | **"Shift-click removes a clip"** (`research.md`) is not implemented | `playlist.rs:174` deletes on right-click only; Shift is read only on the ruler (`playlist.rs:106`) | Either implement Shift-click delete or correct `research.md`. README already says right-click. | S |
+| D5 | **Open.** It is MISSING (documented), not PARTIAL, so it was outside the gap-closure queue. **"Shift-click removes a clip"** (`research.md`) is not implemented | `playlist.rs:174` deletes on right-click only; Shift is read only on the ruler (`playlist.rs:106`) | Either implement Shift-click delete or correct `research.md`. README already says right-click. | S |
 
 Also note, though not counted as debt: every UI promise (B3–B5 editing, B4, B7, B19–B21) rests on zero automated tests. See the manual checklist in section 9.
 
-## 6. Ledger B: ROADMAP (FL Studio has it, Beatloom never planned it): 56 items
+## 6. Ledger B: ROADMAP (FL Studio has it, Beatloom never planned it): 50 items (audit: 56)
 
-These are candidates for v2, not failures. The ledger is made of:
+These are candidates for v2, not failures. After gap closure the ledger is made of:
 - every MISSING row (43),
 - every NOT-IN-SCOPE row (4),
-- every PARTIAL row whose gap is an FL feature Beatloom never promised (9: #2, #11, #12, #17, #26, #30, #48, #64, #68).
+- three sub-gaps moved here, with reasons, by the gap-closure work:
+  - Step Mod X/Y (from #2) and note MODX/MODY (from #30): both need the instrument filter, row #19.
+  - Persistent "Auto" pattern-length mode (from #12): Beatloom ships a one-shot Auto action; see `decisions.md`.
+
+The 9 PARTIAL rows the audit counted here (#2, #11, #12, #17, #26, #30, #48, #64, #68) are now closed.
 
 Grouped by area (numbers refer to the matrix):
 
@@ -126,6 +131,7 @@ Grouped by area (numbers refer to the matrix):
   - Filter #19, LFO #20, normalize #27.
   - Declick (more modes) #26, drag-and-drop loading #17.
 - **Channel rack:**
+  - Persistent Auto pattern-length mode (from #12).
   - Graph-editor **Mod X / Mod Y** per step (moved from #2 by the gap-closure work: they need the instrument filter, #19), per-channel swing mix #4.
   - Mono/porta #10, root note #11, arbitrary pattern length #12, fill-each-N #13.
   - Filter groups #14, layer channels #15, arpeggiator #16.
@@ -385,3 +391,61 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 **AI (B19), with `--features ai`**
 - A1. Click ✦ AI, enter an API key, and type a prompt. New channels and patterns are added after the last clip, and BPM and swing change.
 - A2. Enter an invalid key. A readable error appears and the project is unchanged.
+
+## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
+
+The audit's commit (`0a117d7`) matched `HEAD` when this work started, so no row evidence was stale. Rows were worked P0 → P1 → P2, smallest effort first, with one commit per row.
+
+### Rows closed: 13
+
+That is all 11 PARTIAL rows in the matrix, plus the two section 3a PARTIAL promises that had no matrix row (B14 and B17).
+
+| Row | Commit | New tests (names as printed by `cargo test`) |
+|---|---|---|
+| #5 volume & pan (P0) | `a3095d1` | `channel_pan_hard_left_and_right`, `channel_volume_up_to_200_percent` |
+| #28 sample formats (P0) | `6a5e28d` | `decodes_mp3_ogg_flac_fixtures`, `sampler_channels_play_mp3_ogg_flac` |
+| B14 synth params (debt D3) | `f1ae1b2` | `synth::tests::tune_param_shifts_pitch_on_every_preset`, `synth::tests::decay_param_changes_every_preset`, `synth::tests::tone_param_brightens_every_preset` |
+| B17 export cancel (debt D4) | `721d027` | `export_cancel_mid_render_writes_nothing` |
+| #11 root note (P1) | `0661fbf` | `root_note_maps_sample_native_pitch` |
+| #12 pattern length (P1) | `4226a8b` | `compile::tests::odd_pattern_length_loops_exactly`, `model::tests::auto_length_fits_content` |
+| #17 drag-and-drop (P1) | `d4eac69` | `model::tests::assign_sample_to_channel_or_new` |
+| #48 playlist snap (P1) | `cfaa7e8` | `compile::tests::clip_sub_bar_offset_positions_events`, `model::tests::clip_start_tick_and_normalisation`, `time::tests::snap_to_grid` |
+| #68 export tail (P1) | `4063eeb` | `export_tail_cut_leave_wrap` |
+| #2 graph editor (P1) | `e9aef84` | `compile::tests::step_graph_params_compile_to_events`, `step_pan_fine_pitch_and_release_in_engine`, `model::tests::step_graph_params_defaults_and_sanitize`, `model::tests::graph_param_normalised_mapping` |
+| #30 note properties (P1) | `cb6a135` | `compile::tests::note_properties_compile_to_events`, `note_pan_and_release_in_engine`, `model::tests::note_properties_defaults_and_sanitize` |
+| #26 declicking (P2) | `0da2c49` | `instrument::tests::declick_modes_fade_sample_edges`, `sampler_channel_declick_end_to_end` |
+| #64 float WAV & rates (P2) | `333abcc` | `export_float32_and_sample_rates` |
+
+**Tests: 69 passed before, 95 passed after** (26 new). The counts are identical with and without `--features ai`: 0 failed, 0 ignored, no compiler or clippy warnings.
+
+There is one extra commit, `5c90cb3`. It repairs `rapid_play_stop_no_leak_no_deadlock`, which was **flaky on the audit baseline**: it failed in 12 of 30 runs. The audit's "69 passed" was a lucky run. The cause was a race in the test, not in the engine (`decisions.md`). After the fix it passed 40 of 40 runs, and 15 of 15 again on the final tree.
+
+### Real defects found while writing the failing tests
+
+- **Pad ignored `decay`.** The README promises three parameters per preset; Pad now uses `decay` for a brightness fade (B14).
+- **`Pattern::length_ticks` contradicted its own doc comment.** It rounded any note up to a whole bar (#12).
+- **Pattern mode looped at whole bars,** so odd pattern lengths could not loop where they end (#12).
+
+### Moved to ROADMAP (§6) instead of being implemented
+
+- Step Mod X/Y (#2) and note MODX/MODY (#30). They require the instrument filter, row #19, and ground rule 1 forbids building it here.
+- A persistent "Auto" pattern-length mode (#12).
+
+### Remaining manual checks
+
+These need a human to look or listen. Each row's logic is covered by the tests above.
+
+- **New or extended in this work:** R5, R6, R7, C5, C6, C7, P7, L7, B2, B4, E2, E3, E4.
+- **Still open from the audit:** T1–T5, R1–R4, C1–C4, P1–P6, L1–L6, B1, B3, F1–F3, E1, A1, A2.
+
+### Known documentation drift (not fixed: README is outside this task's output scope)
+
+These README statements are now out of date:
+- "Renders offline to a 44.1 kHz WAV at 16 or 24 bit": 44.1/48/88.2/96 kHz and 32-bit float now exist.
+- The Keyboard & mouse table doesn't mention:
+  - drag-and-drop from the browser,
+  - the graph editor,
+  - playlist snap and Alt.
+- The architecture diagram's "mixer: vol/pan" now also includes per-voice pan.
+
+Debt item D5 (`research.md` "Shift-click removes a clip") is still open.
