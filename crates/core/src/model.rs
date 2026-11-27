@@ -654,6 +654,10 @@ pub struct Note {
     /// Kept in the pattern but not played (Piano roll › Mute).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// Slide note: bends the channel's sounding notes to this pitch over its length instead of
+    /// starting a new note (Piano roll › "How slide notes work").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slide: bool,
     /// Colour group 0..=MAX_NOTE_COLOR (Piano roll › Color Groups).
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub color: u8,
@@ -668,7 +672,7 @@ fn is_zero_u8(v: &u8) -> bool {
 
 impl Default for Note {
     fn default() -> Self {
-        Note { channel: 0, pitch: ROOT_PITCH, start: 0, length: TICKS_PER_BAR / 16, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE, muted: false, color: 0 }
+        Note { channel: 0, pitch: ROOT_PITCH, start: 0, length: TICKS_PER_BAR / 16, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE, muted: false, slide: false, color: 0 }
     }
 }
 

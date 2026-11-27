@@ -112,6 +112,11 @@ struct Voice {
     /// Event pan (for the LFO auto-pan) and LFO phase 0..1.
     pan: f32,
     lfo_phase: f32,
+    /// Note pitch, and the held slide bend (semitones) moving towards its target.
+    pitch: u8,
+    bend: f32,
+    bend_target: f32,
+    bend_step: f32,
     state: VoiceState,
 }
 
@@ -402,8 +407,17 @@ impl Engine {
             fenv.start(&filter.env, self.sr);
         }
         let pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
-        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, glide, glide_step, fenv, svf: [0.0; 4], pan, lfo_phase: 0.0, state: VoiceState::default() };
+        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, glide, glide_step, fenv, svf: [0.0; 4], pan, lfo_phase: 0.0, pitch, bend: 0.0, bend_target: 0.0, bend_step: 0.0, state: VoiceState::default() };
         self.song.channels[channel as usize].instrument.start(&mut v.state, &ctx);
+    }
+
+    /// Slide: bend every sounding voice of `channel` to `pitch` over `samples` (held afterwards).
+    fn slide_to(&mut self, channel: u16, pitch: u8, samples: i64) {
+        let n = samples.max(1) as f32;
+        for v in self.voices.iter_mut().filter(|v| v.active && v.kill == 0 && v.channel == channel) {
+            v.bend_target = pitch as f32 - v.pitch as f32;
+            v.bend_step = (v.bend_target - v.bend) / n;
+        }
     }
 
     fn fire(&mut self, e: Event) {
@@ -412,6 +426,9 @@ impl Engine {
         } else {
             -1
         };
+        if e.slide {
+            return self.slide_to(e.channel, e.pitch, gate);
+        }
         self.trigger_with(e.channel, e.pitch, e.velocity, gate, e.pan, e.detune, e.release);
     }
 
@@ -527,6 +544,14 @@ impl Engine {
             } else {
                 v.state.pitch_mod = 0.0;
             }
+            if v.bend_step != 0.0 {
+                v.bend += v.bend_step;
+                if (v.bend_step > 0.0 && v.bend >= v.bend_target) || (v.bend_step < 0.0 && v.bend <= v.bend_target) {
+                    v.bend = v.bend_target;
+                    v.bend_step = 0.0;
+                }
+            }
+            v.state.pitch_mod += v.bend;
             // LFO: one value per frame, phase restarted at each note.
             let lfo = if c.lfo.enabled {
                 let l = lfo_value(c.lfo.shape, v.lfo_phase);

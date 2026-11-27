@@ -80,6 +80,7 @@ pub fn PianoRoll() -> Element {
     let mut scale_root = use_signal(|| 0u8);
     let mut stamp = use_signal(|| None::<Chord>);
     let mut color = use_signal(|| 0u8);
+    let mut slide_mode = use_signal(|| false);
 
     let (notes, pat_bars, ch_name) = {
         let p = s.project.read();
@@ -224,6 +225,12 @@ pub fn PianoRoll() -> Element {
                     }, "Key marker" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Add a marker on every bar of the pattern",
                     onclick: move |_| s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { let len = pt.length_ticks(); beatloom_core::model::add_markers_every(&mut pt.markers, TICKS_PER_BAR, len, "Bar") }), "Every bar" }
+                Label { "Slide" }
+                Switch { checked: slide_mode(), title: "New notes are slide notes (they bend the sounding note instead of starting one)", onchange: move |v| slide_mode.set(v) }
+                if n_sel > 0 {
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Toggle slide on the selected notes",
+                        onclick: move |_| { let sel = multi.peek().clone(); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { for i in sel { if let Some(n) = pt.notes.get_mut(i) { n.slide = !n.slide } } }) }, "Slide sel." }
+                }
                 Label { "Ghosts" }
                 Switch { checked: show_ghosts(), title: "Show other channels' notes (ghost channels)", onchange: move |v| show_ghosts.set(v) }
                 Label { "New velocity" }
@@ -329,7 +336,7 @@ pub fn PianoRoll() -> Element {
                             let vel = ui.peek().new_note_velocity;
                             let mut idx = 0;
                             s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) {
-                                pt.notes.push(Note { channel: ch_id, pitch, start, length: len, velocity: vel, color: color(), ..Note::default() });
+                                pt.notes.push(Note { channel: ch_id, pitch, start, length: len, velocity: vel, color: color(), slide: slide_mode(), ..Note::default() });
                                 idx = pt.notes.len() - 1;
                             });
                             selected.set(Some(idx));
@@ -424,12 +431,13 @@ pub fn PianoRoll() -> Element {
                                 let is_sel = multi.read().contains(&idx) || selected() == Some(idx);
                                 let alpha = 0.35 + 0.65 * n.velocity;
                                 let hue_style = if n.color > 0 { format!(" background-color: oklch(0.72 0.15 {});", n.color as u32 * 22 + 20) } else { String::new() };
+                                let slide_style = if n.slide { " border-style: dashed; border-color: white;" } else { "" };
                                 let muted_style = if n.muted { " filter: grayscale(1); opacity: 0.3; background-image: repeating-linear-gradient(45deg, transparent 0 3px, rgba(0,0,0,0.4) 3px 5px);" } else { "" };
                                 rsx! {
                                     div {
                                         key: "{idx}",
                                         class: if is_sel { "absolute rounded-[3px] border border-white bg-primary text-[9px] text-primary-foreground overflow-hidden" } else { "absolute rounded-[3px] border border-black/40 bg-primary text-[9px] text-primary-foreground overflow-hidden" },
-                                        style: "left: {left}px; top: {top + 1.0}px; width: {w}px; height: {ROW_H - 2.0}px; opacity: {alpha};{hue_style}{muted_style}",
+                                        style: "left: {left}px; top: {top + 1.0}px; width: {w}px; height: {ROW_H - 2.0}px; opacity: {alpha};{hue_style}{slide_style}{muted_style}",
                                         title: "{note_name(n.pitch)} vel {(n.velocity * 100.0).round()}%",
                                         onmousedown: move |e: MouseEvent| {
                                             e.stop_propagation();
@@ -469,7 +477,7 @@ pub fn PianoRoll() -> Element {
                                             s.preview_note(ch_id, n.pitch);
                                         },
                                         oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
-                                        span { class: "pointer-events-none pl-0.5", if w > 26.0 { "{note_name(n.pitch)}" } }
+                                        span { class: "pointer-events-none pl-0.5", if n.slide { "↗" } if w > 26.0 { "{note_name(n.pitch)}" } }
                                         div {
                                             class: "absolute right-0 top-0 h-full w-1.5 cursor-ew-resize bg-white/30",
                                             onmousedown: move |e: MouseEvent| {

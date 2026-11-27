@@ -897,3 +897,33 @@ fn channel_lfo_targets() {
     let off = run(Some(LfoOpts { enabled: false, volume: 1.0, ..LfoOpts::default() }), flat(), false);
     assert_eq!(off, run(None, flat(), false), "disabled = untouched");
 }
+
+/// gap-32: slide notes bend the sounding note to their pitch without retriggering (FL Piano roll › slides).
+#[test]
+fn slide_notes_bend_without_retrigger() {
+    let mut p = plain_sampler();
+    p.master_volume = 0.5;
+    let id = p.channels[0].id;
+    p.patterns[0].steps.clear();
+    // 60 BPM: beat = 1 s. C4 for two beats; a C5 slide note at beat 1 lasting half a beat.
+    p.patterns[0].notes.push(Note { channel: id, pitch: 60, start: 0, length: 192, velocity: 1.0, ..Note::default() });
+    p.patterns[0].notes.push(Note { channel: id, pitch: 72, start: 96, length: 48, velocity: 1.0, slide: true, ..Note::default() });
+    let lib = lib_with("s.wav", sine_sample(441.0, 4.0));
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+    e.play();
+    let out = left(&render(&mut e, SR as usize * 1 + 30_000));
+    assert_eq!(e.active_voices(), 1, "the slide note does not start a voice");
+    let s = SR as usize;
+    assert!((zc_rate(&out[s / 2..s - 2000]) - 441.0).abs() < 5.0, "before the slide");
+    assert!((zc_rate(&out[s + 24_000..s + 29_000]) - 882.0).abs() < 15.0, "after the slide: held at C5");
+    let mid = zc_rate(&out[s + 9_000..s + 13_000]);
+    assert!(mid > 500.0 && mid < 840.0, "gliding in between: {mid}");
+    // A slide note alone does nothing.
+    let mut q = plain_sampler();
+    let id = q.channels[0].id;
+    q.patterns[0].steps.clear();
+    q.patterns[0].notes.push(Note { channel: id, pitch: 72, start: 0, length: 48, velocity: 1.0, slide: true, ..Note::default() });
+    let mut e = Engine::offline(SR, compile(&q, PlayMode::Pattern(1), &lib));
+    e.play();
+    assert!(peak(&left(&render(&mut e, SR as usize))) < 1e-6);
+}
