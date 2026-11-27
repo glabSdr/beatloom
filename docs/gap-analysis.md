@@ -1,0 +1,376 @@
+# Beatloom vs FL Studio: gap analysis
+
+| | |
+|---|---|
+| Date | 2026-11-27 |
+| Commit | `0a117d7e8f5afa6ef66b979a63bbc22d850b9877` (`git rev-parse HEAD`), working tree clean |
+| Method | Read-only audit. Every status below cites code (`file:line`), a test name exactly as `cargo test` prints it, or a manual click-path. Docs were not trusted on their own. |
+
+## 1. Test baseline (verbatim)
+
+`cargo test --workspace` (default features) exited 0:
+
+| Test binary | Result line |
+|---|---|
+| `unittests src/main.rs` (beatloom app) | `test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out` |
+| `unittests src/lib.rs` (beatloom_ai) | `test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out` |
+| `tests/pipeline.rs` (ai) | `test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out` |
+| `unittests src/lib.rs` (beatloom_core) | `test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out` |
+| `tests/engine.rs` (core) | `test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out` |
+| `tests/render.rs` (core) | `test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out` |
+| Doc-tests beatloom_ai / beatloom_core | `0 passed` each |
+
+**Total: 69 passed, 0 failed, 0 ignored.**
+
+`cargo test --workspace --features ai` gave the same 69 passed and 0 failed. The app crate still has **0 tests** with the `ai` feature on.
+
+**Compiler warnings: none.** `grep -c warning` on both logs printed `0`. A forced rebuild (`cargo test --workspace --features ai --no-run`) printed no warnings either, so there are no dead-code warnings.
+
+Key fact: the whole `crates/app` crate (UI, file handling, device selection) has **no automated tests**. Everything that exists only there is at best NEEDS-MANUAL-CHECK or PARTIAL (untested).
+
+## 2. Workspace map (from reading the code)
+
+| Crate / module | What the code actually does |
+|---|---|
+| `crates/core` (`beatloom-core`) | Headless engine. No UI dependencies. |
+| `core/src/model.rs` | Serde project model: `Project`, `Channel` (Sampler{path} or Synth{preset, params}, volume, pan, mute, solo, adsr, pitch, choke_group, polyphony), `Pattern` (steps_per_bar 8/16/32, length_steps 1–512, steps per channel, notes), `Note`, `Clip{pattern, track, start_bar, repeat}`, `LoopRegion`, `Playlist`. Also sanitize, clone_pattern, save (atomic tmp+rename) and load. |
+| `core/src/time.rs` | PPQ 96 and fixed 4/4 (`BEATS_PER_BAR = 4`). BPM clamp 20–999, swing offset, bar:beat:16th display, note names. `ROOT_PITCH = 60` is hard-coded (`time.rs:14`). |
+| `core/src/compile.rs` | Turns a Project into a sorted `Event` list plus per-channel gain, choke, poly and ADSR. Handles pattern mode and song mode (clips × repeat) and the loop region. **`Clip.track` is never read** (`compile.rs:167-179`), so tracks are only a display lane. |
+| `core/src/engine.rs` | Real-time engine: 128-voice pool, per-channel polyphony with stealing, hard-cut choke, 64-sample kill fade (`engine.rs:20`), metronome, browser preview voice, master soft clip. Commands arrive over SPSC. |
+| `core/src/instrument.rs` | Sampler: linear-interpolated resampling with semitone pitch and an ADSR. It always plays from frame 0 to the end. There is no loop, reverse, start offset or stretch. |
+| `core/src/synth.rs` | Nine procedural presets, each with tune, decay and tone. |
+| `core/src/envelope.rs` | Linear ADSR. |
+| `core/src/sample.rs` | Decodes WAV with hound and MP3/OGG/FLAC with symphonia. Downmixes to at most stereo. |
+| `core/src/library.rs` | Sample cache. Missing files are flagged on the channel. |
+| `core/src/render.rs` | Offline render to a WAV file at 44.1 kHz and 16 or 24 bit. Has progress and cancel hooks. |
+| `core/src/device.rs` | cpal output and device listing. |
+| `crates/app` (`beatloom`) | Dioxus desktop UI. Views: `topbar` (file buttons, transport, BPM, swing, metronome, main volume), `tabs` (view and pattern selector, resolution, bars), `rack`, `channel_settings`, `piano_roll`, `playlist`, `browser`, `export`, `file_dialogs` (typed paths), `statusbar` (device picker), `help`, `ai` (feature-gated). `files.rs` handles new, open and save with sample-path rebasing. `state.rs` holds the AudioBridge with fallback to the default device. Keyboard shortcuts are in `main.rs:131` (`handle_key`). There is **no undo/redo** anywhere. |
+| `crates/ai` (`beatloom-ai`) | Strict JSON arrangement contract and validation (`contract.rs`), apply-into-copy (`apply.rs`), and an Anthropic/OpenAI-compatible HTTP client with retries (`client.rs`). |
+
+## 3. Promise sources
+
+- **There is no standalone "v1 spec" file in the repository.** `find . -iname '*spec*'` outside `target`/`node_modules` returned nothing.
+- Promises were therefore taken from `README.md` (feature bullets, keyboard table, Tests section), `docs/research.md` (concept map plus "What we deliberately do differently"), `docs/PLAN.md` (module map and milestones) and `docs/assumptions.md`.
+- **NOT-IN-SCOPE** is used only where one of these files explicitly excludes a feature:
+  - `research.md`: "There is no mixer insert or effect routing…"
+  - `research.md` and `assumptions.md` §2: time signature fixed at 4/4.
+- VST hosting, audio recording and MIDI are **not** excluded anywhere in the repo. They are marked MISSING, not NOT-IN-SCOPE. If an external v1 spec excludes them, reclassify those rows.
+
+### 3a. Promise cross-check (Beatloom's own claims)
+
+| # | Promise (source) | Code | Test | Status |
+|---|---|---|---|---|
+| B1 | Step grid with 8/16/32 steps per bar, on/off and velocity (README) | `model.rs` `Pattern::set_step`, `set_steps_per_bar`; `compile.rs:108-114` | `model::tests::pattern_lengths_and_resolution_change`, `compile::tests::pattern_mode_events_sorted_with_gates`. Velocity is covered only indirectly by the RMS golden `golden_swing_all_presets` (steps at 0.8, notes at 0.6, `tests/render.rs:99-100`). | IMPLEMENTED |
+| B2 | Channel volume, pan, mute, solo (README) | `compile.rs:74-95` | `compile::tests::mute_solo_and_missing` covers mute and solo. **No test calls `pan_gains` or asserts the stereo balance.** | PARTIAL (pan untested) |
+| B3 | Piano roll, C0–B8, start/length/velocity (README) | `model.rs` `Note`; `time.rs` PITCH_MIN/MAX; `piano_roll.rs` | `time::tests::conversions` asserts C0/B8. `compile::tests::pattern_mode_events_sorted_with_gates` asserts that the note gate equals its length. Editing gestures are untested. | IMPLEMENTED (core) / NEEDS-MANUAL-CHECK (UI) |
+| B4 | Snap 1/4–1/32, default 1/16, Alt disables snap (README) | `piano_roll.rs:11`, `:154`, `:175`; `state.rs` default snap 24 | none | NEEDS-MANUAL-CHECK |
+| B5 | Playlist: repeat, make unique, loop region, pattern/song mode (README) | `compile.rs:138-179`, `playlist.rs` | `compile::tests::song_mode_repeats_clips_and_loop_region`, `model::tests::clone_and_song_bars`, `loop_wraps_in_pattern_mode` | IMPLEMENTED |
+| B6 | "Shift-click removes a clip" (`research.md` concept map, Playlist row) | Shift is read only on the ruler (`playlist.rs:106`). The clip handler deletes on right-click only (`playlist.rs:174`). | none | **MISSING (documented)**. The doc contradicts the code and README, which say right-click. |
+| B7 | Browser: click to audition, assign to channel (README) | `engine.rs:283` `audition`; `browser.rs:55` `assign`, `:160`, `:173`, `:176` | `metronome_and_audition_and_preview_note` (engine side only) | IMPLEMENTED (engine) / NEEDS-MANUAL-CHECK (UI) |
+| B8 | Sampler plays WAV, MP3, OGG, FLAC (README) | `sample.rs:54` extension list; `decode_symphonia` | `sample::tests::decodes_wav_16_and_24_bit_and_unicode_names` covers WAV only. `sample::tests::missing_and_garbage_files_error` only checks that a garbage `.mp3` is rejected. **No test decodes a real MP3, OGG or FLAC.** | PARTIAL (untested for MP3/OGG/FLAC) |
+| B9 | Sampler pitch shift in semitones by resampling (README) | `instrument.rs:71-78` | `pitch_plus_12_is_octave_up_and_twice_as_fast`, `instrument::tests::octave_up_is_twice_as_fast`, `instrument::tests::extreme_pitch_does_not_hang` | IMPLEMENTED. Note: the UI slider is ±24 st (`channel_settings.rs:89`) but the model allows ±48. |
+| B10 | ADSR envelope (README) | `envelope.rs`; `instrument.rs:77`, `:90` | `envelope::tests::shape`, `envelope::tests::zero_sustain_finishes`, `envelope::tests::nan_params_are_safe` | IMPLEMENTED |
+| B11 | Choke groups (README) | `engine.rs:302-310` | `choke_group_stops_first_channel_instantly` | IMPLEMENTED |
+| B12 | Polyphony limit, default 8 (README) | `model.rs` `DEFAULT_POLYPHONY`; `engine.rs:311-330` | `polyphony_limit_respected`, `voice_pool_overflow_steals_without_panic` | IMPLEMENTED |
+| B13 | Synth bank: 9 procedural presets (README) | `synth.rs` | `synth::tests::every_preset_makes_finite_bounded_sound_and_ends`, `synth::tests::drums_are_one_shot_and_short`, `synth::tests::deterministic` | IMPLEMENTED |
+| B14 | Each preset has tune, decay and tone (README) | `model.rs` `SynthParams`; `synth.rs` | **All synth tests use `SynthParams::default()`** (`synth.rs:256`). No test varies any parameter. | PARTIAL (untested) |
+| B15 | Transport: play/stop, BPM 20–999, metronome, bar:beat:step, swing 0–100 % (README) | `engine.rs`, `time.rs`, `topbar.rs` | `rapid_play_stop_no_leak_no_deadlock`, `time::tests::bpm_extremes_clamped`, `bpm_extremes`, `metronome_and_audition_and_preview_note`, `time::tests::conversions`, `time::tests::swing_only_offbeats`, `compile::tests::swing_delays_offbeat_steps` | IMPLEMENTED |
+| B16 | Export: 44.1 kHz WAV, 16/24 bit, deterministic (README) | `render.rs` | `acceptance_four_bars_at_128_bpm_duration`, `export_24_bit_readable`, `deterministic_bit_identical_render`, `empty_project_exports_one_silent_bar`, `single_channel_pattern_mode_export` | IMPLEMENTED |
+| B17 | Export can be cancelled, with a progress bar (export dialog; `render_song` doc comment) | `render.rs:216-234`; `export.rs:67` | **No test passes `Some(cancel)`.** `render_project` always passes `None`. | PARTIAL (untested) |
+| B18 | Project is a single JSON file; missing samples are flagged and the project still loads (README) | `model.rs` save/load; `library.rs` `resolve_project` | `model::tests::json_roundtrip`, `library::tests::missing_sample_marks_channel_but_loads`, `missing_sample_project_still_renders` (does a real `save` then `load`). Sample-path rebasing on Save As (`files.rs:87-100`) is untested. | IMPLEMENTED (core) |
+| B19 | AI arrangements (feature `ai`) (README) | `crates/ai/*`; `app/src/views/ai.rs` | 16 unit tests and 2 pipeline tests (`valid_reply_loads_as_new_patterns`, `malformed_json_gives_readable_error_and_no_change`) | IMPLEMENTED (core) / NEEDS-MANUAL-CHECK (dialog) |
+| B20 | Output device picker with fallback to default (README) | `state.rs:80-99`, `statusbar.rs` | none | NEEDS-MANUAL-CHECK |
+| B21 | Keyboard shortcuts table (README) | `main.rs:131-170` | none | NEEDS-MANUAL-CHECK |
+
+## 4. Summary counts (FL Studio matrix, section 7: 75 rows)
+
+| Status | Count |
+|---|---|
+| IMPLEMENTED | **15** |
+| PARTIAL | **11** |
+| MISSING | **43** |
+| NOT-IN-SCOPE | **4** |
+| NEEDS-MANUAL-CHECK | **2** |
+
+Beatloom's own promises (section 3a, 21 rows) break down as:
+- 13 IMPLEMENTED: B1, B3, B5, B7, B9–B13, B15, B16, B18, B19. B3, B7 and B19 count for their core part; their UI part is in the manual checklist.
+- 4 PARTIAL: B2, B8, B14, B17.
+- 1 MISSING (documented): B6.
+- 3 NEEDS-MANUAL-CHECK only: B4, B20, B21.
+
+## 5. Ledger A: DEBT (promised, not delivered or not proven): 5 items
+
+Fix these first. They are promises the repository makes about itself.
+
+| # | Debt | Evidence | What closes it | Effort |
+|---|---|---|---|---|
+| D1 | Channel **pan** has no test (matrix #5, B2) | `compile.rs:74` `pan_gains` is never called from a test | A unit test for `pan_gains(1.0, ±1.0)`, plus an engine test that renders a hard-left channel and asserts the right channel is ≈0 | S |
+| D2 | **MP3/OGG/FLAC decoding** is promised but has no positive test (matrix #28, B8) | `sample.rs` tests cover only WAV and a garbage `.mp3` | Add tiny fixture files, or generate a FLAC; assert frames and sample rate. Today a broken symphonia feature flag would ship silently. | S |
+| D3 | **Synth tune/decay/tone** have no test (B14) | `synth.rs:256` always uses `SynthParams::default()` | A test that tune +12 doubles the pitch, decay changes the tail length, and tone changes spectral content (zero-crossing rate) | S |
+| D4 | **Export cancel** is untested (B17) | `render.rs:224` branch never exercised | A test that sets the `AtomicBool` and asserts `render_song` returns `None` | S |
+| D5 | **"Shift-click removes a clip"** (`research.md`) is not implemented | `playlist.rs:174` deletes on right-click only; Shift is read only on the ruler (`playlist.rs:106`) | Either implement Shift-click delete or correct `research.md`. README already says right-click. | S |
+
+Also note, though not counted as debt: every UI promise (B3–B5 editing, B4, B7, B19–B21) rests on zero automated tests. See the manual checklist in section 9.
+
+## 6. Ledger B: ROADMAP (FL Studio has it, Beatloom never planned it): 56 items
+
+These are candidates for v2, not failures. The ledger is made of:
+- every MISSING row (43),
+- every NOT-IN-SCOPE row (4),
+- every PARTIAL row whose gap is an FL feature Beatloom never promised (9: #2, #11, #12, #17, #26, #30, #48, #64, #68).
+
+Grouped by area (numbers refer to the matrix):
+
+- **Sampler (sampling core):**
+  - Reverse #21, loop points #22, start offset #23, time-stretch #24, slicing #25.
+  - Filter #19, LFO #20, normalize #27.
+  - Declick (more modes) #26, drag-and-drop loading #17.
+- **Channel rack:**
+  - Graph-editor params beyond velocity #2, per-channel swing mix #4.
+  - Mono/porta #10, root note #11, arbitrary pattern length #12, fill-each-N #13.
+  - Filter groups #14, layer channels #15, arpeggiator #16.
+- **Piano roll:**
+  - Note props beyond velocity #30, slide #32, porta #33, ghost channels #34.
+  - Multi-select/copy/paste #35, quantize #36, chop/strum/arp #37, scale/stamp #38.
+  - Event editor #39, mute notes #40, color groups #41, time markers #42.
+- **Playlist:**
+  - Track mute/solo #47, snap options #48, clip resize/slice #49.
+  - Audio clips #50, automation clips #51, time markers #52.
+  - Picker #53, performance mode #54.
+- **Browser:** tags #56, search #57.
+- **Project:** undo/history #61, zipped project #63.
+- **Export:** 32-bit float and sample-rate choice #64, MP3/OGG/FLAC #65, stems #67, tail modes #68.
+- **Large systems:**
+  - NOT-IN-SCOPE: mixer #69, insert controls and EQ #70, mixer routing #7, time signature #59.
+  - MISSING: PDC #71, audio recording #72, MIDI input #73, VST/AU #74, automation recording #75.
+
+## 7. Full matrix
+
+FL Studio manual pages (Image-Line online manual, `…/fl-studio-online-manual/html/`). Every FL-side description is paraphrased from these pages, not from memory.
+
+| Abbreviation | Page title (file) |
+|---|---|
+| **CR** | "Channel Rack & Step Sequencer" (`channelrack.htm`) |
+| **MISC** | "Miscellaneous Channel Settings" (`chansettings_misc.htm`) |
+| **SMP** | "Sampler Channel Settings" (`chansettings_sampler.htm`) |
+| **INS** | "Envelope / Instrument Channel Settings" (`chansettings_ins.htm`) |
+| **LAY** | "Layer Settings" (`chansettings_layer.htm`) |
+| **PR** | "Piano roll" (`pianoroll.htm`) |
+| **PRM** | "Piano roll Menu" (`pianoroll_menu.htm`) |
+| **PL** | "The Playlist" (`playlist.htm`) |
+| **PLP** | "Patterns - Playlist" (`playlist_patterns.htm`) |
+| **PLA** | "Audio Clips - Playlist" (`playlist_audioclip.htm`) |
+| **PLAC** | "Automation Clips - Playlist" (`playlist_automationclip.htm`) |
+| **BR** | "Browser" (`browser.htm`) |
+| **TB** | "Toolbar Panels" (`toolbar_panels.htm`) |
+| **PGS** | "Project General Settings" (`songsettings_settings.htm`) |
+| **EDIT** | "Edit Menu" (`menu_edit.htm`) |
+| **EXP** | "Exporting Audio & MIDI" (`fformats_save_export.htm`) |
+| **MIX** | "Mixer" (`mixer.htm`) |
+| **MTP** | "Mixer Track Properties" (`mixer_trackprops.htm`) |
+| **REC** | "Recording" (`recording.htm`) |
+| **AREC** | "Mouse & Controller Recording" (`recording_automation.htm`) |
+| **WRAP** | "Plugin Wrapper" (`plugins/wrapper.htm`) |
+
+Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail sections were read through an extracted summary. Rows that depend on those tails are marked †.
+
+### 7.1 Channel Rack & Step Sequencer
+
+| # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
+|---|---|---|---|---|---|---|---|
+| 1 | Step buttons (CR "Stepsequencer" †) | Left-click turns a step on, right-click turns it off; one step per 16th | IMPLEMENTED | `rack.rs:138-148`; `model.rs` `set_step`; `compile::tests::pattern_mode_events_sorted_with_gates` | Nothing core. The UI gesture needs a manual check (§9 R1). | P0 | — |
+| 2 | Graph editor (CR "Graph Editor & Step/Piano roll View") | Per-step Velocity, Release, Fine pitch, Mod X/Y, Shift, Rep, Pan | PARTIAL | `model.rs` `Step{on, velocity}`; `rack.rs:139-155` (Shift-click and wheel edit velocity) | Only velocity exists. Release, fine pitch, pan, mod X/Y, shift and repeat per step are missing, and there is no graph-editor lane. | P1 | M |
+| 3 | Global swing (CR "Global Swing") | Delays odd steps | IMPLEMENTED | `time.rs` `swing_offset`; `time::tests::swing_only_offbeats`, `compile::tests::swing_delays_offbeat_steps` | Only 16th off-beats swing, so 1/32 grids get no swing on odd 32nds | P0 | — |
+| 4 | Per-channel swing mix (MISC "Time") | Channel multiplier on global swing | MISSING | not found in `model.rs` `Channel` | No per-channel swing field | P2 | S |
+| 5 | Channel volume & pan (CR "Pan & Volume") | Per-channel pan and volume knobs | PARTIAL | `compile.rs:74-95`; `rack.rs:99-106`; volume is covered only via RMS goldens | **Pan is untested** (D1). Volume range is 0–125 % vs FL's 0–200 % (MISC "Levels Adjustment"). | P0 | S |
+| 6 | Channel mute / solo (CR "Channel Options Menu", "Mute Control" †) | Mute or solo channels | IMPLEMENTED | `compile.rs:92-93`; `compile::tests::mute_solo_and_missing` | No group mute/solo with Alt-click | P0 | — |
+| 7 | Channel → Mixer track routing (CR overview) | Choose which mixer track a channel feeds | NOT-IN-SCOPE | `research.md` "no mixer insert or effect routing" | No routing at all | P2 | L |
+| 8 | Cut / Cut-by groups (MISC "Cut Groups") | Cut sends note-off to channels whose Cut-by matches | IMPLEMENTED | `engine.rs:302-310`; `choke_group_stops_first_channel_instantly` | One symmetric group number instead of separate Cut and Cut-by. A channel always chokes itself (like FL's "cut itself"). | P0 | — |
+| 9 | Polyphony MAX (MISC "Polyphony") | Limits voices | IMPLEMENTED | `engine.rs:311-330`; `polyphony_limit_respected` | — | P0 | — |
+| 10 | Mono / Slide / Porta (MISC "Polyphony") | Mono playback and portamento between notes | MISSING | not found | No mono mode and no glide | P1 | M |
+| 11 | Root note & pitch (MISC "Preview Keyboard (Root note)") | Set the channel root key | PARTIAL | Pitch knob at `instrument.rs:72`; `pitch_plus_12_is_octave_up_and_twice_as_fast`. Root is hard-coded at `time.rs:14`. | No per-channel root key; a sample's native pitch can't be mapped. UI pitch range ±24 vs model ±48. | P1 | S |
+| 12 | Pattern length (CR "Pattern Length") | Auto or 1–512 steps | PARTIAL | `model.rs` `set_length_steps` clamps 1..=512; `model::tests::pattern_lengths_and_resolution_change`; UI offers only whole bars 1–8 (`tabs.rs:74`) | No odd step lengths (e.g. 12 steps) in the UI and no auto length | P1 | S |
+| 13 | Fill each N steps (CR channel menu) | Fill every 2, 4 or 8 steps | MISSING | not found | — | P1 | S |
+| 14 | Channel filter groups (CR "Channel Filter Groups") | Show subsets of channels | MISSING | not found | — | P2 | S |
+| 15 | Layer channels (LAY) | One channel triggers child channels | MISSING | not found | — | P2 | M |
+| 16 | Arpeggiator (MISC "Arpeggiator") | Real-time arpeggio | MISSING | not found | — | P2 | M |
+
+### 7.2 Sampler channel
+
+| # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
+|---|---|---|---|---|---|---|---|
+| 17 | Load sample by dragging from Browser onto the Channel Rack (SMP intro; BR "Drag and drop") | Drag and drop loads a sample | PARTIAL | `browser.rs:55` `assign`, double-click at `:160`, buttons at `:173` and `:176` | No drag and drop; buttons or double-click only. Untested (UI). | P1 | S |
+| 18 | Volume envelope (INS "Volume") | DAHDSR with amount and tempo sync | IMPLEMENTED | `envelope.rs`; `instrument.rs:77`, `:90`; `envelope::tests::shape` | ADSR only: no Delay, Hold, Amount or tempo sync. Audible result needs §9 C2. | P1 | S |
+| 19 | Filter cutoff/resonance and Mod X/Y envelopes (INS "Filter Section") | Per-channel filter with envelopes | MISSING | not found (synth "tone" only, not on sampler) | — | P1 | M |
+| 20 | LFO (INS "LFO Section") | Sine, triangle or square LFO on pan, volume, cutoff, resonance, pitch | MISSING | not found | — | P2 | M |
+| 21 | Reverse (SMP "Precomputed Processes › Tools") | Reverses the sample | MISSING | `instrument.rs:71-95` always reads forward from frame 0 | — | P0 | S |
+| 22 | Loop points / ping-pong (SMP "Playback") | Loop start/end and ping-pong loop | MISSING | `instrument.rs:84` stops at the last frame | No sustain loops, so pads and long notes from short samples are impossible | P0 | M |
+| 23 | Start offset (SMP "Playback › Start Offset") | Start playback partway into the sample | MISSING | `instrument.rs:73` hard-codes `v.pos = 0.0` | — | P0 | S |
+| 24 | Time stretching (SMP "Time stretching / Pitch shifting") | Resample, Stretch and e3 modes | MISSING | resample only (`instrument.rs:74`) | Pitch and length are coupled; no tempo-synced loops | P1 | L |
+| 25 | Slice stretch / Slice map (SMP "Mode (Stretch Method)") | Slice-based playback of beats | MISSING | not found | No slicing or chopping of a sample across keys or steps | P0 | L |
+| 26 | Declicking (SMP "Declicking") | Several fade modes | PARTIAL | 64-sample kill fade at `engine.rs:20` (stop, steal, poly overflow only) | No declick at sample start or end; choke is a deliberate hard cut | P2 | S |
+| 27 | Normalize (SMP "Tools") | Maximize sample level | MISSING | not found | — | P2 | S |
+| 28 | Sample formats (BR "Preview Player": wav/mp3/ogg) | Plays common audio formats | PARTIAL | `sample.rs:54`, `decode_symphonia`; `sample::tests::decodes_wav_16_and_24_bit_and_unicode_names` | **MP3/OGG/FLAC decode is untested** (D2) | P0 | S |
+
+### 7.3 Piano roll
+
+| # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
+|---|---|---|---|---|---|---|---|
+| 29 | Add, move, resize, delete notes (PR "Adding Notes", "Moving & resizing notes", "Deleting notes") | Draw, drag, resize from the end, right-click to delete | NEEDS-MANUAL-CHECK | `piano_roll.rs:151-236`. Playback of notes is tested by `compile::tests::pattern_mode_events_sorted_with_gates`. | No automated UI test (§9 P1–P4). No resize-from-left. | P0 | — |
+| 30 | Note properties (PR "Note Properties Dialog") | VEL, PAN, REL, MODX, MODY | PARTIAL | `model.rs` `Note{velocity}`; `piano_roll.rs:112-117` velocity slider | Only velocity; no pan, release, mod X/Y per note | P1 | M |
+| 31 | Snap with Alt bypass (PRM "Snap"; PR "Moving & resizing notes") | Snap to Main, Line, Cell, steps, beats, bar…; Alt sets no snap | NEEDS-MANUAL-CHECK | `piano_roll.rs:11` (1/4, 1/8, 1/16, 1/32, None), `:154`, `:175` (Alt) | No triplet, beat, bar or cell snap | P1 | S |
+| 32 | Slide notes (PR "How slide notes work") | Overlapping slide note glides pitch | MISSING | not found | — | P2 | M |
+| 33 | Porta notes (PR "How portamento notes work") | Glide between consecutive notes | MISSING | not found | — | P2 | M |
+| 34 | Ghost channels (PR "Ghost Notes"; PRM View) | Other channels' notes shown greyed out | MISSING | `piano_roll.rs:73` filters to the selected channel only | — | P1 | S |
+| 35 | Multi-select, copy/paste, duplicate (PR "Selecting…", "Copy & Paste", "Duplicate selection") | Lasso, Ctrl+C/V, Ctrl+B | MISSING | `piano_roll.rs:65` holds a single `selected` index | — | P1 | M |
+| 36 | Quantize (PRM Tools) | Quick quantize, quantize start times, Quantizer dialog | MISSING | not found | — | P1 | S |
+| 37 | Chop / Strum / Arpeggiate (PRM Tools) | Note-transform tools | MISSING | not found | — | P2 | M |
+| 38 | Scale highlighting / Stamp (PRM View › Helpers; toolbar Stamp) | Scale guides and chord stamping | MISSING | black-key shading only (`piano_roll.rs:29-50`) | — | P2 | S |
+| 39 | Event editor (PR "Event Editor") | Velocity, pan, pitch, cutoff lanes | MISSING | not found | — | P2 | M |
+| 40 | Mute notes (PR toolbar "Mute"; PRM Edit) | Mute or unmute notes | MISSING | not found | — | P2 | S |
+| 41 | Note color groups (PR "Color Groups") | Up to 16 note colors | MISSING | not found | — | P2 | S |
+| 42 | Piano roll time markers (PRM "Time Markers") | Markers, time signature and key markers | MISSING | not found | — | P2 | S |
+
+### 7.4 Playlist
+
+| # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
+|---|---|---|---|---|---|---|---|
+| 43 | Pattern clips (PLP "Pattern Clips") | Place patterns as clips | IMPLEMENTED | `compile.rs:167-179`; `compile::tests::song_mode_repeats_clips_and_loop_region`; `playlist.rs:141-148` (place) and `:174` (delete) | Whole-bar positions only. Clip `track` is ignored by playback. UI needs a manual check (§9 L1–L4). | P0 | — |
+| 44 | Pattern / Song mode (TB "Pat/Song") | Play the current pattern or the whole playlist | IMPLEMENTED | `compile.rs:141-161`; `compile::tests::pattern_mode_events_sorted_with_gates`, `compile::tests::song_mode_repeats_clips_and_loop_region`, `loop_wraps_in_pattern_mode` | — | P0 | — |
+| 45 | Song loop / timeline selection (PL "Song Loop", "Timeline Selection") | Loop a range of the song | IMPLEMENTED | `compile.rs:154-160`; `playlist.rs:103-117` (ruler); `compile::tests::song_mode_repeats_clips_and_loop_region` | Whole bars only; no Ctrl-drag selection | P0 | — |
+| 46 | Make unique (PL "Clone Clips"; clip menu) | Clone the clip's pattern | IMPLEMENTED | `model.rs` `clone_pattern`; `model::tests::clone_and_song_bars`; `playlist.rs` "Make unique" button | — | P0 | — |
+| 47 | Track mute / solo (PL "Track Mute/Solo") | Mute or solo playlist tracks | MISSING | `Clip.track` is never read in `compile.rs` | No per-track mute or solo | P1 | S |
+| 48 | Playlist snap (PL "Playlist Snap") † | Selectable snap; Alt for none | PARTIAL | `playlist.rs` fixed bar grid (`bar_w`) | Bar-only, with no snap selector and no sub-bar placement | P1 | S |
+| 49 | Clip resize, slice, slip-edit, chop (PL "Slicing Clips", "Resizing & Slip-editing Clips") | Trim, slice and slip clips | MISSING | `Clip` has no length or offset fields | Only `repeat` changes a clip's length | P1 | M |
+| 50 | Audio clips (PLA) | Audio files placed directly on the timeline | MISSING | not found | — | P1 | L |
+| 51 | Automation clips (PLAC) | Clips that automate parameters | MISSING | not found | No automation of any parameter | P1 | L |
+| 52 | Time markers (PL "Timeline, Time Markers & Time Signatures") † | Named markers, loop and time-signature markers | MISSING | not found | — | P2 | S |
+| 53 | Picker panel (PL "Picker Panel") | Clip browser panel | MISSING | pattern dropdown only (`tabs.rs`) | — | P2 | S |
+| 54 | Performance mode (PL menu) † | Live clip triggering | MISSING | not found | — | P2 | L |
+
+### 7.5 Browser
+
+| # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
+|---|---|---|---|---|---|---|---|
+| 55 | Audition on click (BR "Preview Player") | Click a sample to preview it | IMPLEMENTED | `engine.rs:283`; `browser.rs` onclick; `metronome_and_audition_and_preview_note` | The UI click path needs §9 B1 | P0 | — |
+| 56 | Tags (BR "Tags") | Tag files and filter by tag | MISSING | not found | — | P2 | M |
+| 57 | Search (BR "Search") | Find with wildcards and AND/OR/NOT | MISSING | `browser.rs` lists one folder only | No search, not even by filename | P1 | S |
+
+### 7.6 Transport & project
+
+| # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
+|---|---|---|---|---|---|---|---|
+| 58 | Tempo (TB "Tempo") | Song tempo 10–522 BPM | IMPLEMENTED | `time.rs` `clamp_bpm`; `time::tests::bpm_extremes_clamped`, `bpm_extremes` | Range is 20–999 (wider at the top, narrower at the bottom). No tempo automation. | P0 | — |
+| 59 | Time signature (PGS "Time Settings"; TB "Pattern Panel") | Project and per-pattern time signature, plus markers | NOT-IN-SCOPE | `assumptions.md` §2, `research.md`; `time.rs:3` `BEATS_PER_BAR = 4` | 4/4 only | P2 | M |
+| 60 | Metronome (TB "Toolbar Shortcut Icons" †) | Click on each beat | IMPLEMENTED | `engine.rs:402-409`; `metronome_and_audition_and_preview_note` | Not rendered into exports (deliberate, `assumptions.md` §16) | P1 | — |
+| 61 | Undo / history (EDIT "Undo"; BR "History") | Multi-level undo with a history list | MISSING | `state.rs` `Studio::edit` mutates in place; no history anywhere | No undo at all | P1 | M |
+| 62 | Project save / load (BR "FL Studio project files") | `.flp` project files | IMPLEMENTED | `model.rs` save and load; `model::tests::json_roundtrip`, `missing_sample_project_still_renders` | App-level Save As path rebasing (`files.rs:87-100`) is untested | P0 | — |
+| 63 | Zipped project with samples (BR "FL Studio project files") | `.zip` bundles the samples | MISSING | not found | Projects with samples aren't portable between machines | P2 | S |
+
+### 7.7 Export
+
+| # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
+|---|---|---|---|---|---|---|---|
+| 64 | WAV bit depth and rate (EXP "WAV bit depth", "Output format") | 16-bit int, 24-bit int, 32-bit float | PARTIAL | `render.rs` `BitDepth`; `acceptance_four_bars_at_128_bpm_duration`, `export_24_bit_readable` | No 32-bit float; rate fixed at 44.1 kHz | P2 | S |
+| 65 | MP3 / OGG / FLAC export (EXP "Output format") | Several output formats | MISSING | `render.rs` writes WAV with hound only | No encoders (the dependency whitelist excludes them) | P1 | M |
+| 66 | Offline render (EXP "About Rendering") | Non-real-time render | IMPLEMENTED | `render.rs` `render_song`; `deterministic_bit_identical_render`, `golden_starter_song` | — | P0 | — |
+| 67 | Split mixer tracks / stems (EXP "Split Mixer Tracks") | One WAV per track | MISSING | not found | No per-channel or per-track stems | P1 | M |
+| 68 | Tail options (EXP "Tail") | Leave, wrap or cut the remainder | PARTIAL | `assumptions.md` §9 and `render.rs:210` give exact song length, i.e. cut only | Release tails are truncated at the song end; no leave or wrap option | P1 | S |
+
+### 7.8 Mixer, recording, MIDI, plugins, automation
+
+| # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
+|---|---|---|---|---|---|---|---|
+| 69 | Mixer inserts, effect slots, sends (MIX "Mixer Insert Tracks", "Effects slots", "Send Tracks") | 500 inserts, 10 effect slots each, sends and sidechain | NOT-IN-SCOPE | `research.md` "What we deliberately do differently" | Only per-channel volume/pan and a master volume with soft clip (`engine.rs:449-451`) | P2 | L |
+| 70 | Insert volume/pan/mute/solo and 3-band EQ (MIX "Level Faders"…; MTP "Panel Controls") | Per-insert controls and built-in EQ | NOT-IN-SCOPE | same | No EQ or effects of any kind | P2 | L |
+| 71 | Plugin Delay Compensation (MTP "Plugin Delay Compensation (PDC)") | Automatic and manual latency compensation | MISSING | not found (no plugins exist, so nothing has latency yet) | — | P2 | L |
+| 72 | Audio recording (REC "Recording Audio") | Arm a mixer track and record | MISSING | no input stream in `device.rs` | — | P2 | L |
+| 73 | MIDI input (REC "Recording Notes") | Play and record from MIDI controllers | MISSING | not found (no MIDI crate) | — | P1 | M |
+| 74 | VST/AU hosting (WRAP; BR "Plugin Database") | Load VST 1/2/3 and AU plugins | MISSING | not found | — | P2 | L |
+| 75 | Automation recording (AREC "Recording automation") | Record knob moves into automation | MISSING | not found | — | P2 | M |
+
+## 8. Top 10 recommended next features
+
+Ranked by user value per unit of effort for a **sampling and arrangement** DAW. Close the 5 DEBT items first: each is S effort, and together they make the existing claims provable.
+
+1. **Sample start offset and reverse (#23, #21). Effort S.** Both are a one-line change to `Sampler::start` and `next` (`instrument.rs:71-95`) plus two channel fields. They are the most basic sample-mangling tools: trimming silence or a drum's attack, and reverse cymbals and swells. Today every sample plays from frame 0 forwards, so a sampling-first DAW can't use the first second of a loop differently from the rest.
+
+2. **Loop points with ping-pong (#22). Effort M.** Without sustain loops, a short sample can't hold a long piano-roll note. The voice simply ends at the last frame (`instrument.rs:84`), which makes melodic sampling (pads, bass from one-shots) impractical. It fits the existing `VoiceState.pos/rate` design and the ADSR release.
+
+3. **Playlist track mute/solo (#47). Effort S.** The data is already there: every clip stores `track`, but `compile.rs:167-179` ignores it. Filtering clips by a per-track mute/solo flag at compile time is a few lines. It is also the main way to audition arrangement sections, which is the "arrangement" half of the mission.
+
+4. **Undo / redo (#61). Effort M.** Every edit goes through `Studio::edit` (`state.rs`) on a cheaply clonable `Project`. A bounded stack of snapshots gives multi-level undo with almost no design risk. With no undo at all, every accidental right-click in the rack, piano roll or playlist is destructive, and that blocks real use of the arrangement tools.
+
+5. **Piano roll and playlist multi-select, copy/paste, duplicate (#35, and the same model for clips). Effort M.** Arranging is mostly duplicating and shifting material. Both editors currently hold a single selected index (`piano_roll.rs:65`, `UiState.selected_clip`). Selection sets plus Ctrl+C/V/B would remove most of the repetitive clicking.
+
+6. **Ghost channels (#34). Effort S.** The notes of every channel are already loaded in the pattern; the piano roll just filters them out (`piano_roll.rs:73`). Drawing them greyed out lets users write bass against chords and line melodies up with drums. Low cost, high daily value.
+
+7. **Quantize (#36). Effort S.** A pure function over `Pattern.notes` using the current snap value. Alt-placed notes and AI-generated or imported material need it to tighten timing. It is useful straight away and also prepares for MIDI input (#73).
+
+8. **Clip resize, slice and sub-bar snap in the playlist (#49, #48). Effort M.** Clips can only be whole bars × `repeat`. Adding `length` and `offset` to `Clip`, plus a snap selector, enables fills, breaks and half-bar edits. These are core arrangement moves that the current bar grid makes impossible.
+
+9. **Per-channel stems export (#67, without a mixer). Effort M.** The offline engine is deterministic and already supports solo. Rendering once per audible channel with only that channel un-muted gives bit-exact stems that line up. Users get a path into other DAWs for mixing, which partly compensates for the deliberately excluded mixer (#69).
+
+10. **Sample slicing / slice map (#25). Effort L.** Chopping a break into slices and mapping them onto keys or steps is the signature workflow of sample-based production. It needs onset detection or a manual grid, slice storage on the channel, and per-slice start/end playback. It builds directly on items 1 and 2, which is why it comes last despite its high value.
+
+## 9. NEEDS-MANUAL-CHECK checklist (human tester)
+
+**Setup:**
+- Run `cargo run --release -p beatloom` (for A1, use `--features ai`).
+- On first launch the starter project loads: 124 BPM; Kick, Clap, Closed Hat, Bass and Keys channels; Pattern 1 placed ×4.
+- Use headphones and confirm that the status bar at the bottom shows a device, not "playback unavailable".
+
+**Transport (B15, B21)**
+- T1. Press Space and confirm the beat plays and the position display advances `1:1:01 → …`. Press Esc: playback stops and the position resets.
+- T2. Press M and confirm a click on every beat, higher-pitched on beat 1. Press M again to turn it off.
+- T3. Type `5` in the BPM box and press Enter. Expect a red toast "BPM must be between 20 and 999" and the box showing 20. Type `abc`: the box reverts with an error toast.
+- T4. Drag Swing to 100 % and confirm the hats (steps 3, 7, 11, 15) are audibly late.
+- T5. Press 1, 2 and 3 and confirm the view switches to Channel Rack, Piano Roll and Playlist. Press F1 or ? to open help.
+
+**Channel rack (B1, B2, #1, #5)**
+- R1. Click an empty Kick step: it lights up and previews the sound. Right-click it: it clears.
+- R2. Shift-click a lit step repeatedly. The velocity bar cycles 100 → 75 → 50 → 25 → 100 % and the playback level follows.
+- R3. Hover a lit step and scroll the mouse wheel. The velocity changes in 5 % steps.
+- R4. Click the green LED on Kick: it mutes. Click S on Clap: only Clap is audible.
+- R5. Set the Closed Hat pan slider fully left and confirm the hats come only from the left ear. Do the same on the right. This is D1 territory.
+
+**Channel settings (B9, B10, B11, B12, B14)**
+- C1. Select Bass and set Pitch to +12. ▶ Preview sounds one octave higher.
+- C2. Load a long sample (see B2) and set Attack to 1 s. The sample fades in. With Release at 2 s, a piano-roll note with a short length fades out after its end.
+- C3. Put two sampler channels in Choke group 1 and step them on beats 1 and 2. The first sound cuts off instantly when the second starts.
+- C4. Set Polyphony to 1 on Keys and draw overlapping notes. Only one voice sounds at a time.
+- C5. On a synth channel, move Tune, Decay and Tone and confirm each audibly changes the sound (D3).
+
+**Piano roll (B3, B4, #29, #31)**
+- P1. Select Bass and press 2. Click on the grid: a note appears and previews. Drag right immediately after the click: the note lengthens in 1/16 steps.
+- P2. Drag an existing note body: it moves in time and pitch on the 1/16 grid. Hold Alt while dragging: the movement is free (unsnapped).
+- P3. Drag a note's right edge: the note resizes.
+- P4. Right-click a note: it is deleted.
+- P5. Change Snap to 1/4, then to 1/32, and confirm that placement and movement follow the new grid.
+- P6. Confirm the keyboard runs from C0 at the bottom to B8 at the top, and that clicking a key previews that pitch.
+
+**Playlist (B5, B6, #43–#46)**
+- L1. Press 3. Click an empty cell to place the current pattern. Drag the clip to another bar or track. Right-click it to delete it.
+- L2. Select a clip and press Repeat + twice. The clip shows ×3 and spans 3 bars.
+- L3. Select the clip and press "Make unique". A new pattern "Pattern 1 copy" is selected, and editing it does not change the other clips.
+- L4. Double-click a clip: the Piano Roll opens on that pattern.
+- L5. Click ruler bar 3, then Shift-click bar 6. The "Loop 3–6" badge appears. In SONG mode (L), playback starts at bar 3 and loops back from bar 6 to bar 3.
+- L6. Shift-click a clip. `research.md` says this deletes it; the code only selects it (D5). Record what happens.
+
+**Browser (B7, B8, #17, #55)**
+- B1. Type a sample folder path and press Enter. Click a `.wav` file: it plays in full. Click ■ to stop it.
+- B2. Repeat B1 with an `.mp3`, an `.ogg` and a `.flac` file (D2).
+- B3. Select a file and press "+ Channel": a new sampler channel named after the file appears. Double-click another file while a channel is selected: that channel's sample is replaced.
+
+**Files (B18, B20)**
+- F1. Ctrl+Shift+S and save to `~/bl-test/a.beatloom.json`, with a sample from inside `~/bl-test`. Open the JSON and confirm the sample path is relative.
+- F2. Rename the sample file and reopen the project with Ctrl+O. The channel shows a red "missing" badge, the project opens, and a toast names the file. Rename it back and press Reload in channel settings: the badge clears.
+- F3. Pick a different output device in the status bar. Sound moves to that device. Restart with that device unplugged: the status bar says it is "unavailable, using default".
+
+**Export (B16, B17)**
+- E1. Ctrl+E, choose 24-bit, and export. The progress bar fills, and the file plays in another player at the expected length (song bars × 4 beats × 60 / BPM).
+- E2. Start a long export (raise the clip repeat to 200), then press "Cancel render". The dialog reports "Export cancelled" and no partial file is left behind (D4).
+
+**AI (B19), with `--features ai`**
+- A1. Click ✦ AI, enter an API key, and type a prompt. New channels and patterns are added after the last clip, and BPM and swing change.
+- A2. Enter an invalid key. A readable error appears and the project is unchanged.
