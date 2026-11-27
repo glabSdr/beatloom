@@ -177,3 +177,54 @@ fn missing_sample_project_still_renders() {
     let audio = render_project(&loaded, None, &lib, EXPORT_SAMPLE_RATE);
     assert!(!audio.is_empty());
 }
+
+fn fixtures() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// gap-28: MP3, OGG (Vorbis) and FLAC decode to the right rate, channel count,
+/// duration and pitch (fixtures: 0.5 s, 440 Hz sine, see tests/fixtures/README.md).
+#[test]
+fn decodes_mp3_ogg_flac_fixtures() {
+    for (file, rate, channels) in [
+        ("tone440_mono_44k.mp3", 44_100u32, 1usize),
+        ("tone440_mono_22k.ogg", 22_050, 1),
+        ("tone440_stereo_48k.flac", 48_000, 2),
+    ] {
+        let s = decode_file(&fixtures().join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert_eq!(s.sample_rate, rate, "{file}: sample rate");
+        assert_eq!(s.channels, channels, "{file}: channels");
+        // Lossy codecs add encoder delay/padding: allow 60 ms.
+        assert!((s.duration_secs() - 0.5).abs() < 0.06, "{file}: duration {}", s.duration_secs());
+        let left: Vec<f32> = (0..s.frames()).map(|i| s.frame(i).0).collect();
+        let peak = left.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.05 && peak <= 1.0, "{file}: peak {peak}");
+        // 440 Hz → 880 zero crossings per second. Measure the middle 80 %: lossy
+        // encoders pad the ends with near-silent noise that adds spurious crossings.
+        let body = &left[left.len() / 10..left.len() * 9 / 10];
+        let zc = body.windows(2).filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0)).count() as f64;
+        let hz = zc / 2.0 / (body.len() as f64 / s.sample_rate as f64);
+        assert!((hz - 440.0).abs() < 25.0, "{file}: estimated {hz} Hz");
+    }
+}
+
+/// gap-28: each compressed format plays through a sampler channel end to end.
+#[test]
+fn sampler_channels_play_mp3_ogg_flac() {
+    let mut p = Project::empty();
+    let names = ["tone440_mono_44k.mp3", "tone440_mono_22k.ogg", "tone440_stereo_48k.flac"];
+    for (i, f) in names.iter().enumerate() {
+        let id = p.add_channel(|id| Channel::sampler(id, *f, *f));
+        p.patterns[0].set_step(id, (i * 4) as u32, Step { on: true, velocity: 1.0 });
+    }
+    let mut lib = SampleLibrary::new(Some(fixtures()));
+    assert!(lib.resolve_project(&mut p).is_empty(), "all three load");
+    assert!(p.channels.iter().all(|c| !c.missing));
+    let audio = render_project(&p, None, &lib, EXPORT_SAMPLE_RATE);
+    // 120 BPM: a beat is 0.5 s. Each beat window must contain that channel's tone.
+    let beat = EXPORT_SAMPLE_RATE as usize / 2;
+    for i in 0..3 {
+        let w = &audio[2 * i * beat..2 * (i * beat + beat / 2)];
+        assert!(w.iter().any(|v| v.abs() > 0.05), "{} silent", names[i]);
+    }
+}
