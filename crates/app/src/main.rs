@@ -28,6 +28,8 @@ fn main() {
                 .with_min_inner_size(dioxus::desktop::LogicalSize::new(960.0, 600.0)),
         )
         .with_menu(None)
+        // HTML drag-and-drop (browser → channel rack) needs the native file-drop handler off.
+        .with_disable_drag_drop_handler(true)
         .with_background_color((24, 26, 33, 255))
         .with_custom_head(format!("<style>{CSS}</style>"));
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(App);

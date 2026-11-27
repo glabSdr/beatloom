@@ -547,6 +547,22 @@ impl Project {
         }
     }
 
+    /// Load a sample into channel `target` (any kind becomes a sampler), or into a new
+    /// sampler channel when `target` is `None` or no longer exists. Returns the channel id.
+    /// Used by the browser's assign buttons, double-click and drag-and-drop onto the rack.
+    pub fn assign_sample(&mut self, target: Option<ChannelId>, path: &str, name: &str) -> ChannelId {
+        if let Some(c) = target.and_then(|id| self.channel_mut(id)) {
+            c.kind = ChannelKind::Sampler { path: path.to_string() };
+            c.missing = false;
+            if c.name.starts_with("Sampler") {
+                c.name = name.to_string();
+            }
+            return c.id;
+        }
+        let n = self.unique_channel_name(name);
+        self.add_channel(|id| Channel::sampler(id, n, path))
+    }
+
     pub fn channel(&self, id: ChannelId) -> Option<&Channel> {
         self.channels.iter().find(|c| c.id == id)
     }
@@ -768,6 +784,31 @@ mod tests {
         p.notes.clear();
         p.auto_length();
         assert_eq!(p.length_steps, 16, "8-step resolution: step content in bar 2 → 2 bars");
+    }
+
+    /// gap-17: dropping/assigning a browser sample onto the rack.
+    #[test]
+    fn assign_sample_to_channel_or_new() {
+        let mut p = Project::starter();
+        let kick = p.channels[0].id;
+        // Drop onto an existing (synth) channel → it becomes a sampler, keeps its name.
+        assert_eq!(p.assign_sample(Some(kick), "/s/909 kick.wav", "909 kick"), kick);
+        assert_eq!(p.channel(kick).unwrap().sample_path(), Some("/s/909 kick.wav"));
+        assert_eq!(p.channel(kick).unwrap().name, "Kick");
+        // An empty "Sampler…" channel takes the file's name; the missing flag is cleared.
+        let e = p.add_channel(|id| Channel::sampler(id, "Sampler 2", ""));
+        p.channel_mut(e).unwrap().missing = true;
+        p.assign_sample(Some(e), "/s/snare.wav", "snare");
+        let c = p.channel(e).unwrap();
+        assert_eq!((c.name.as_str(), c.missing), ("snare", false));
+        // Drop on empty rack space (no target) or onto a deleted channel → new channel, unique name.
+        let n = p.channels.len();
+        let a = p.assign_sample(None, "/s/snare.wav", "snare");
+        let b = p.assign_sample(Some(9999), "/s/snare.wav", "snare");
+        assert_eq!(p.channels.len(), n + 2);
+        assert_eq!(p.channel(a).unwrap().name, "snare 2");
+        assert_eq!(p.channel(b).unwrap().name, "snare 3");
+        assert_eq!(p.channel(b).unwrap().sample_path(), Some("/s/snare.wav"));
     }
 
     #[test]

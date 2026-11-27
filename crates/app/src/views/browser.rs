@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use beatloom_core::engine::Command;
-use beatloom_core::model::{Channel, ChannelKind};
+use beatloom_core::model::ChannelId;
 use beatloom_core::sample::{decode_file, is_supported};
 use dioxus::prelude::*;
 
@@ -52,30 +52,18 @@ async fn load_sample(s: Studio, path: PathBuf) -> Result<Arc<beatloom_core::samp
     Ok(data)
 }
 
-fn assign(s: Studio, path: PathBuf, new_channel: bool) {
+/// Decode `path` and load it into channel `target`, or into a new sampler channel when `None`.
+/// Used by the buttons, double-click and drag-and-drop onto the channel rack.
+pub fn assign(s: Studio, path: PathBuf, target: Option<ChannelId>) {
     spawn(async move {
         match load_sample(s, path.clone()).await {
             Ok(_) => {
                 let name = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Sample".into());
                 let key = path.display().to_string();
-                let target = if new_channel { None } else { s.selected_channel() };
-                let mut sel = None;
-                s.edit(|p| match target.and_then(|id| p.channel_mut(id)) {
-                    Some(c) => {
-                        c.kind = ChannelKind::Sampler { path: key.clone() };
-                        c.missing = false;
-                        if c.name.starts_with("Sampler") {
-                            c.name = name.clone();
-                        }
-                        sel = Some(c.id);
-                    }
-                    None => {
-                        let n = p.unique_channel_name(&name);
-                        sel = Some(p.add_channel(|id| Channel::sampler(id, n, key.clone())));
-                    }
-                });
+                let mut sel = 0;
+                s.edit(|p| sel = p.assign_sample(target, &key, &name));
                 let mut ui = s.ui;
-                ui.write().channel = sel;
+                ui.write().channel = Some(sel);
                 s.notify(format!("Assigned {name}"), false);
             }
             Err(e) => s.notify(e, true),
@@ -138,6 +126,7 @@ pub fn Browser() -> Element {
                                 let is_sel = selected.read().as_ref() == Some(&e.path);
                                 let path = e.path.clone();
                                 let path_dbl = e.path.clone();
+                                let path_drag = e.path.clone();
                                 rsx! {
                                     button {
                                         key: "{e.path.display()}",
@@ -157,7 +146,10 @@ pub fn Browser() -> Element {
                                                 });
                                             }
                                         },
-                                        ondoubleclick: move |_| if !e.dir { assign(s, path_dbl.clone(), false) },
+                                        ondoubleclick: move |_| if !e.dir { assign(s, path_dbl.clone(), s.selected_channel()) },
+                                        draggable: if e.dir { "false" } else { "true" },
+                                        ondragstart: move |_| { let mut ui = s.ui; ui.write().dragged_sample = Some(path_drag.clone()); },
+                                        ondragend: move |_| { let mut ui = s.ui; ui.write().dragged_sample = None; },
                                         span { class: if e.dir { "text-primary" } else { "text-accent" }, if e.dir { "▸" } else { "♪" } }
                                         span { class: "truncate", "{e.name}" }
                                     }
@@ -170,10 +162,10 @@ pub fn Browser() -> Element {
             div { class: "flex gap-1 border-t p-2",
                 Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, class: "flex-1", disabled: selected.read().is_none(),
                     title: "Load the selected file into the selected channel (double-click a file does the same)",
-                    onclick: move |_| if let Some(p) = selected.peek().clone() { assign(s, p, false) }, "→ Selected" }
+                    onclick: move |_| if let Some(p) = selected.peek().clone() { assign(s, p, s.selected_channel()) }, "→ Selected" }
                 Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, class: "flex-1", disabled: selected.read().is_none(),
                     title: "Create a new sampler channel with the selected file",
-                    onclick: move |_| if let Some(p) = selected.peek().clone() { assign(s, p, true) }, "+ Channel" }
+                    onclick: move |_| if let Some(p) = selected.peek().clone() { assign(s, p, None) }, "+ Channel" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Stop preview",
                     onclick: move |_| { let mut a = s.audio; a.write().send(Command::Audition(None)); }, "■" }
             }

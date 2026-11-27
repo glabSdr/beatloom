@@ -199,7 +199,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 
 | # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
 |---|---|---|---|---|---|---|---|
-| 17 | Load sample by dragging from Browser onto the Channel Rack (SMP intro; BR "Drag and drop") | Drag and drop loads a sample | PARTIAL | `browser.rs:55` `assign`, double-click at `:160`, buttons at `:173` and `:176` | No drag and drop; buttons or double-click only. Untested (UI). | P1 | S |
+| 17 | Load sample by dragging from Browser onto the Channel Rack (SMP intro; BR "Drag and drop") | Drag and drop loads a sample | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-17)` on `gap-closure`.** Load logic moved to `model.rs` `Project::assign_sample` (shared by buttons, double-click and drop). `browser.rs`: entries are `draggable` and `ondragstart` stores `UiState.dragged_sample`. `rack.rs`: `ondrop` on a row loads into that channel; `ondrop` on empty rack space creates a new sampler channel. `main.rs`: `with_disable_drag_drop_handler(true)`. Test: `model::tests::assign_sample_to_channel_or_new`. | None in logic. The drag gesture itself can only be verified by a human: §9 B4. | P1 | S |
 | 18 | Volume envelope (INS "Volume") | DAHDSR with amount and tempo sync | IMPLEMENTED | `envelope.rs`; `instrument.rs:77`, `:90`; `envelope::tests::shape` | ADSR only: no Delay, Hold, Amount or tempo sync. Audible result needs §9 C2. | P1 | S |
 | 19 | Filter cutoff/resonance and Mod X/Y envelopes (INS "Filter Section") | Per-channel filter with envelopes | MISSING | not found (synth "tone" only, not on sampler) | — | P1 | M |
 | 20 | LFO (INS "LFO Section") | Sine, triangle or square LFO on pan, volume, cutoff, resonance, pitch | MISSING | not found | — | P2 | M |
@@ -362,6 +362,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 **Browser (B7, B8, #17, #55)**
 - B1. Type a sample folder path and press Enter. Click a `.wav` file: it plays in full. Click ■ to stop it.
 - B2. Repeat B1 with an `.mp3`, an `.ogg` and a `.flac` file (D2).
+- B4. Drag a `.wav` from the browser onto the Clap row: Clap becomes a sampler playing that file (name kept, toast "Assigned …"). Drag another file onto empty space below the rows: a new sampler channel named after the file appears. Drag a folder: nothing happens. Repeat on Windows and macOS if available (the native drop handler is disabled for HTML drag-and-drop).
 - B3. Select a file and press "+ Channel": a new sampler channel named after the file appears. Double-click another file while a channel is selected: that channel's sample is replaced.
 
 **Files (B18, B20)**

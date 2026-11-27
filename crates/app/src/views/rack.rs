@@ -14,12 +14,23 @@ pub fn Rack() -> Element {
     let presets: Vec<(String, String)> = std::iter::once(("".to_string(), "+ Synth…".to_string()))
         .chain(SynthPreset::ALL.iter().map(|p| (p.id().to_string(), p.label().to_string())))
         .collect();
+    // Drop a browser file on empty rack space → new sampler channel.
+    let drop_new = move |e: DragEvent| {
+        e.prevent_default();
+        let mut ui = s.ui;
+        let dragged = ui.write().dragged_sample.take();
+        if let Some(path) = dragged {
+            crate::views::browser::assign(s, path, None);
+        }
+    };
     rsx! {
         div { class: "h-full overflow-auto p-3",
+            ondragover: move |e: DragEvent| e.prevent_default(),
+            ondrop: drop_new,
             div { class: "flex flex-col gap-1 min-w-max",
                 if ids.is_empty() {
                     div { class: "rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground",
-                        "No channels yet. Add a synth below, or pick a sample in the browser and press “+ Channel”."
+                        "No channels yet. Add a synth below, drag a sample here from the browser, or pick one and press “+ Channel”."
                     }
                 }
                 for id in ids {
@@ -85,6 +96,17 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
     rsx! {
         div {
             class: if selected { "flex items-center gap-2 rounded-md bg-secondary/70 px-2 py-1 ring-1 ring-primary/40" } else { "flex items-center gap-2 rounded-md bg-card px-2 py-1" },
+            title: "Drop a sample from the browser here to load it into {ch.name}",
+            ondragover: move |e: DragEvent| e.prevent_default(),
+            // Drop a browser file on a row → load it into that channel.
+            ondrop: move |e: DragEvent| {
+                e.prevent_default();
+                e.stop_propagation();
+                let dragged = ui.write().dragged_sample.take();
+                if let Some(path) = dragged {
+                    crate::views::browser::assign(s, path, Some(id));
+                }
+            },
             button {
                 class: if ch.mute { "size-3.5 rounded-full bg-muted border" } else { "size-3.5 rounded-full bg-success shadow-[0_0_6px_var(--success)]" },
                 title: if ch.mute { "Unmute" } else { "Mute" },

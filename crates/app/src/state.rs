@@ -38,6 +38,8 @@ pub struct UiState {
     pub snap: u32,
     pub new_note_velocity: f32,
     pub selected_clip: Option<usize>,
+    /// Browser file currently being dragged (drag-and-drop onto the channel rack).
+    pub dragged_sample: Option<PathBuf>,
     pub modal: Modal,
     pub project_path: Option<PathBuf>,
     pub dirty: bool,
@@ -54,6 +56,7 @@ impl Default for UiState {
             snap: 24,
             new_note_velocity: 0.8,
             selected_clip: None,
+            dragged_sample: None,
             modal: Modal::None,
             project_path: None,
             dirty: false,
