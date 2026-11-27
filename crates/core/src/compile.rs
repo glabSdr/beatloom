@@ -193,7 +193,7 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
 
 fn arrangement_events(project: &Project, out: &mut Vec<Event>) {
     let mut scratch = Vec::new();
-    for clip in &project.playlist.clips {
+    for clip in project.playlist.clips.iter().filter(|c| project.playlist.track_audible(c.track)) {
         let Some(pat) = project.pattern(clip.pattern) else { continue };
         scratch.clear();
         pattern_events(project, pat, &mut scratch);
@@ -347,6 +347,32 @@ mod tests {
         p.patterns[0].notes[0].release = 0.9;
         let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
         assert_eq!((s.events[0].pan, s.events[0].release, s.events[0].detune), (0.7, 0.9, 0.0));
+    }
+
+    /// gap-47: playlist track mute / solo (FL Playlist › Track Mute/Solo).
+    #[test]
+    fn playlist_track_mute_and_solo() {
+        let mut p = proj();
+        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 0, offset: 0, repeat: 1 });
+        p.playlist.clips.push(Clip { pattern: 1, track: 1, start_bar: 1, offset: 0, repeat: 1 });
+        p.playlist.clips.push(Clip { pattern: 1, track: 2, start_bar: 2, offset: 0, repeat: 1 });
+        let bars = |p: &Project| {
+            let s = compile(p, PlayMode::Song, &SampleLibrary::default());
+            let mut b: Vec<u32> = s.events.iter().map(|e| e.tick as u32 / 384).collect();
+            b.dedup();
+            b
+        };
+        assert_eq!(bars(&p), vec![0, 1, 2]);
+        p.playlist.toggle_track_mute(1);
+        assert_eq!(bars(&p), vec![0, 2], "muted track 2 is silent");
+        p.playlist.toggle_track_solo(2);
+        assert_eq!(bars(&p), vec![2], "solo plays only soloed tracks");
+        p.playlist.toggle_track_solo(1);
+        assert_eq!(bars(&p), vec![2], "solo of a muted track: mute still wins");
+        assert!(p.playlist.track_muted(1) && p.playlist.track_soloed(2));
+        // Survives save/load.
+        let q = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(bars(&q), vec![2]);
     }
 
     #[test]

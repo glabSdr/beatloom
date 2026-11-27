@@ -36,6 +36,10 @@ pub fn Playlist() -> Element {
     let cur_pat = s.current_pattern();
     let sel_clip = ui.read().selected_clip;
 
+    let track_state = {
+        let p = s.project.read();
+        (p.playlist.muted_tracks.clone(), p.playlist.solo_tracks.clone(), p.playlist.clone())
+    };
     let (clips, tracks, song_bars, loop_region, pats) = {
         let p = s.project.read();
         let clips: Vec<(usize, Clip, String, u32)> = p
@@ -102,10 +106,10 @@ pub fn Playlist() -> Element {
                 span { class: "min-w-0 truncate text-xs text-muted-foreground", title: "Click: place · Drag: move · Right-click: delete · Double-click: edit · Ruler: click = loop start, Shift+click = loop end", "Click: place · Drag: move · Right-click: delete · Double-click: edit · Ruler: click = loop start, Shift+click = loop end" }
             }
             div { class: "relative flex-1 overflow-auto",
-                div { style: "width: {width + 64.0}px;",
+                div { style: "width: {width + 96.0}px;",
                     // Ruler
                     div { class: "sticky top-0 z-20 flex h-6 border-b bg-card",
-                        div { class: "sticky left-0 z-30 w-16 shrink-0 border-r bg-card" }
+                        div { class: "sticky left-0 z-30 w-24 shrink-0 border-r bg-card" }
                         div {
                             class: "relative",
                             style: "width: {width}px",
@@ -135,9 +139,20 @@ pub fn Playlist() -> Element {
                     }
                     div { class: "flex",
                         // Track headers
-                        div { class: "sticky left-0 z-10 w-16 shrink-0 border-r bg-card",
+                        div { class: "sticky left-0 z-10 w-24 shrink-0 border-r bg-card",
                             for t in 0..tracks {
-                                div { key: "{t}", class: "flex items-center px-2 text-xs text-muted-foreground border-b border-black/30", style: "height: {TRACK_H}px", "Track {t + 1}" }
+                                {
+                                    let (muted, soloed) = (track_state.0.contains(&t), track_state.1.contains(&t));
+                                    rsx! {
+                                        div { key: "{t}", class: "flex items-center gap-1 px-2 text-xs text-muted-foreground border-b border-black/30", style: "height: {TRACK_H}px",
+                                            span { class: "flex-1 truncate", "Track {t + 1}" }
+                                            button { class: if muted { "h-4 w-4 rounded text-[9px] font-bold bg-muted text-muted-foreground line-through" } else { "h-4 w-4 rounded text-[9px] font-bold bg-success/80 text-black" },
+                                                title: if muted { "Unmute track" } else { "Mute track" }, onclick: move |_| s.edit(|p| p.playlist.toggle_track_mute(t)), "M" }
+                                            button { class: if soloed { "h-4 w-4 rounded text-[9px] font-bold bg-warning text-black" } else { "h-4 w-4 rounded text-[9px] font-bold bg-muted text-muted-foreground" },
+                                                title: "Solo track", onclick: move |_| s.edit(|p| p.playlist.toggle_track_solo(t)), "S" }
+                                        }
+                                    }
+                                }
                             }
                         }
                         div {
@@ -176,12 +191,13 @@ pub fn Playlist() -> Element {
                                     let top = clip.track as f64 * TRACK_H;
                                     let h = hue(clip.pattern);
                                     let is_sel = sel_clip == Some(idx);
+                                    let dim = if track_state.2.track_audible(clip.track) { "" } else { " opacity: 0.35;" };
                                     let repeat_marks: Vec<u32> = (1..clip.repeat).collect();
                                     rsx! {
                                         div {
                                             key: "{idx}",
                                             class: if is_sel { "absolute overflow-hidden rounded-md border-2 border-white text-[11px] text-black shadow-lg" } else { "absolute overflow-hidden rounded-md border border-black/40 text-[11px] text-black" },
-                                            style: "left: {left}px; top: {top + 2.0}px; width: {w - 1.0}px; height: {TRACK_H - 4.0}px; background: oklch(0.74 0.12 {h});",
+                                            style: "left: {left}px; top: {top + 2.0}px; width: {w - 1.0}px; height: {TRACK_H - 4.0}px; background: oklch(0.74 0.12 {h});{dim}",
                                             title: "{name} × {clip.repeat}",
                                             onmousedown: move |e: MouseEvent| {
                                                 e.stop_propagation();

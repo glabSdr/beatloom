@@ -723,6 +723,35 @@ pub struct Playlist {
     pub loop_region: Option<LoopRegion>,
     #[serde(default = "default_tracks")]
     pub tracks: u32,
+    /// Muted playlist tracks (0-based).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub muted_tracks: std::collections::BTreeSet<u32>,
+    /// Soloed playlist tracks; when any is soloed, only those play.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub solo_tracks: std::collections::BTreeSet<u32>,
+}
+
+impl Playlist {
+    pub fn track_muted(&self, t: u32) -> bool {
+        self.muted_tracks.contains(&t)
+    }
+    pub fn track_soloed(&self, t: u32) -> bool {
+        self.solo_tracks.contains(&t)
+    }
+    pub fn toggle_track_mute(&mut self, t: u32) {
+        if !self.muted_tracks.remove(&t) {
+            self.muted_tracks.insert(t);
+        }
+    }
+    pub fn toggle_track_solo(&mut self, t: u32) {
+        if !self.solo_tracks.remove(&t) {
+            self.solo_tracks.insert(t);
+        }
+    }
+    /// Whether clips on track `t` are heard: not muted, and soloed if anything is.
+    pub fn track_audible(&self, t: u32) -> bool {
+        !self.track_muted(t) && (self.solo_tracks.is_empty() || self.track_soloed(t))
+    }
 }
 
 fn default_tracks() -> u32 {
@@ -731,7 +760,7 @@ fn default_tracks() -> u32 {
 
 impl Default for Playlist {
     fn default() -> Self {
-        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks() }
+        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), muted_tracks: Default::default(), solo_tracks: Default::default() }
     }
 }
 
