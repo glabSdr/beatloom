@@ -1,0 +1,727 @@
+//! Project data model. Serialised as a single JSON document.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::envelope::Adsr;
+use crate::time::{clamp_bpm, PITCH_MAX, PITCH_MIN, TICKS_PER_BAR};
+
+pub type ChannelId = u32;
+pub type PatternId = u32;
+
+pub const FORMAT_VERSION: u32 = 1;
+pub const MAX_PATTERN_STEPS: u32 = 512;
+pub const DEFAULT_POLYPHONY: u8 = 8;
+pub const MAX_POLYPHONY: u8 = 64;
+pub const MAX_CHOKE_GROUP: u8 = 16;
+pub const ALLOWED_STEP_RES: [u32; 3] = [8, 16, 32];
+
+/// Procedural synth presets (no sample files).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SynthPreset {
+    Kick,
+    Snare,
+    Clap,
+    #[serde(alias = "hihat", alias = "hat", alias = "closed_hihat")]
+    ClosedHat,
+    #[serde(alias = "open_hihat")]
+    OpenHat,
+    Tom,
+    Bass,
+    #[serde(alias = "pluck")]
+    Keys,
+    #[serde(alias = "strings")]
+    Pad,
+}
+
+impl SynthPreset {
+    pub const ALL: [SynthPreset; 9] = [
+        SynthPreset::Kick,
+        SynthPreset::Snare,
+        SynthPreset::Clap,
+        SynthPreset::ClosedHat,
+        SynthPreset::OpenHat,
+        SynthPreset::Tom,
+        SynthPreset::Bass,
+        SynthPreset::Keys,
+        SynthPreset::Pad,
+    ];
+
+    /// Canonical JSON id.
+    pub fn id(self) -> &'static str {
+        match self {
+            SynthPreset::Kick => "kick",
+            SynthPreset::Snare => "snare",
+            SynthPreset::Clap => "clap",
+            SynthPreset::ClosedHat => "closed_hat",
+            SynthPreset::OpenHat => "open_hat",
+            SynthPreset::Tom => "tom",
+            SynthPreset::Bass => "bass",
+            SynthPreset::Keys => "keys",
+            SynthPreset::Pad => "pad",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SynthPreset::Kick => "Kick",
+            SynthPreset::Snare => "Snare",
+            SynthPreset::Clap => "Clap",
+            SynthPreset::ClosedHat => "Closed Hat",
+            SynthPreset::OpenHat => "Open Hat",
+            SynthPreset::Tom => "Tom",
+            SynthPreset::Bass => "Bass",
+            SynthPreset::Keys => "Pluck / Keys",
+            SynthPreset::Pad => "Pad / Strings",
+        }
+    }
+
+    /// Accepts canonical ids and aliases ("pluck", "strings", "hihat", …).
+    pub fn from_id(s: &str) -> Option<SynthPreset> {
+        serde_json::from_value(serde_json::Value::String(s.trim().to_ascii_lowercase())).ok()
+    }
+
+    /// Drums decay on their own and ignore note length.
+    pub fn is_drum(self) -> bool {
+        !matches!(self, SynthPreset::Bass | SynthPreset::Keys | SynthPreset::Pad)
+    }
+
+    pub fn default_adsr(self) -> Adsr {
+        match self {
+            SynthPreset::Bass => Adsr { attack: 0.003, decay: 0.2, sustain: 0.7, release: 0.08 },
+            SynthPreset::Keys => Adsr { attack: 0.002, decay: 0.0, sustain: 1.0, release: 0.25 },
+            SynthPreset::Pad => Adsr { attack: 0.35, decay: 0.3, sustain: 0.8, release: 0.8 },
+            _ => Adsr::default(),
+        }
+    }
+}
+
+/// The small fixed parameter set every synth preset exposes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SynthParams {
+    /// Semitones, -24..=24.
+    pub tune: f32,
+    /// 0..=1, preset-specific length.
+    pub decay: f32,
+    /// 0..=1, brightness / character.
+    pub tone: f32,
+}
+
+impl Default for SynthParams {
+    fn default() -> Self {
+        SynthParams { tune: 0.0, decay: 0.5, tone: 0.5 }
+    }
+}
+
+impl SynthParams {
+    pub fn sanitized(self) -> Self {
+        let c = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        SynthParams { tune: c(self.tune, -24.0, 24.0, 0.0), decay: c(self.decay, 0.0, 1.0, 0.5), tone: c(self.tone, 0.0, 1.0, 0.5) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChannelKind {
+    Sampler { path: String },
+    Synth { preset: SynthPreset, #[serde(default)] params: SynthParams },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: ChannelId,
+    pub name: String,
+    pub kind: ChannelKind,
+    /// Linear gain 0..=1.25.
+    #[serde(default = "one")]
+    pub volume: f32,
+    /// -1 (left) ..= 1 (right).
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub mute: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub adsr: Adsr,
+    /// Pitch shift in semitones (resampling), -48..=48.
+    #[serde(default)]
+    pub pitch: f32,
+    /// 0 = none, 1..=16.
+    #[serde(default)]
+    pub choke_group: u8,
+    #[serde(default = "default_poly")]
+    pub polyphony: u8,
+    /// Set when the sample file could not be loaded. Never persisted.
+    #[serde(skip)]
+    pub missing: bool,
+}
+
+fn one() -> f32 {
+    1.0
+}
+fn default_poly() -> u8 {
+    DEFAULT_POLYPHONY
+}
+
+impl Channel {
+    pub fn synth(id: ChannelId, name: impl Into<String>, preset: SynthPreset) -> Self {
+        Channel {
+            id,
+            name: name.into(),
+            kind: ChannelKind::Synth { preset, params: SynthParams::default() },
+            volume: 0.7,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            adsr: preset.default_adsr(),
+            pitch: 0.0,
+            choke_group: 0,
+            polyphony: DEFAULT_POLYPHONY,
+            missing: false,
+        }
+    }
+
+    pub fn sampler(id: ChannelId, name: impl Into<String>, path: impl Into<String>) -> Self {
+        Channel {
+            id,
+            name: name.into(),
+            kind: ChannelKind::Sampler { path: path.into() },
+            volume: 0.7,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            adsr: Adsr::default(),
+            pitch: 0.0,
+            choke_group: 0,
+            polyphony: DEFAULT_POLYPHONY,
+            missing: false,
+        }
+    }
+
+    pub fn sample_path(&self) -> Option<&str> {
+        match &self.kind {
+            ChannelKind::Sampler { path } => Some(path),
+            _ => None,
+        }
+    }
+
+    fn sanitize(&mut self) {
+        let fin = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.volume = fin(self.volume, 0.0, 1.25, 0.8);
+        self.pan = fin(self.pan, -1.0, 1.0, 0.0);
+        self.pitch = fin(self.pitch, -48.0, 48.0, 0.0);
+        self.adsr = self.adsr.sanitized();
+        self.choke_group = self.choke_group.min(MAX_CHOKE_GROUP);
+        self.polyphony = self.polyphony.clamp(1, MAX_POLYPHONY);
+        if let ChannelKind::Synth { params, .. } = &mut self.kind {
+            *params = params.sanitized();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub on: bool,
+    #[serde(default = "one")]
+    pub velocity: f32,
+}
+
+impl Default for Step {
+    fn default() -> Self {
+        Step { on: false, velocity: 0.8 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub channel: ChannelId,
+    /// MIDI pitch, C4 = 60; editable range 12..=119.
+    pub pitch: u8,
+    /// Ticks from pattern start.
+    pub start: u32,
+    /// Ticks, >= 1.
+    pub length: u32,
+    /// 0..=1.
+    pub velocity: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pattern {
+    pub id: PatternId,
+    pub name: String,
+    /// 8, 16 or 32.
+    #[serde(default = "default_res")]
+    pub steps_per_bar: u32,
+    #[serde(default = "default_res")]
+    pub length_steps: u32,
+    /// Step-sequencer data per channel.
+    #[serde(default)]
+    pub steps: BTreeMap<ChannelId, Vec<Step>>,
+    /// Piano-roll notes.
+    #[serde(default)]
+    pub notes: Vec<Note>,
+}
+
+fn default_res() -> u32 {
+    16
+}
+
+impl Pattern {
+    pub fn new(id: PatternId, name: impl Into<String>) -> Self {
+        Pattern { id, name: name.into(), steps_per_bar: 16, length_steps: 16, steps: BTreeMap::new(), notes: Vec::new() }
+    }
+
+    pub fn step_ticks(&self) -> u32 {
+        TICKS_PER_BAR / self.steps_per_bar.max(1)
+    }
+
+    /// Length in ticks, extended to whole bars if notes run past the step length.
+    pub fn length_ticks(&self) -> u32 {
+        let steps = self.length_steps.max(1) * self.step_ticks();
+        let notes_end = self.notes.iter().map(|n| n.start.saturating_add(n.length)).max().unwrap_or(0);
+        steps.max(notes_end.div_ceil(TICKS_PER_BAR) * TICKS_PER_BAR)
+    }
+
+    /// Whole bars this pattern occupies on the playlist (>= 1).
+    pub fn bars(&self) -> u32 {
+        self.length_ticks().div_ceil(TICKS_PER_BAR).max(1)
+    }
+
+    pub fn step(&self, ch: ChannelId, i: u32) -> Step {
+        self.steps.get(&ch).and_then(|v| v.get(i as usize)).copied().unwrap_or_default()
+    }
+
+    pub fn set_step(&mut self, ch: ChannelId, i: u32, step: Step) {
+        if i >= self.length_steps {
+            return;
+        }
+        let v = self.steps.entry(ch).or_default();
+        if v.len() < self.length_steps as usize {
+            v.resize(self.length_steps as usize, Step::default());
+        }
+        v[i as usize] = step;
+    }
+
+    pub fn has_content_for(&self, ch: ChannelId) -> bool {
+        self.steps.get(&ch).map(|v| v.iter().any(|s| s.on)).unwrap_or(false) || self.notes.iter().any(|n| n.channel == ch)
+    }
+
+    /// Change resolution keeping musical positions and total bars.
+    pub fn set_steps_per_bar(&mut self, res: u32) {
+        if !ALLOWED_STEP_RES.contains(&res) || res == self.steps_per_bar {
+            return;
+        }
+        let old_ticks = self.step_ticks();
+        let bars = (self.length_steps * old_ticks).div_ceil(TICKS_PER_BAR).max(1);
+        self.steps_per_bar = res;
+        let new_ticks = self.step_ticks();
+        self.length_steps = (bars * res).min(MAX_PATTERN_STEPS);
+        for v in self.steps.values_mut() {
+            let mut nv = vec![Step::default(); self.length_steps as usize];
+            for (i, s) in v.iter().enumerate() {
+                let t = i as u32 * old_ticks;
+                if s.on && t % new_ticks == 0 {
+                    if let Some(slot) = nv.get_mut((t / new_ticks) as usize) {
+                        *slot = *s;
+                    }
+                }
+            }
+            *v = nv;
+        }
+    }
+
+    pub fn set_length_steps(&mut self, len: u32) {
+        self.length_steps = len.clamp(1, MAX_PATTERN_STEPS);
+        for v in self.steps.values_mut() {
+            v.truncate(self.length_steps as usize);
+        }
+    }
+
+    fn sanitize(&mut self) {
+        if !ALLOWED_STEP_RES.contains(&self.steps_per_bar) {
+            self.steps_per_bar = 16;
+        }
+        self.length_steps = self.length_steps.clamp(1, MAX_PATTERN_STEPS);
+        for v in self.steps.values_mut() {
+            v.truncate(self.length_steps as usize);
+            for s in v.iter_mut() {
+                s.velocity = if s.velocity.is_finite() { s.velocity.clamp(0.0, 1.0) } else { 0.8 };
+            }
+        }
+        self.notes.retain(|n| n.length > 0 && n.velocity.is_finite());
+        for n in &mut self.notes {
+            n.pitch = n.pitch.clamp(PITCH_MIN, PITCH_MAX);
+            n.velocity = n.velocity.clamp(0.0, 1.0);
+            n.start = n.start.min(MAX_PATTERN_STEPS * TICKS_PER_BAR);
+            n.length = n.length.min(64 * TICKS_PER_BAR);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clip {
+    pub pattern: PatternId,
+    pub track: u32,
+    pub start_bar: u32,
+    /// Times the pattern plays back-to-back (>= 1).
+    #[serde(default = "one_u32")]
+    pub repeat: u32,
+}
+
+fn one_u32() -> u32 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopRegion {
+    pub start_bar: u32,
+    /// Exclusive.
+    pub end_bar: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Playlist {
+    #[serde(default)]
+    pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub loop_region: Option<LoopRegion>,
+    #[serde(default = "default_tracks")]
+    pub tracks: u32,
+}
+
+fn default_tracks() -> u32 {
+    8
+}
+
+impl Default for Playlist {
+    fn default() -> Self {
+        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    #[serde(default = "fmt_version")]
+    pub format_version: u32,
+    #[serde(default)]
+    pub name: String,
+    pub bpm: f64,
+    /// 0..=1 (UI shows 0–100 %).
+    #[serde(default)]
+    pub swing: f32,
+    #[serde(default = "one")]
+    pub master_volume: f32,
+    #[serde(default)]
+    pub channels: Vec<Channel>,
+    #[serde(default)]
+    pub patterns: Vec<Pattern>,
+    #[serde(default)]
+    pub playlist: Playlist,
+    #[serde(default)]
+    pub browser_folder: Option<String>,
+}
+
+fn fmt_version() -> u32 {
+    FORMAT_VERSION
+}
+
+#[derive(Debug)]
+pub enum ProjectError {
+    Io(String),
+    Parse(String),
+}
+
+impl std::fmt::Display for ProjectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProjectError::Io(e) => write!(f, "could not read/write project: {e}"),
+            ProjectError::Parse(e) => write!(f, "invalid project file: {e}"),
+        }
+    }
+}
+impl std::error::Error for ProjectError {}
+
+impl Default for Project {
+    fn default() -> Self {
+        Project::empty()
+    }
+}
+
+impl Project {
+    /// Truly empty project: no channels, one empty pattern.
+    pub fn empty() -> Self {
+        Project {
+            format_version: FORMAT_VERSION,
+            name: "Untitled".into(),
+            bpm: 120.0,
+            swing: 0.0,
+            master_volume: 0.8,
+            channels: Vec::new(),
+            patterns: vec![Pattern::new(1, "Pattern 1")],
+            playlist: Playlist::default(),
+            browser_folder: None,
+        }
+    }
+
+    /// Starter project shown on first launch: four synth channels and a simple beat.
+    pub fn starter() -> Self {
+        let mut p = Project::empty();
+        p.bpm = 124.0;
+        let kick = p.add_channel(|id| Channel::synth(id, "Kick", SynthPreset::Kick));
+        let clap = p.add_channel(|id| Channel::synth(id, "Clap", SynthPreset::Clap));
+        let hat = p.add_channel(|id| Channel::synth(id, "Closed Hat", SynthPreset::ClosedHat));
+        let bass = p.add_channel(|id| Channel::synth(id, "Bass", SynthPreset::Bass));
+        p.add_channel(|id| Channel::synth(id, "Keys", SynthPreset::Keys));
+        let pat = &mut p.patterns[0];
+        for i in [0, 4, 8, 12] {
+            pat.set_step(kick, i, Step { on: true, velocity: 1.0 });
+        }
+        for i in [4, 12] {
+            pat.set_step(clap, i, Step { on: true, velocity: 0.9 });
+        }
+        for i in [2, 6, 10, 14] {
+            pat.set_step(hat, i, Step { on: true, velocity: 0.7 });
+        }
+        for (i, pitch) in [(0u32, 36u8), (6, 36), (10, 39), (14, 41)] {
+            pat.notes.push(Note { channel: bass, pitch, start: i * 24, length: 36, velocity: 0.9 });
+        }
+        p.playlist.clips.push(Clip { pattern: pat.id, track: 0, start_bar: 0, repeat: 4 });
+        p
+    }
+
+    pub fn next_channel_id(&self) -> ChannelId {
+        self.channels.iter().map(|c| c.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn next_pattern_id(&self) -> PatternId {
+        self.patterns.iter().map(|p| p.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn add_channel(&mut self, make: impl FnOnce(ChannelId) -> Channel) -> ChannelId {
+        let id = self.next_channel_id();
+        let mut c = make(id);
+        c.id = id;
+        self.channels.push(c);
+        id
+    }
+
+    pub fn remove_channel(&mut self, id: ChannelId) {
+        self.channels.retain(|c| c.id != id);
+        for p in &mut self.patterns {
+            p.steps.remove(&id);
+            p.notes.retain(|n| n.channel != id);
+        }
+    }
+
+    pub fn channel(&self, id: ChannelId) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+
+    pub fn channel_mut(&mut self, id: ChannelId) -> Option<&mut Channel> {
+        self.channels.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn pattern(&self, id: PatternId) -> Option<&Pattern> {
+        self.patterns.iter().find(|p| p.id == id)
+    }
+
+    pub fn pattern_mut(&mut self, id: PatternId) -> Option<&mut Pattern> {
+        self.patterns.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn unique_pattern_name(&self, base: &str) -> String {
+        unique_name(base, |n| self.patterns.iter().any(|p| p.name == n))
+    }
+
+    pub fn unique_channel_name(&self, base: &str) -> String {
+        unique_name(base, |n| self.channels.iter().any(|c| c.name == n))
+    }
+
+    pub fn add_pattern(&mut self) -> PatternId {
+        let id = self.next_pattern_id();
+        let name = self.unique_pattern_name(&format!("Pattern {id}"));
+        self.patterns.push(Pattern::new(id, name));
+        id
+    }
+
+    /// Deep copy of a pattern under a new id and name.
+    pub fn clone_pattern(&mut self, src: PatternId) -> Option<PatternId> {
+        let mut p = self.pattern(src)?.clone();
+        p.id = self.next_pattern_id();
+        p.name = self.unique_pattern_name(&format!("{} copy", p.name));
+        let id = p.id;
+        self.patterns.push(p);
+        Some(id)
+    }
+
+    /// Removes the pattern and its clips. Keeps at least one pattern.
+    pub fn remove_pattern(&mut self, id: PatternId) {
+        if self.patterns.len() <= 1 {
+            if let Some(p) = self.patterns.first_mut() {
+                p.steps.clear();
+                p.notes.clear();
+            }
+            return;
+        }
+        self.patterns.retain(|p| p.id != id);
+        self.playlist.clips.retain(|c| c.pattern != id);
+    }
+
+    /// Bars the playlist arrangement spans (0 if empty).
+    pub fn song_bars(&self) -> u32 {
+        self.playlist
+            .clips
+            .iter()
+            .filter_map(|c| self.pattern(c.pattern).map(|p| c.start_bar + p.bars() * c.repeat.max(1)))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Clamp every value into its legal range and drop dangling references.
+    pub fn sanitize(&mut self) {
+        self.bpm = clamp_bpm(self.bpm);
+        self.swing = if self.swing.is_finite() { self.swing.clamp(0.0, 1.0) } else { 0.0 };
+        self.master_volume = if self.master_volume.is_finite() { self.master_volume.clamp(0.0, 1.5) } else { 0.9 };
+        for c in &mut self.channels {
+            c.sanitize();
+        }
+        // De-duplicate ids.
+        let mut seen = std::collections::HashSet::new();
+        self.channels.retain(|c| seen.insert(c.id));
+        let mut seen = std::collections::HashSet::new();
+        self.patterns.retain(|p| seen.insert(p.id));
+        if self.patterns.is_empty() {
+            self.patterns.push(Pattern::new(1, "Pattern 1"));
+        }
+        let ids: std::collections::HashSet<_> = self.channels.iter().map(|c| c.id).collect();
+        for p in &mut self.patterns {
+            p.sanitize();
+            p.steps.retain(|k, _| ids.contains(k));
+            p.notes.retain(|n| ids.contains(&n.channel));
+        }
+        let pids: std::collections::HashSet<_> = self.patterns.iter().map(|p| p.id).collect();
+        self.playlist.clips.retain(|c| pids.contains(&c.pattern));
+        for c in &mut self.playlist.clips {
+            c.repeat = c.repeat.clamp(1, 1000);
+            c.start_bar = c.start_bar.min(10_000);
+        }
+        self.playlist.tracks = self.playlist.tracks.clamp(1, 64);
+        if let Some(r) = self.playlist.loop_region {
+            if r.end_bar <= r.start_bar {
+                self.playlist.loop_region = None;
+            }
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("project serialises")
+    }
+
+    pub fn from_json(s: &str) -> Result<Project, ProjectError> {
+        let mut p: Project = serde_json::from_str(s).map_err(|e| ProjectError::Parse(e.to_string()))?;
+        p.sanitize();
+        Ok(p)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ProjectError> {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, self.to_json()).map_err(|e| ProjectError::Io(e.to_string()))?;
+        std::fs::rename(&tmp, path).map_err(|e| ProjectError::Io(e.to_string()))
+    }
+
+    /// Parse a project file. Sample availability is resolved separately by
+    /// [`crate::library::SampleLibrary::resolve_project`].
+    pub fn load(path: &Path) -> Result<Project, ProjectError> {
+        let s = std::fs::read_to_string(path).map_err(|e| ProjectError::Io(e.to_string()))?;
+        Project::from_json(&s)
+    }
+}
+
+pub fn unique_name(base: &str, exists: impl Fn(&str) -> bool) -> String {
+    let base = if base.trim().is_empty() { "Untitled" } else { base.trim() };
+    if !exists(base) {
+        return base.to_string();
+    }
+    (2..).map(|i| format!("{base} {i}")).find(|n| !exists(n)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_roundtrip() {
+        let mut p = Project::starter();
+        p.channels[0].missing = true;
+        let s = p.to_json();
+        let q = Project::from_json(&s).unwrap();
+        assert!(!q.channels[0].missing, "missing flag is not persisted");
+        let mut p2 = p.clone();
+        p2.channels[0].missing = false;
+        assert_eq!(p2, q);
+    }
+
+    #[test]
+    fn preset_aliases() {
+        assert_eq!(SynthPreset::from_id("pluck"), Some(SynthPreset::Keys));
+        assert_eq!(SynthPreset::from_id("Strings"), Some(SynthPreset::Pad));
+        assert_eq!(SynthPreset::from_id("closed_hat"), Some(SynthPreset::ClosedHat));
+        assert_eq!(SynthPreset::from_id("theremin"), None);
+    }
+
+    #[test]
+    fn sanitize_fixes_garbage() {
+        let json = r#"{"bpm": 5000, "swing": 7, "channels":[
+            {"id":1,"name":"a","kind":{"type":"synth","preset":"kick"},"volume":99,"pan":-5,"polyphony":0}],
+            "patterns":[{"id":1,"name":"P","steps_per_bar":7,"length_steps":100000,
+              "notes":[{"channel":1,"pitch":127,"start":0,"length":0,"velocity":1},
+                       {"channel":9,"pitch":60,"start":0,"length":24,"velocity":1}]}],
+            "playlist":{"clips":[{"pattern":42,"track":0,"start_bar":0}]}}"#;
+        let p = Project::from_json(json).unwrap();
+        assert_eq!(p.bpm, 999.0);
+        assert_eq!(p.swing, 1.0);
+        assert_eq!(p.channels[0].volume, 1.25);
+        assert_eq!(p.channels[0].polyphony, 1);
+        assert_eq!(p.patterns[0].steps_per_bar, 16);
+        assert_eq!(p.patterns[0].length_steps, MAX_PATTERN_STEPS);
+        assert!(p.patterns[0].notes.is_empty(), "zero-length and dangling notes dropped");
+        assert!(p.playlist.clips.is_empty());
+    }
+
+    #[test]
+    fn pattern_lengths_and_resolution_change() {
+        let mut p = Pattern::new(1, "x");
+        assert_eq!(p.bars(), 1);
+        p.set_step(1, 4, Step { on: true, velocity: 1.0 });
+        p.set_step(1, 5, Step { on: true, velocity: 1.0 });
+        p.set_steps_per_bar(8);
+        assert_eq!(p.length_steps, 8);
+        assert!(p.step(1, 2).on, "step 4 @16 → step 2 @8");
+        assert_eq!(p.steps[&1].iter().filter(|s| s.on).count(), 1, "off-grid step dropped");
+        p.notes.push(Note { channel: 1, pitch: 60, start: 380, length: 100, velocity: 1.0 });
+        assert_eq!(p.bars(), 2);
+    }
+
+    #[test]
+    fn clone_and_song_bars() {
+        let mut p = Project::starter();
+        assert_eq!(p.song_bars(), 4);
+        let c = p.clone_pattern(1).unwrap();
+        assert_ne!(c, 1);
+        assert_eq!(p.pattern(c).unwrap().name, "Pattern 1 copy");
+        p.playlist.clips.push(Clip { pattern: c, track: 1, start_bar: 10, repeat: 2 });
+        assert_eq!(p.song_bars(), 12);
+        p.remove_pattern(c);
+        assert_eq!(p.song_bars(), 4);
+    }
+
+    #[test]
+    fn unique_names() {
+        let n = unique_name("A", |n| n == "A" || n == "A 2");
+        assert_eq!(n, "A 3");
+    }
+}

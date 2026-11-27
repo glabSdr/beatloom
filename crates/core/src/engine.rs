@@ -1,0 +1,510 @@
+//! Realtime engine: transport clock, sequencer cursor, voice allocation, mixer.
+//!
+//! `Engine::render` is the audio callback body. It never allocates, locks or blocks:
+//! * commands arrive on a bounded SPSC queue,
+//! * replaced songs / samples leave on a second SPSC queue to be freed by the UI thread,
+//! * telemetry (playhead, voice count) is published through atomics.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use crate::compile::{CompiledSong, Event};
+use crate::envelope::Adsr;
+use crate::instrument::{Instrument, NoteCtx, Sampler, VoiceState};
+use crate::sample::SampleData;
+use crate::spsc::{self, Consumer, Producer};
+use crate::synth::sin01;
+use crate::time::{samples_per_tick, PPQ, TICKS_PER_BAR};
+
+pub const MAX_VOICES: usize = 128;
+const KILL_FADE: u16 = 64;
+const COMMAND_CAPACITY: usize = 256;
+
+/// UI → audio messages.
+pub enum Command {
+    SetSong(Box<CompiledSong>),
+    Play,
+    Stop,
+    /// Move the playhead (ticks).
+    Seek(f64),
+    SetMetronome(bool),
+    /// Preview a channel note for `gate_secs` seconds (piano-roll keys, step clicks).
+    NoteOn { channel: u16, pitch: u8, velocity: f32, gate_secs: f32 },
+    /// Browser audition (None stops the preview).
+    Audition(Option<Arc<SampleData>>),
+    AllNotesOff,
+}
+
+/// Audio → UI: objects to be dropped off the audio thread.
+pub enum Garbage {
+    Song(Box<CompiledSong>),
+    Sample(Arc<SampleData>),
+}
+
+/// Lock-free telemetry readable from any thread.
+#[derive(Default)]
+pub struct Shared {
+    playhead_bits: AtomicU64,
+    pub playing: AtomicBool,
+    pub active_voices: AtomicUsize,
+    /// Commands that could not be applied (queue overflow on the UI side).
+    pub dropped_commands: AtomicUsize,
+}
+
+impl Shared {
+    pub fn playhead(&self) -> f64 {
+        f64::from_bits(self.playhead_bits.load(Ordering::Relaxed))
+    }
+    fn set_playhead(&self, t: f64) {
+        self.playhead_bits.store(t.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// UI-side handle.
+pub struct Controller {
+    tx: Producer<Command>,
+    garbage: Consumer<Garbage>,
+    pub shared: Arc<Shared>,
+}
+
+impl Controller {
+    /// Queue a command. Returns `false` if the queue is full (e.g. no audio device is draining it).
+    pub fn send(&mut self, cmd: Command) -> bool {
+        self.collect_garbage();
+        match self.tx.push(cmd) {
+            Ok(()) => true,
+            Err(_) => {
+                self.shared.dropped_commands.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+
+    /// Free objects the audio thread handed back.
+    pub fn collect_garbage(&mut self) -> usize {
+        let mut n = 0;
+        while let Some(g) = self.garbage.pop() {
+            drop(g);
+            n += 1;
+        }
+        n
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Voice {
+    active: bool,
+    channel: u16,
+    age: u64,
+    /// Samples until release; negative = no gate (one-shot).
+    gate: i64,
+    /// Remaining fade-out samples when being killed (0 = not killing).
+    kill: u16,
+    state: VoiceState,
+}
+
+#[derive(Default)]
+struct Preview {
+    sampler: Option<Sampler>,
+    state: VoiceState,
+    active: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Click {
+    phase: f32,
+    freq: f32,
+    amp: f32,
+}
+
+pub struct Engine {
+    sr: f32,
+    song: Box<CompiledSong>,
+    voices: Box<[Voice]>,
+    playing: bool,
+    tick: f64,
+    cursor: usize,
+    age: u64,
+    seed: u32,
+    metronome: bool,
+    last_beat: i64,
+    click: Click,
+    preview: Preview,
+    rx: Option<Consumer<Command>>,
+    garbage: Option<Producer<Garbage>>,
+    shared: Arc<Shared>,
+}
+
+impl Engine {
+    /// Engine plus its UI-side controller.
+    pub fn new(sample_rate: u32) -> (Engine, Controller) {
+        let (tx, rx) = spsc::channel(COMMAND_CAPACITY);
+        let (gtx, grx) = spsc::channel(COMMAND_CAPACITY * 2);
+        let shared = Arc::new(Shared::default());
+        let mut e = Engine::offline(sample_rate, CompiledSong::silent(120.0));
+        e.rx = Some(rx);
+        e.garbage = Some(gtx);
+        e.shared = shared.clone();
+        (e, Controller { tx, garbage: grx, shared })
+    }
+
+    /// Queue-less engine for offline rendering and tests.
+    pub fn offline(sample_rate: u32, song: CompiledSong) -> Engine {
+        Engine {
+            sr: sample_rate.max(1) as f32,
+            song: Box::new(song),
+            voices: vec![Voice::default(); MAX_VOICES].into_boxed_slice(),
+            playing: false,
+            tick: 0.0,
+            cursor: 0,
+            age: 0,
+            seed: 0x9E37_79B9,
+            metronome: false,
+            last_beat: -1,
+            click: Click::default(),
+            preview: Preview::default(),
+            rx: None,
+            garbage: None,
+            shared: Arc::new(Shared::default()),
+        }
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sr as u32
+    }
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+    pub fn tick(&self) -> f64 {
+        self.tick
+    }
+    pub fn active_voices(&self) -> usize {
+        self.voices.iter().filter(|v| v.active).count() + self.preview.active as usize
+    }
+    pub fn song(&self) -> &CompiledSong {
+        &self.song
+    }
+
+    fn dispose(&mut self, g: Garbage) {
+        if let Some(q) = &mut self.garbage {
+            if let Err(g) = q.push(g) {
+                // Never free on the audio thread: leak instead (only if the UI stops collecting).
+                std::mem::forget(g);
+            }
+        } else {
+            // Offline engine: no realtime constraints.
+            drop(g);
+        }
+    }
+
+    // ---------- control (also callable directly in offline mode) ----------
+
+    pub fn set_song(&mut self, song: Box<CompiledSong>) {
+        let old = std::mem::replace(&mut self.song, song);
+        self.dispose(Garbage::Song(old));
+        let n = self.song.channels.len();
+        for v in self.voices.iter_mut() {
+            if v.active && v.channel as usize >= n {
+                v.active = false;
+            }
+        }
+        if self.song.looping && (self.tick >= self.song.loop_end || self.tick < 0.0) {
+            self.tick = self.song.loop_start;
+        }
+        self.reseek_cursor();
+    }
+
+    pub fn play(&mut self) {
+        self.tick = self.song.start_tick;
+        self.reseek_cursor_inclusive();
+        self.last_beat = -1;
+        self.seed = 0x9E37_79B9;
+        self.playing = true;
+    }
+
+    pub fn stop(&mut self) {
+        self.playing = false;
+        self.tick = self.song.start_tick;
+        self.release_all(true);
+    }
+
+    pub fn seek(&mut self, tick: f64) {
+        self.tick = if tick.is_finite() { tick.max(0.0) } else { 0.0 };
+        self.reseek_cursor_inclusive();
+    }
+
+    pub fn set_metronome(&mut self, on: bool) {
+        self.metronome = on;
+    }
+
+    /// Fade out every voice (`kill`) or just send release.
+    pub fn release_all(&mut self, kill: bool) {
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            if kill {
+                if v.kill == 0 {
+                    v.kill = KILL_FADE;
+                }
+            } else {
+                v.state.env.release();
+            }
+        }
+    }
+
+    /// Cursor = first event strictly after the playhead.
+    fn reseek_cursor(&mut self) {
+        let t = self.tick;
+        self.cursor = self.song.events.partition_point(|e| e.tick <= t);
+    }
+    /// Cursor = first event at/after the playhead (used when starting at a position).
+    fn reseek_cursor_inclusive(&mut self) {
+        let t = self.tick;
+        self.cursor = self.song.events.partition_point(|e| e.tick < t);
+    }
+
+    fn handle(&mut self, cmd: Command) {
+        match cmd {
+            Command::SetSong(s) => self.set_song(s),
+            Command::Play => self.play(),
+            Command::Stop => self.stop(),
+            Command::Seek(t) => self.seek(t),
+            Command::SetMetronome(on) => self.set_metronome(on),
+            Command::NoteOn { channel, pitch, velocity, gate_secs } => {
+                let gate = (gate_secs.max(0.0) * self.sr) as i64;
+                self.trigger(channel, pitch, velocity, if gate_secs > 0.0 { gate } else { -1 });
+            }
+            Command::Audition(s) => self.audition(s),
+            Command::AllNotesOff => {
+                self.release_all(true);
+                self.preview.active = false;
+            }
+        }
+    }
+
+    fn audition(&mut self, s: Option<Arc<SampleData>>) {
+        let old = std::mem::replace(&mut self.preview.sampler, s.map(|sample| Sampler { sample }));
+        if let Some(old) = old {
+            self.dispose(Garbage::Sample(old.sample));
+        }
+        self.preview.active = false;
+        if let Some(sampler) = &self.preview.sampler {
+            let ctx = NoteCtx { pitch: 60, velocity: 0.9, sample_rate: self.sr, transpose: 0.0, adsr: Adsr::default(), seed: 1 };
+            sampler.start(&mut self.preview.state, &ctx);
+            self.preview.active = true;
+        }
+    }
+
+    /// Start a note on `channel`. `gate` in samples, negative = one-shot.
+    pub fn trigger(&mut self, channel: u16, pitch: u8, velocity: f32, gate: i64) {
+        let Some(ch) = self.song.channels.get(channel as usize) else { return };
+        if ch.instrument.is_silent() {
+            return;
+        }
+        // Choke group: everything else in the group stops instantly.
+        if ch.choke_group != 0 {
+            let group = ch.choke_group;
+            for v in self.voices.iter_mut().filter(|v| v.active) {
+                if self.song.channels.get(v.channel as usize).map(|c| c.choke_group) == Some(group) {
+                    v.active = false;
+                }
+            }
+        }
+        // Per-channel polyphony limit: fade the oldest voices of this channel.
+        let limit = ch.polyphony.max(1) as usize;
+        loop {
+            let mut count = 0;
+            let mut oldest: Option<usize> = None;
+            for (i, v) in self.voices.iter().enumerate() {
+                if v.active && v.kill == 0 && v.channel == channel {
+                    count += 1;
+                    if oldest.is_none_or(|o| self.voices[o].age > v.age) {
+                        oldest = Some(i);
+                    }
+                }
+            }
+            if count < limit {
+                break;
+            }
+            if let Some(o) = oldest {
+                self.voices[o].kill = KILL_FADE;
+            }
+        }
+        // Find a slot: free → oldest killing → oldest overall.
+        let slot = self.voices.iter().position(|v| !v.active).unwrap_or_else(|| {
+            let key = |v: &Voice| (v.kill == 0, v.age);
+            (0..MAX_VOICES).min_by_key(|&i| key(&self.voices[i])).unwrap_or(0)
+        });
+        self.age += 1;
+        self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let ctx = NoteCtx {
+            pitch,
+            velocity: velocity.clamp(0.0, 1.0),
+            sample_rate: self.sr,
+            transpose: ch.transpose,
+            adsr: ch.adsr,
+            seed: self.seed,
+        };
+        let v = &mut self.voices[slot];
+        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, state: VoiceState::default() };
+        self.song.channels[channel as usize].instrument.start(&mut v.state, &ctx);
+    }
+
+    fn fire(&mut self, e: Event) {
+        let gate = if e.gate > 0.0 {
+            (e.gate as f64 * samples_per_tick(self.song.bpm, self.sr as f64)).round().max(1.0) as i64
+        } else {
+            -1
+        };
+        self.trigger(e.channel, e.pitch, e.velocity, gate);
+    }
+
+    fn poll_commands(&mut self) {
+        // Bounded per block so a flood cannot stall the callback.
+        for _ in 0..COMMAND_CAPACITY {
+            let Some(rx) = self.rx.as_mut() else { return };
+            let Some(cmd) = rx.pop() else { return };
+            self.handle(cmd);
+        }
+    }
+
+    /// Render into an interleaved buffer with `channels` channels (any count ≥ 1).
+    pub fn render(&mut self, out: &mut [f32], channels: usize) {
+        self.poll_commands();
+        let ch = channels.max(1);
+        let tpsample = 1.0 / samples_per_tick(self.song.bpm, self.sr as f64);
+        for frame in out.chunks_exact_mut(ch) {
+            let [l, r] = self.next_frame(tpsample);
+            match ch {
+                1 => frame[0] = 0.5 * (l + r),
+                _ => {
+                    frame[0] = l;
+                    frame[1] = r;
+                    for x in frame.iter_mut().skip(2) {
+                        *x = 0.0;
+                    }
+                }
+            }
+        }
+        self.shared.set_playhead(self.tick);
+        self.shared.playing.store(self.playing, Ordering::Relaxed);
+        self.shared.active_voices.store(self.active_voices(), Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn next_frame(&mut self, tpsample: f64) -> [f32; 2] {
+        if self.playing {
+            while let Some(&e) = self.song.events.get(self.cursor) {
+                if e.tick > self.tick {
+                    break;
+                }
+                self.cursor += 1;
+                self.fire(e);
+            }
+            if self.metronome {
+                let beat = (self.tick / PPQ as f64).floor() as i64;
+                if beat != self.last_beat {
+                    self.last_beat = beat;
+                    let downbeat = (beat * PPQ as i64) % TICKS_PER_BAR as i64 == 0;
+                    self.click = Click { phase: 0.0, freq: if downbeat { 1760.0 } else { 1320.0 }, amp: 0.35 };
+                }
+            }
+            self.tick += tpsample;
+            if self.song.looping && self.tick >= self.song.loop_end {
+                let span = (self.song.loop_end - self.song.loop_start).max(1.0);
+                self.tick = self.song.loop_start + (self.tick - self.song.loop_end) % span;
+                let ls = self.song.loop_start;
+                self.cursor = self.song.events.partition_point(|e| e.tick < ls);
+                self.last_beat = -1;
+            }
+        }
+
+        let mut acc = [0.0f32; 2];
+        let channels = &self.song.channels;
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            let Some(c) = channels.get(v.channel as usize) else {
+                v.active = false;
+                continue;
+            };
+            if v.gate >= 0 {
+                if v.gate == 0 {
+                    v.state.env.release();
+                }
+                v.gate -= 1;
+            }
+            let mut f = [0.0f32; 2];
+            if !c.instrument.next(&mut v.state, &mut f) {
+                v.active = false;
+                continue;
+            }
+            let mut g = 1.0;
+            if v.kill > 0 {
+                g = v.kill as f32 / KILL_FADE as f32;
+                v.kill -= 1;
+                if v.kill == 0 {
+                    v.active = false;
+                }
+            }
+            acc[0] += f[0] * c.gain_l * g;
+            acc[1] += f[1] * c.gain_r * g;
+        }
+        let m = self.song.master;
+        acc[0] = soft_clip(acc[0] * m);
+        acc[1] = soft_clip(acc[1] * m);
+
+        if self.preview.active {
+            if let Some(s) = &self.preview.sampler {
+                let mut f = [0.0f32; 2];
+                if s.next(&mut self.preview.state, &mut f) {
+                    acc[0] += f[0];
+                    acc[1] += f[1];
+                } else {
+                    self.preview.active = false;
+                }
+            }
+        }
+        if self.click.amp > 1e-4 {
+            let s = sin01(self.click.phase) * self.click.amp;
+            self.click.phase += self.click.freq / self.sr;
+            if self.click.phase >= 1.0 {
+                self.click.phase -= 1.0;
+            }
+            self.click.amp *= 0.9985;
+            acc[0] += s;
+            acc[1] += s;
+        }
+        acc
+    }
+}
+
+/// Transparent below 0.8; smoothly saturates towards ±1 above it.
+#[inline]
+pub fn soft_clip(x: f32) -> f32 {
+    const KNEE: f32 = 0.8;
+    let a = x.abs();
+    if a <= KNEE || !a.is_finite() {
+        return if a.is_finite() { x } else { 0.0 };
+    }
+    let over = (a - KNEE) / (1.0 - KNEE);
+    // rational tanh-like curve: pure arithmetic, deterministic everywhere
+    let y = KNEE + (1.0 - KNEE) * over / (1.0 + over);
+    y.copysign(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::soft_clip;
+
+    #[test]
+    fn soft_clip_is_bounded_and_transparent() {
+        assert_eq!(soft_clip(0.5), 0.5);
+        assert_eq!(soft_clip(-0.8), -0.8);
+        assert!(soft_clip(100.0) < 1.0);
+        assert!(soft_clip(-100.0) > -1.0);
+        assert_eq!(soft_clip(f32::NAN), 0.0);
+        let mut prev = 0.0;
+        for i in 0..1000 {
+            let y = soft_clip(i as f32 * 0.01);
+            assert!(y >= prev);
+            prev = y;
+        }
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "beatloom"
+description = "Beatloom desktop app (Dioxus)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["device"]
+device = ["beatloom-core/device"]
+ai = ["dep:beatloom-ai"]
+
+[dependencies]
+beatloom-core = { path = "../core", default-features = false }
+beatloom-ai = { path = "../ai", optional = true }
+dioxus.workspace = true
+serde.workspace = true
+serde_json.workspace = true

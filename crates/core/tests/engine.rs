@@ -1,0 +1,249 @@
+//! M1 headless engine tests: voices, choke, polyphony, pitch, transport.
+
+use std::sync::Arc;
+
+use beatloom_core::compile::{compile, PlayMode};
+use beatloom_core::engine::{Command, Engine, MAX_VOICES};
+use beatloom_core::model::*;
+use beatloom_core::sample::SampleData;
+use beatloom_core::SampleLibrary;
+
+const SR: u32 = 44_100;
+
+fn sine_sample(freq: f32, secs: f32) -> Arc<SampleData> {
+    let n = (SR as f32 * secs) as usize;
+    Arc::new(SampleData::mono((0..n).map(|i| (std::f32::consts::TAU * freq * i as f32 / SR as f32).sin() * 0.5).collect(), SR))
+}
+
+fn lib_with(path: &str, s: Arc<SampleData>) -> SampleLibrary {
+    let mut lib = SampleLibrary::default();
+    lib.insert(path, s);
+    lib
+}
+
+fn render(e: &mut Engine, frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0; frames * 2];
+    for c in out.chunks_mut(512) {
+        e.render(c, 2);
+    }
+    out
+}
+
+fn left(v: &[f32]) -> Vec<f32> {
+    v.iter().step_by(2).copied().collect()
+}
+
+fn zero_crossings(x: &[f32]) -> usize {
+    x.windows(2).filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0)).count()
+}
+
+fn last_nonzero(x: &[f32]) -> usize {
+    x.iter().rposition(|v| v.abs() > 1e-6).unwrap_or(0)
+}
+
+fn sampler_project(path: &str, pitch: f32) -> Project {
+    let mut p = Project::empty();
+    let id = p.add_channel(|id| {
+        let mut c = Channel::sampler(id, "s", path);
+        c.pitch = pitch;
+        c.volume = 1.0;
+        c.adsr = beatloom_core::envelope::Adsr { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.0 };
+        c
+    });
+    p.patterns[0].set_step(id, 0, Step { on: true, velocity: 1.0 });
+    p.bpm = 60.0; // one bar = 4 s, longer than the sample
+    p
+}
+
+#[test]
+fn pitch_plus_12_is_octave_up_and_twice_as_fast() {
+    let s = sine_sample(441.0, 1.0);
+    let base_p = sampler_project("a.wav", 0.0);
+    let up_p = sampler_project("a.wav", 12.0);
+    let lib = lib_with("a.wav", s);
+    let mut base = Engine::offline(SR, compile(&base_p, PlayMode::Pattern(1), &lib));
+    let mut up = Engine::offline(SR, compile(&up_p, PlayMode::Pattern(1), &lib));
+    base.play();
+    up.play();
+    let b = left(&render(&mut base, SR as usize * 2));
+    let u = left(&render(&mut up, SR as usize * 2));
+    let (lb, lu) = (last_nonzero(&b), last_nonzero(&u));
+    assert!((lb as i64 - 44_100).abs() < 50, "base length {lb}");
+    assert!((lu as i64 - 22_050).abs() < 50, "octave-up length {lu}");
+    // Same number of cycles in half the time → double frequency.
+    let zb = zero_crossings(&b[..lb]);
+    let zu = zero_crossings(&u[..lu]);
+    assert!((zb as i64 - zu as i64).abs() <= 4, "{zb} vs {zu}");
+    let fb = zb as f32 / 2.0 / (lb as f32 / SR as f32);
+    let fu = zu as f32 / 2.0 / (lu as f32 / SR as f32);
+    assert!((fu / fb - 2.0).abs() < 0.02, "ratio {}", fu / fb);
+}
+
+#[test]
+fn choke_group_stops_first_channel_instantly() {
+    let mut p = Project::empty();
+    let a = p.add_channel(|id| Channel::sampler(id, "open", "long.wav"));
+    let b = p.add_channel(|id| Channel::sampler(id, "closed", "long.wav"));
+    for c in &mut p.channels {
+        c.choke_group = 1;
+        c.adsr.release = 0.5;
+    }
+    p.channels[1].mute = true; // isolate channel A in the output
+    p.patterns[0].set_step(a, 0, Step { on: true, velocity: 1.0 });
+    p.patterns[0].set_step(b, 4, Step { on: true, velocity: 1.0 });
+    p.bpm = 120.0;
+    let lib = lib_with("long.wav", sine_sample(200.0, 3.0));
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+    e.play();
+    let out = left(&render(&mut e, SR as usize));
+    // step 4 at 120 BPM = 0.5 s = 22 050 samples
+    let choke_at = 22_050;
+    assert!(out[choke_at - 200..choke_at - 10].iter().any(|v| v.abs() > 0.1), "A sounding before choke");
+    assert!(out[choke_at + 2..].iter().all(|v| v.abs() < 1e-6), "A silent right after choke");
+}
+
+#[test]
+fn polyphony_limit_respected() {
+    let mut p = Project::empty();
+    let a = p.add_channel(|id| {
+        let mut c = Channel::sampler(id, "s", "x.wav");
+        c.polyphony = 3;
+        c
+    });
+    for i in 0..16 {
+        p.patterns[0].set_step(a, i, Step { on: true, velocity: 1.0 });
+    }
+    let lib = lib_with("x.wav", sine_sample(100.0, 10.0));
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+    e.play();
+    for _ in 0..200 {
+        render(&mut e, 512);
+        assert!(e.active_voices() <= 4, "3 + one fading: {}", e.active_voices());
+    }
+}
+
+#[test]
+fn two_notes_on_same_step_both_play() {
+    let mut p = Project::empty();
+    let k = p.add_channel(|id| Channel::synth(id, "keys", SynthPreset::Keys));
+    p.patterns[0].notes.push(Note { channel: k, pitch: 60, start: 0, length: 96, velocity: 1.0 });
+    p.patterns[0].notes.push(Note { channel: k, pitch: 64, start: 0, length: 96, velocity: 1.0 });
+    p.patterns[0].notes.push(Note { channel: k, pitch: 60, start: 0, length: 96, velocity: 1.0 }); // exact duplicate
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
+    e.play();
+    render(&mut e, 64);
+    assert_eq!(e.active_voices(), 3);
+}
+
+#[test]
+fn voice_pool_overflow_steals_without_panic() {
+    let mut p = Project::empty();
+    let k = p.add_channel(|id| {
+        let mut c = Channel::synth(id, "pad", SynthPreset::Pad);
+        c.polyphony = MAX_POLYPHONY;
+        c
+    });
+    let k2 = p.add_channel(|id| {
+        let mut c = Channel::synth(id, "pad2", SynthPreset::Pad);
+        c.polyphony = MAX_POLYPHONY;
+        c
+    });
+    let k3 = p.add_channel(|id| {
+        let mut c = Channel::synth(id, "pad3", SynthPreset::Pad);
+        c.polyphony = MAX_POLYPHONY;
+        c
+    });
+    for ch in [k, k2, k3] {
+        for pitch in 30..90 {
+            p.patterns[0].notes.push(Note { channel: ch, pitch, start: 0, length: 384, velocity: 0.1 });
+        }
+    }
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
+    e.play();
+    render(&mut e, 1024);
+    assert!(e.active_voices() <= MAX_VOICES);
+}
+
+#[test]
+fn rapid_play_stop_no_leak_no_deadlock() {
+    let (mut engine, mut ctrl) = Engine::new(SR);
+    let p = Project::starter();
+    let song = compile(&p, PlayMode::Song, &SampleLibrary::default());
+    assert!(ctrl.send(Command::SetSong(Box::new(song))));
+    let audio = std::thread::spawn(move || {
+        let mut buf = vec![0.0f32; 256 * 2];
+        for _ in 0..4000 {
+            engine.render(&mut buf, 2);
+        }
+        engine
+    });
+    for i in 0..2000 {
+        ctrl.send(if i % 2 == 0 { Command::Play } else { Command::Stop });
+        if i % 100 == 0 {
+            let song = compile(&p, PlayMode::Song, &SampleLibrary::default());
+            ctrl.send(Command::SetSong(Box::new(song)));
+        }
+    }
+    ctrl.send(Command::Stop);
+    let mut engine = audio.join().unwrap();
+    let mut buf = vec![0.0f32; 256 * 2];
+    for _ in 0..1000 {
+        engine.render(&mut buf, 2);
+    }
+    assert_eq!(engine.active_voices(), 0, "all voices released after stop");
+    ctrl.collect_garbage();
+}
+
+#[test]
+fn ten_thousand_notes() {
+    let mut p = Project::empty();
+    let ch = p.add_channel(|id| Channel::synth(id, "hat", SynthPreset::ClosedHat));
+    let pat = &mut p.patterns[0];
+    for i in 0..10_000u32 {
+        pat.notes.push(Note { channel: ch, pitch: 60 + (i % 12) as u8, start: i * 12, length: 12, velocity: 0.5 });
+    }
+    let t = std::time::Instant::now();
+    let song = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+    assert_eq!(song.events.len(), 10_000);
+    let mut e = Engine::offline(SR, song);
+    e.play();
+    render(&mut e, SR as usize * 5);
+    assert!(e.active_voices() <= ch as usize * 8 + 8);
+    assert!(t.elapsed().as_secs() < 30);
+}
+
+#[test]
+fn loop_wraps_in_pattern_mode() {
+    let mut p = Project::empty();
+    let k = p.add_channel(|id| Channel::synth(id, "k", SynthPreset::Kick));
+    p.patterns[0].set_step(k, 0, Step { on: true, velocity: 1.0 });
+    p.bpm = 240.0; // bar = 1 s
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
+    e.play();
+    let out = left(&render(&mut e, SR as usize * 3));
+    for bar in 0..3 {
+        let at = bar * SR as usize;
+        assert!(out[at..at + 2000].iter().any(|v| v.abs() > 0.3), "kick at bar {bar}");
+    }
+}
+
+#[test]
+fn metronome_and_audition_and_preview_note() {
+    let (mut e, mut c) = Engine::new(SR);
+    c.send(Command::SetMetronome(true));
+    c.send(Command::Play);
+    let out = render(&mut e, 1000);
+    assert!(out.iter().any(|v| v.abs() > 0.1), "click audible");
+    c.send(Command::Stop);
+    c.send(Command::SetMetronome(false));
+    c.send(Command::Audition(Some(sine_sample(300.0, 0.5))));
+    render(&mut e, 64);
+    assert_eq!(e.active_voices(), 1);
+    c.send(Command::Audition(None));
+    render(&mut e, 64);
+    assert_eq!(e.active_voices(), 0);
+    assert_eq!(c.collect_garbage(), 1, "replaced sample returned to the UI thread");
+    // NoteOn on a channel index that does not exist is ignored.
+    c.send(Command::NoteOn { channel: 99, pitch: 60, velocity: 1.0, gate_secs: 0.1 });
+    render(&mut e, 64);
+}

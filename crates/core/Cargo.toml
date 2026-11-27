@@ -1,0 +1,18 @@
+[package]
+name = "beatloom-core"
+description = "Headless audio + sequencing core for Beatloom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["device"]
+device = ["dep:cpal"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+hound.workspace = true
+symphonia.workspace = true
+cpal = { workspace = true, optional = true }

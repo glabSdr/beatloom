@@ -1,0 +1,150 @@
+//! Top bar: file actions + transport.
+
+use beatloom_core::time::{bar_beat, clamp_bpm};
+use dioxus::prelude::*;
+
+use crate::files;
+use crate::state::{studio, Modal};
+use crate::ui::*;
+
+#[component]
+pub fn TopBar() -> Element {
+    let s = studio();
+    let mut ui = s.ui;
+    let (bpm, swing, master) = {
+        let p = s.project.read();
+        (p.bpm, p.swing, p.master_volume)
+    };
+    let song_mode = ui.read().song_mode;
+    let metronome = ui.read().metronome;
+    let dirty = ui.read().dirty;
+    let title = {
+        let ui = ui.read();
+        let name = ui
+            .project_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled".into());
+        format!("{name}{}", if dirty { " •" } else { "" })
+    };
+    let mut bpm_text = use_signal(|| format!("{bpm}"));
+    // Keep the text box in sync when the project changes elsewhere (load, AI).
+    use_effect(move || {
+        let b = s.project.read().bpm;
+        if bpm_text.peek().parse::<f64>().ok() != Some(b) {
+            bpm_text.set(format!("{b}"));
+        }
+    });
+    let commit_bpm = move |v: String| {
+        match v.trim().parse::<f64>() {
+            Ok(b) if b.is_finite() => {
+                let c = clamp_bpm(b);
+                s.edit(|p| p.bpm = c);
+                bpm_text.set(format!("{c}"));
+                if (c - b).abs() > f64::EPSILON {
+                    s.notify("BPM must be between 20 and 999", true);
+                }
+            }
+            _ => {
+                bpm_text.set(format!("{}", s.project.peek().bpm));
+                s.notify("BPM must be a number between 20 and 999", true);
+            }
+        }
+    };
+
+    rsx! {
+        header { class: "flex items-center gap-3 border-b bg-card px-3 py-2",
+            div { class: "flex items-center gap-2 pr-2",
+                div { class: "size-6 rounded-md bg-gradient-to-br from-primary to-accent" }
+                span { class: "font-semibold tracking-tight", "Beatloom" }
+                span { class: "text-xs text-muted-foreground max-w-48 truncate", title: "{title}", "{title}" }
+            }
+            div { class: "flex items-center gap-1",
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "New project (Ctrl+N)", onclick: move |_| files::new_project(s), "New" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Open project (Ctrl+O)", onclick: move |_| ui.write().modal = Modal::Open, "Open" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Save (Ctrl+S)", onclick: move |_| files::save(s), "Save" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Save as (Ctrl+Shift+S)", onclick: move |_| ui.write().modal = Modal::SaveAs, "Save as" }
+                Button { variant: ButtonVariant::Outline, size: ButtonSize::Sm, title: "Export WAV (Ctrl+E)", onclick: move |_| ui.write().modal = Modal::Export, "Export" }
+                Button { variant: ButtonVariant::Accent, size: ButtonSize::Sm, title: "Generate an arrangement with AI", onclick: move |_| ui.write().modal = Modal::Ai, "✦ AI" }
+            }
+            div { class: "flex-1" }
+            // Transport
+            div { class: "flex items-center gap-3 rounded-lg border bg-background/50 px-3 py-1",
+                PlayButton {}
+                div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
+                    button {
+                        class: if !song_mode { "px-2 py-1 bg-primary text-primary-foreground" } else { "px-2 py-1 hover:bg-secondary" },
+                        title: "Pattern mode: loop the current pattern (L)",
+                        onclick: move |_| ui.write().song_mode = false,
+                        "PAT"
+                    }
+                    button {
+                        class: if song_mode { "px-2 py-1 bg-primary text-primary-foreground" } else { "px-2 py-1 hover:bg-secondary" },
+                        title: "Song mode: play the playlist (L)",
+                        onclick: move |_| ui.write().song_mode = true,
+                        "SONG"
+                    }
+                }
+                Position {}
+                div { class: "flex items-center gap-1.5",
+                    Label { "BPM" }
+                    Input {
+                        class: "w-20 h-7 font-mono",
+                        r#type: "number",
+                        min: "20",
+                        max: "999",
+                        step: "1",
+                        value: bpm_text(),
+                        oninput: move |v: String| bpm_text.set(v),
+                        onchange: commit_bpm,
+                    }
+                }
+                div { class: "flex items-center gap-1.5 w-36",
+                    Label { "Swing" }
+                    Slider { min: 0.0, max: 100.0, step: 1.0, value: (swing * 100.0).round() as f64, title: "Swing {(swing * 100.0).round()}%",
+                        oninput: move |v: f64| s.edit(|p| p.swing = (v / 100.0) as f32) }
+                    span { class: "w-8 text-right font-mono text-xs text-muted-foreground", "{(swing * 100.0).round()}%" }
+                }
+                div { class: "flex items-center gap-1.5",
+                    Label { "Click" }
+                    Switch { checked: metronome, title: "Metronome (M)", onchange: move |v| ui.write().metronome = v }
+                }
+                div { class: "flex items-center gap-1.5 w-28",
+                    Label { "Main" }
+                    Slider { min: 0.0, max: 150.0, step: 1.0, value: (master * 100.0).round() as f64, title: "Main volume",
+                        oninput: move |v: f64| s.edit(|p| p.master_volume = (v / 100.0) as f32) }
+                }
+            }
+            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Icon, title: "Shortcuts & help (F1)", onclick: move |_| ui.write().modal = Modal::Help, "?" }
+        }
+    }
+}
+
+#[component]
+fn PlayButton() -> Element {
+    let s = studio();
+    let playing = s.transport.read().1;
+    rsx! {
+        Button {
+            variant: if playing { ButtonVariant::Destructive } else { ButtonVariant::Default },
+            size: ButtonSize::Sm,
+            class: "w-16 font-semibold",
+            title: "Play / stop (Space)",
+            onclick: move |_| s.toggle_play(),
+            if playing { "■ Stop" } else { "▶ Play" }
+        }
+    }
+}
+
+#[component]
+fn Position() -> Element {
+    let s = studio();
+    let (tick, _) = *s.transport.read();
+    let (bar, beat, six) = bar_beat(tick);
+    rsx! {
+        div { class: "font-mono text-sm tabular-nums rounded bg-black/40 px-2 py-0.5 text-primary", title: "bar : beat : step",
+            "{bar:>3}:{beat}:{six:02}"
+        }
+    }
+}

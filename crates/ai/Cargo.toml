@@ -1,0 +1,13 @@
+[package]
+name = "beatloom-ai"
+description = "AI arrangement generator for Beatloom (contract, validation, HTTP client)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+beatloom-core = { path = "../core", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true

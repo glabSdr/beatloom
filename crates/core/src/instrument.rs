@@ -1,0 +1,179 @@
+//! The `Instrument` trait, per-voice state, and the sampler instrument.
+//!
+//! Everything here runs on the audio thread: no allocation, no locks.
+
+use std::sync::Arc;
+
+use crate::envelope::{Adsr, EnvState};
+use crate::model::SynthParams;
+use crate::sample::SampleData;
+use crate::synth::SynthInstrument;
+use crate::time::ROOT_PITCH;
+
+/// Parameters for starting a note.
+#[derive(Clone, Copy, Debug)]
+pub struct NoteCtx {
+    pub pitch: u8,
+    pub velocity: f32,
+    pub sample_rate: f32,
+    /// Channel pitch shift, semitones.
+    pub transpose: f32,
+    pub adsr: Adsr,
+    /// Deterministic noise seed.
+    pub seed: u32,
+}
+
+/// Plain-data voice state shared by all instruments (fixed size, `Copy`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VoiceState {
+    pub env: EnvState,
+    pub sr: f32,
+    pub vel: f32,
+    /// Sampler read position (frames) and increment.
+    pub pos: f64,
+    pub rate: f64,
+    /// Oscillator phases 0..1.
+    pub phase: [f32; 4],
+    pub freq: f32,
+    pub freq_end: f32,
+    pub pitch_coef: f32,
+    pub amp: f32,
+    pub amp_coef: f32,
+    pub amp2: f32,
+    pub amp2_coef: f32,
+    pub filt: [f32; 4],
+    pub rng: u32,
+    pub t: u32,
+    pub params: SynthParams,
+}
+
+/// A sound source. Implementations must be real-time safe.
+pub trait Instrument: Send + Sync {
+    /// Initialise `v` for a new note.
+    fn start(&self, v: &mut VoiceState, ctx: &NoteCtx);
+    /// Render one stereo frame into `out`. Returns `false` once the voice is finished.
+    fn next(&self, v: &mut VoiceState, out: &mut [f32; 2]) -> bool;
+}
+
+/// Equal-tempered ratio for a semitone offset.
+#[inline]
+pub fn semitone_ratio(semis: f64) -> f64 {
+    (semis / 12.0).exp2()
+}
+
+/// Plays an in-memory sample, pitch-shifted by resampling (linear interpolation).
+#[derive(Clone, Debug)]
+pub struct Sampler {
+    pub sample: Arc<SampleData>,
+}
+
+impl Instrument for Sampler {
+    fn start(&self, v: &mut VoiceState, ctx: &NoteCtx) {
+        let semis = ctx.pitch as f64 - ROOT_PITCH as f64 + ctx.transpose as f64;
+        v.pos = 0.0;
+        v.rate = semitone_ratio(semis) * self.sample.sample_rate as f64 / ctx.sample_rate.max(1.0) as f64;
+        v.vel = ctx.velocity;
+        v.sr = ctx.sample_rate;
+        v.env.start(&ctx.adsr, ctx.sample_rate);
+    }
+
+    #[inline]
+    fn next(&self, v: &mut VoiceState, out: &mut [f32; 2]) -> bool {
+        let frames = self.sample.frames();
+        let i = v.pos as usize;
+        if i >= frames || v.env.is_done() {
+            return false;
+        }
+        let frac = (v.pos - i as f64) as f32;
+        let (l0, r0) = self.sample.frame(i);
+        let (l1, r1) = if i + 1 < frames { self.sample.frame(i + 1) } else { (0.0, 0.0) };
+        let g = v.env.next() * v.vel;
+        out[0] = (l0 + (l1 - l0) * frac) * g;
+        out[1] = (r0 + (r1 - r0) * frac) * g;
+        v.pos += v.rate;
+        true
+    }
+}
+
+/// Instrument storage used by the engine (enum dispatch, no boxing).
+#[derive(Clone, Debug)]
+pub enum InstrumentSlot {
+    Sampler(Sampler),
+    Synth(SynthInstrument),
+    /// Missing sample or unloadable: produces nothing.
+    Silent,
+}
+
+impl InstrumentSlot {
+    pub fn is_silent(&self) -> bool {
+        matches!(self, InstrumentSlot::Silent)
+    }
+}
+
+impl Instrument for InstrumentSlot {
+    #[inline]
+    fn start(&self, v: &mut VoiceState, ctx: &NoteCtx) {
+        match self {
+            InstrumentSlot::Sampler(s) => s.start(v, ctx),
+            InstrumentSlot::Synth(s) => s.start(v, ctx),
+            InstrumentSlot::Silent => {}
+        }
+    }
+
+    #[inline]
+    fn next(&self, v: &mut VoiceState, out: &mut [f32; 2]) -> bool {
+        match self {
+            InstrumentSlot::Sampler(s) => s.next(v, out),
+            InstrumentSlot::Synth(s) => s.next(v, out),
+            InstrumentSlot::Silent => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(pitch: u8, transpose: f32, sr: f32) -> NoteCtx {
+        NoteCtx { pitch, velocity: 1.0, sample_rate: sr, transpose, adsr: Adsr { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.0 }, seed: 1 }
+    }
+
+    fn run(s: &Sampler, c: NoteCtx) -> Vec<f32> {
+        let mut v = VoiceState::default();
+        s.start(&mut v, &c);
+        let mut out = Vec::new();
+        let mut f = [0.0; 2];
+        while s.next(&mut v, &mut f) {
+            out.push(f[0]);
+            assert!(out.len() < 10_000_000);
+        }
+        out
+    }
+
+    #[test]
+    fn octave_up_is_twice_as_fast() {
+        let data: Vec<f32> = (0..44_100).map(|i| (i as f32 * 0.1).sin()).collect();
+        let s = Sampler { sample: Arc::new(SampleData::mono(data, 44_100)) };
+        let base = run(&s, ctx(60, 0.0, 44_100.0));
+        let up = run(&s, ctx(60, 12.0, 44_100.0));
+        assert_eq!(base.len(), 44_100);
+        assert!((up.len() as i64 - 22_050).abs() <= 1, "len {}", up.len());
+        // Note pitch works the same way as channel transpose.
+        assert_eq!(run(&s, ctx(72, 0.0, 44_100.0)).len(), up.len());
+    }
+
+    #[test]
+    fn device_rate_differs_from_file_rate() {
+        let s = Sampler { sample: Arc::new(SampleData::mono(vec![0.5; 11_025], 22_050)) };
+        // 0.5 s file at 48 kHz output → 24 000 frames.
+        let out = run(&s, ctx(60, 0.0, 48_000.0));
+        assert!((out.len() as i64 - 24_000).abs() <= 2);
+    }
+
+    #[test]
+    fn extreme_pitch_does_not_hang() {
+        let s = Sampler { sample: Arc::new(SampleData::mono(vec![0.1; 1000], 44_100)) };
+        assert!(!run(&s, ctx(119, 48.0, 44_100.0)).is_empty());
+        assert!(run(&s, ctx(12, -48.0, 44_100.0)).len() > 1000);
+    }
+}

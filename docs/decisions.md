@@ -1,0 +1,23 @@
+# Decisions & deviations
+
+- **SPSC queue is hand-written** (`core::spsc`), so no crate is needed.
+- **Freeing objects off the audio thread.** The audio thread never frees anything. Replaced songs and samples go back to the UI thread on a second SPSC "garbage" queue. If that queue is ever full, the object is leaked with `mem::forget` instead of being dropped on the audio thread.
+- **cpal is behind the `device` feature** of `beatloom-core`. The feature is on by default. With it off, `core` builds on machines without ALSA headers, for example in CI, and the app falls back to the "no audio device" path.
+- **symphonia 0.5** instead of 0.6. 0.5 has a stable, widely used API, and both versions cover the formats we need.
+- **ureq 2** instead of 3. The API is simpler, it is blocking, and it has fewer transitive dependencies.
+- **rust-ui components are adapted, not copied byte for byte.** The upstream files use the `tw_merge` crate to merge classes. We replaced it with a 5-line `cn()` helper so we don't add a dependency. Components that only kept internal state (Switch) gained callback props so the parent can control them.
+- **Tailwind CSS is compiled ahead of time.** We run it with the official standalone CLI, `tailwindcss` v4, and commit the output (`crates/app/assets/tailwind.css`). The CSS is embedded with `include_str!`, so `cargo run` needs neither Node nor the `dx` CLI.
+- **Golden tests are cross-platform tolerant.** Each golden file stores per-16th RMS values rounded to 1e-4, which tolerates last-ulp `libm` differences between operating systems. Bit-exact determinism is asserted *within* one build by rendering twice and comparing bytes.
+- **Master soft clipper.** Output above 0.8 is saturated smoothly towards ±1 with a rational curve built from pure arithmetic, which keeps renders deterministic. Below 0.8 the signal is untouched. Default channel volume is 0.7 and main volume is 0.8 to leave headroom.
+- **Voice handling.**
+  - **Choke** stops the other voices in the group *instantly* (hard cut), as the acceptance criterion requires.
+  - **Polyphony overflow, Stop and stealing** use a 64-sample fade to avoid clicks.
+  - **The voice pool** is a fixed 128 voices, allocated once.
+- **Step triggers.** Sampler channels play to the end of the sample, drum synths decay on their own envelope, and melodic synths gate for one step.
+- **AI.**
+  - **Contract strictness.** Unknown *extra* JSON fields are ignored. Every listed rule is enforced, and all violations are reported at once.
+  - **Refusal fallback.** For current Claude models the Anthropic request enables the server-side refusal fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`).
+  - **API version.** Requests send `anthropic-version: 2026-10-21` and never send sampling parameters.
+  - **Refusals and truncation.** A `refusal` or `max_tokens` stop reason becomes a readable error.
+- **Settings and file paths.** There is no native file dialog crate, so paths are typed into text fields (see assumptions §14). User settings are plain JSON in the platform config directory and need no dependency.
+- **The UI timer and background work use `std::thread`** (`app/src/asyncx.rs`). This avoids adding tokio or futures as direct dependencies.

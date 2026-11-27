@@ -1,0 +1,272 @@
+//! Project → `CompiledSong`: a flat, sorted event list plus per-channel runtime data
+//! that the realtime engine can play without touching the project model.
+
+use crate::envelope::Adsr;
+use crate::instrument::{InstrumentSlot, Sampler};
+use crate::library::SampleLibrary;
+use crate::model::{ChannelKind, Pattern, PatternId, Project};
+use crate::synth::SynthInstrument;
+use crate::time::{clamp_bpm, swing_offset, ROOT_PITCH, TICKS_PER_BAR};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlayMode {
+    /// Loop one pattern.
+    Pattern(PatternId),
+    /// Play the playlist arrangement (looping the loop region or the whole song).
+    Song,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Event {
+    /// Absolute position in ticks (fractional because of swing).
+    pub tick: f64,
+    /// Index into `CompiledSong::channels`.
+    pub channel: u16,
+    pub pitch: u8,
+    pub velocity: f32,
+    /// Gate length in ticks; `<= 0` means one-shot (play until the sound ends).
+    pub gate: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChannelRt {
+    pub instrument: InstrumentSlot,
+    pub gain_l: f32,
+    pub gain_r: f32,
+    pub choke_group: u8,
+    pub polyphony: u8,
+    pub adsr: Adsr,
+    pub transpose: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct CompiledSong {
+    pub events: Vec<Event>,
+    pub bpm: f64,
+    pub channels: Vec<ChannelRt>,
+    pub master: f32,
+    /// Where `Play` starts.
+    pub start_tick: f64,
+    pub loop_start: f64,
+    pub loop_end: f64,
+    pub looping: bool,
+    /// Total length (end of arrangement / pattern) in ticks.
+    pub length_ticks: f64,
+}
+
+impl CompiledSong {
+    pub fn silent(bpm: f64) -> Self {
+        CompiledSong {
+            events: Vec::new(),
+            bpm: clamp_bpm(bpm),
+            channels: Vec::new(),
+            master: 1.0,
+            start_tick: 0.0,
+            loop_start: 0.0,
+            loop_end: TICKS_PER_BAR as f64,
+            looping: true,
+            length_ticks: TICKS_PER_BAR as f64,
+        }
+    }
+}
+
+/// Simple balance law: centre = unity on both sides.
+pub fn pan_gains(volume: f32, pan: f32) -> (f32, f32) {
+    let p = pan.clamp(-1.0, 1.0);
+    (volume * (1.0 - p).min(1.0), volume * (1.0 + p).min(1.0))
+}
+
+fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
+    let any_solo = project.channels.iter().any(|c| c.solo);
+    project
+        .channels
+        .iter()
+        .map(|c| {
+            let instrument = match &c.kind {
+                ChannelKind::Synth { preset, params } => InstrumentSlot::Synth(SynthInstrument { preset: *preset, params: *params }),
+                ChannelKind::Sampler { path } => match (c.missing, lib.get(path)) {
+                    (false, Some(sample)) => InstrumentSlot::Sampler(Sampler { sample }),
+                    _ => InstrumentSlot::Silent,
+                },
+            };
+            let audible = !c.mute && (!any_solo || c.solo);
+            let (gain_l, gain_r) = if audible { pan_gains(c.volume, c.pan) } else { (0.0, 0.0) };
+            ChannelRt { instrument, gain_l, gain_r, choke_group: c.choke_group, polyphony: c.polyphony.max(1), adsr: c.adsr, transpose: c.pitch }
+        })
+        .collect()
+}
+
+/// Events of one pattern relative to its start (unsorted).
+fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
+    let step_ticks = pat.step_ticks();
+    for (idx, ch) in project.channels.iter().enumerate() {
+        let one_shot = match &ch.kind {
+            ChannelKind::Sampler { .. } => true,
+            ChannelKind::Synth { preset, .. } => preset.is_drum(),
+        };
+        let gate = if one_shot { 0.0 } else { step_ticks as f32 };
+        if let Some(steps) = pat.steps.get(&ch.id) {
+            for (i, s) in steps.iter().enumerate().take(pat.length_steps as usize) {
+                if s.on && s.velocity > 0.0 {
+                    let t = i as u32 * step_ticks;
+                    out.push(Event { tick: t as f64 + swing_offset(t, project.swing), channel: idx as u16, pitch: ROOT_PITCH, velocity: s.velocity, gate });
+                }
+            }
+        }
+    }
+    let index_of = |id| project.channels.iter().position(|c| c.id == id);
+    for n in &pat.notes {
+        if let Some(idx) = index_of(n.channel) {
+            if n.velocity > 0.0 {
+                out.push(Event {
+                    tick: n.start as f64 + swing_offset(n.start, project.swing),
+                    channel: idx as u16,
+                    pitch: n.pitch,
+                    velocity: n.velocity,
+                    gate: n.length.max(1) as f32,
+                });
+            }
+        }
+    }
+}
+
+fn sort_events(ev: &mut [Event]) {
+    ev.sort_by(|a, b| a.tick.total_cmp(&b.tick).then(a.channel.cmp(&b.channel)).then(a.pitch.cmp(&b.pitch)));
+}
+
+/// Compile for live playback.
+pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> CompiledSong {
+    let channels = channel_runtime(project, lib);
+    let mut song = CompiledSong { channels, master: project.master_volume, ..CompiledSong::silent(project.bpm) };
+    match mode {
+        PlayMode::Pattern(id) => {
+            let Some(pat) = project.pattern(id).or(project.patterns.first()) else { return song };
+            pattern_events(project, pat, &mut song.events);
+            let len = (pat.bars() * TICKS_PER_BAR) as f64;
+            song.loop_end = len;
+            song.length_ticks = len;
+        }
+        PlayMode::Song => {
+            arrangement_events(project, &mut song.events);
+            let bars = project.song_bars().max(1);
+            song.length_ticks = (bars * TICKS_PER_BAR) as f64;
+            song.loop_end = song.length_ticks;
+            if let Some(r) = project.playlist.loop_region {
+                if r.end_bar > r.start_bar {
+                    song.loop_start = (r.start_bar * TICKS_PER_BAR) as f64;
+                    song.loop_end = (r.end_bar * TICKS_PER_BAR) as f64;
+                    song.start_tick = song.loop_start;
+                }
+            }
+        }
+    }
+    sort_events(&mut song.events);
+    song
+}
+
+fn arrangement_events(project: &Project, out: &mut Vec<Event>) {
+    let mut scratch = Vec::new();
+    for clip in &project.playlist.clips {
+        let Some(pat) = project.pattern(clip.pattern) else { continue };
+        scratch.clear();
+        pattern_events(project, pat, &mut scratch);
+        let bars = pat.bars();
+        for r in 0..clip.repeat.max(1) {
+            let offset = ((clip.start_bar + r * bars) * TICKS_PER_BAR) as f64;
+            out.extend(scratch.iter().map(|e| Event { tick: e.tick + offset, ..*e }));
+        }
+    }
+}
+
+/// Compile for offline export: never loops.
+///
+/// * playlist has clips → whole arrangement,
+/// * else → `fallback_pattern` (or the first pattern) once,
+/// * a pattern with nothing in it still yields one bar of silence.
+pub fn compile_for_export(project: &Project, fallback_pattern: Option<PatternId>, lib: &SampleLibrary) -> CompiledSong {
+    let mut song = if project.playlist.clips.is_empty() {
+        compile(project, PlayMode::Pattern(fallback_pattern.unwrap_or(0)), lib)
+    } else {
+        let mut s = compile(project, PlayMode::Song, lib);
+        s.start_tick = 0.0;
+        s.loop_start = 0.0;
+        s.loop_end = s.length_ticks;
+        s
+    };
+    song.looping = false;
+    song
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Channel, Clip, Note, Step, SynthPreset};
+
+    fn proj() -> Project {
+        let mut p = Project::empty();
+        let k = p.add_channel(|id| Channel::synth(id, "k", SynthPreset::Kick));
+        let b = p.add_channel(|id| Channel::synth(id, "b", SynthPreset::Bass));
+        let pat = &mut p.patterns[0];
+        pat.set_step(k, 0, Step { on: true, velocity: 1.0 });
+        pat.set_step(k, 1, Step { on: true, velocity: 1.0 });
+        pat.notes.push(Note { channel: b, pitch: 40, start: 0, length: 48, velocity: 0.5 });
+        p
+    }
+
+    #[test]
+    fn pattern_mode_events_sorted_with_gates() {
+        let p = proj();
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        assert_eq!(s.events.len(), 3);
+        assert_eq!(s.loop_end, 384.0);
+        assert!(s.looping);
+        assert_eq!(s.events[0].tick, 0.0);
+        assert_eq!(s.events[0].gate, 0.0, "kick is one-shot");
+        assert_eq!(s.events[1].gate, 48.0, "bass note gate = length");
+        assert_eq!(s.events[2].tick, 24.0);
+    }
+
+    #[test]
+    fn swing_delays_offbeat_steps() {
+        let mut p = proj();
+        p.swing = 1.0;
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        assert_eq!(s.events[2].tick, 36.0);
+    }
+
+    #[test]
+    fn song_mode_repeats_clips_and_loop_region() {
+        let mut p = proj();
+        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 2, repeat: 3 });
+        let s = compile(&p, PlayMode::Song, &SampleLibrary::default());
+        assert_eq!(s.events.len(), 9);
+        assert_eq!(s.length_ticks, 5.0 * 384.0);
+        assert_eq!(s.events[0].tick, 768.0);
+        p.playlist.loop_region = Some(crate::model::LoopRegion { start_bar: 3, end_bar: 4 });
+        let s = compile(&p, PlayMode::Song, &SampleLibrary::default());
+        assert_eq!((s.loop_start, s.loop_end, s.start_tick), (1152.0, 1536.0, 1152.0));
+    }
+
+    #[test]
+    fn mute_solo_and_missing() {
+        let mut p = proj();
+        p.add_channel(|id| Channel::sampler(id, "s", "nowhere.wav"));
+        p.channels[0].solo = true;
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        assert!(s.channels[0].gain_l > 0.0);
+        assert_eq!(s.channels[1].gain_l, 0.0, "non-solo silenced");
+        assert!(s.channels[2].instrument.is_silent());
+    }
+
+    #[test]
+    fn empty_project_compiles() {
+        let p = Project::empty();
+        let s = compile_for_export(&p, None, &SampleLibrary::default());
+        assert!(s.events.is_empty());
+        assert_eq!(s.length_ticks, 384.0);
+        let mut p = Project::empty();
+        p.patterns.clear();
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        assert!(s.events.is_empty());
+    }
+}

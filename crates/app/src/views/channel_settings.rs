@@ -1,0 +1,135 @@
+//! Right-hand panel: settings of the selected channel.
+
+use beatloom_core::model::{ChannelKind, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
+use dioxus::prelude::*;
+
+use crate::state::studio;
+use crate::ui::*;
+
+#[component]
+fn Param(label: String, value: f64, min: f64, max: f64, step: f64, unit: String, oninput: EventHandler<f64>) -> Element {
+    let shown = if step < 1.0 { format!("{value:.2}") } else { format!("{value:.0}") };
+    rsx! {
+        div { class: "flex flex-col gap-0.5",
+            div { class: "flex justify-between",
+                Label { "{label}" }
+                span { class: "font-mono text-[11px] text-muted-foreground", "{shown}{unit}" }
+            }
+            Slider { min, max, step, value, oninput: move |v| oninput.call(v) }
+        }
+    }
+}
+
+#[component]
+pub fn ChannelSettings() -> Element {
+    let s = studio();
+    let mut ui = s.ui;
+    let Some(id) = s.selected_channel() else {
+        return rsx! { aside { class: "w-64 border-l bg-card/50 p-3 text-sm text-muted-foreground", "No channel selected." } };
+    };
+    let Some(ch) = s.project.read().channel(id).cloned() else { return rsx! {} };
+    let edit = move |f: Box<dyn FnOnce(&mut beatloom_core::Channel)>| s.edit(move |p| if let Some(c) = p.channel_mut(id) { f(c) });
+
+    let kind_block = match ch.kind.clone() {
+        ChannelKind::Synth { preset, params } => {
+            let options: Vec<(String, String)> = SynthPreset::ALL.iter().map(|p| (p.id().to_string(), p.label().to_string())).collect();
+            let set_params = move |f: Box<dyn FnOnce(&mut SynthParams)>| {
+                s.edit(move |p| if let Some(c) = p.channel_mut(id) { if let ChannelKind::Synth { params, .. } = &mut c.kind { f(params) } })
+            };
+            rsx! {
+                Label { "Synth preset" }
+                Select { value: preset.id().to_string(), options,
+                    onchange: move |v: String| if let Some(np) = SynthPreset::from_id(&v) {
+                        edit(Box::new(move |c| { c.kind = ChannelKind::Synth { preset: np, params: SynthParams::default() }; c.adsr = np.default_adsr(); }))
+                    } }
+                Param { label: "Tune", value: params.tune as f64, min: -24.0, max: 24.0, step: 1.0, unit: " st",
+                    oninput: move |v: f64| set_params(Box::new(move |p| p.tune = v as f32)) }
+                Param { label: "Decay", value: params.decay as f64, min: 0.0, max: 1.0, step: 0.01, unit: "",
+                    oninput: move |v: f64| set_params(Box::new(move |p| p.decay = v as f32)) }
+                Param { label: "Tone", value: params.tone as f64, min: 0.0, max: 1.0, step: 0.01, unit: "",
+                    oninput: move |v: f64| set_params(Box::new(move |p| p.tone = v as f32)) }
+            }
+        }
+        ChannelKind::Sampler { path } => {
+            let shown = if path.is_empty() { "— no sample —".to_string() } else { path.clone() };
+            let path2 = path.clone();
+            rsx! {
+                Label { "Sample" }
+                div { class: "flex items-center gap-1",
+                    span { class: "truncate text-xs font-mono select-text", title: "{shown}", "{shown}" }
+                    if ch.missing { Badge { variant: BadgeVariant::Destructive, "missing" } }
+                }
+                if !path.is_empty() {
+                    Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Try loading the file again",
+                        onclick: move |_| {
+                            let mut lib = s.library;
+                            lib.write().forget(&path2);
+                            let mut p = s.project.peek().clone();
+                            let w = lib.write().resolve_project(&mut p);
+                            let mut proj = s.project;
+                            proj.set(p);
+                            if w.is_empty() { s.notify("Samples reloaded", false) } else { s.notify(w.join("; "), true) }
+                        },
+                        "Reload"
+                    }
+                }
+                p { class: "text-[11px] text-muted-foreground", "Pick a file in the browser and press “→ Selected” to assign it." }
+            }
+        }
+    };
+
+    rsx! {
+        aside { class: "w-64 shrink-0 overflow-y-auto border-l bg-card/50 p-3 flex flex-col gap-3",
+            div { class: "flex flex-col gap-1",
+                Label { "Channel" }
+                Input { value: ch.name.clone(), onchange: move |v: String| { let v = v.trim().to_string(); if !v.is_empty() { edit(Box::new(move |c| c.name = v)) } } }
+            }
+            div { class: "flex flex-col gap-2 rounded-md border p-2", {kind_block} }
+            div { class: "flex flex-col gap-2 rounded-md border p-2",
+                Param { label: "Pitch", value: ch.pitch as f64, min: -24.0, max: 24.0, step: 1.0, unit: " st",
+                    oninput: move |v: f64| edit(Box::new(move |c| c.pitch = v as f32)) }
+                Param { label: "Attack", value: ch.adsr.attack as f64, min: 0.0, max: 2.0, step: 0.001, unit: " s",
+                    oninput: move |v: f64| edit(Box::new(move |c| c.adsr.attack = v as f32)) }
+                Param { label: "Decay", value: ch.adsr.decay as f64, min: 0.0, max: 2.0, step: 0.001, unit: " s",
+                    oninput: move |v: f64| edit(Box::new(move |c| c.adsr.decay = v as f32)) }
+                Param { label: "Sustain", value: ch.adsr.sustain as f64, min: 0.0, max: 1.0, step: 0.01, unit: "",
+                    oninput: move |v: f64| edit(Box::new(move |c| c.adsr.sustain = v as f32)) }
+                Param { label: "Release", value: ch.adsr.release as f64, min: 0.0, max: 4.0, step: 0.001, unit: " s",
+                    oninput: move |v: f64| edit(Box::new(move |c| c.adsr.release = v as f32)) }
+            }
+            div { class: "grid grid-cols-2 gap-2",
+                div { class: "flex flex-col gap-1",
+                    Label { "Choke group" }
+                    Select {
+                        value: ch.choke_group.to_string(),
+                        options: (0..=MAX_CHOKE_GROUP).map(|g| (g.to_string(), if g == 0 { "None".to_string() } else { format!("Group {g}") })).collect::<Vec<_>>(),
+                        onchange: move |v: String| if let Ok(g) = v.parse::<u8>() { edit(Box::new(move |c| c.choke_group = g)) },
+                    }
+                }
+                div { class: "flex flex-col gap-1",
+                    Label { "Polyphony" }
+                    Select {
+                        value: ch.polyphony.to_string(),
+                        options: [1u8, 2, 4, 6, 8, 12, 16, 24, 32, MAX_POLYPHONY].iter().map(|g| (g.to_string(), g.to_string())).collect::<Vec<_>>(),
+                        onchange: move |v: String| if let Ok(g) = v.parse::<u8>() { edit(Box::new(move |c| c.polyphony = g)) },
+                    }
+                }
+            }
+            div { class: "flex gap-2 pt-1",
+                Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Preview C4",
+                    onclick: move |_| s.preview_note(id, 60), "▶ Preview" }
+                Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Duplicate channel",
+                    onclick: move |_| {
+                        let mut nid = 0;
+                        s.edit(|p| if let Some(c) = p.channel(id).cloned() {
+                            let name = p.unique_channel_name(&c.name);
+                            nid = p.add_channel(|_| beatloom_core::Channel { name, ..c });
+                        });
+                        ui.write().channel = Some(nid);
+                    }, "Duplicate" }
+                Button { variant: ButtonVariant::Destructive, size: ButtonSize::Xs, title: "Delete channel and its steps/notes",
+                    onclick: move |_| { s.edit(|p| p.remove_channel(id)); ui.write().channel = None; }, "Delete" }
+            }
+        }
+    }
+}

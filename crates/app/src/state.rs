@@ -1,0 +1,240 @@
+//! Application state shared through Dioxus context.
+
+use std::path::PathBuf;
+
+use beatloom_core::engine::Command;
+use beatloom_core::model::{ChannelId, PatternId, Project};
+use beatloom_core::{compile, AudioOutput, Controller, PlayMode, SampleLibrary};
+use dioxus::prelude::*;
+
+use crate::settings::Settings;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum View {
+    Rack,
+    PianoRoll,
+    Playlist,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Modal {
+    None,
+    Open,
+    SaveAs,
+    Export,
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    Ai,
+    Help,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct UiState {
+    pub view: View,
+    pub pattern: PatternId,
+    pub channel: Option<ChannelId>,
+    pub song_mode: bool,
+    pub metronome: bool,
+    /// Piano-roll snap in ticks (24 = 1/16).
+    pub snap: u32,
+    pub new_note_velocity: f32,
+    pub selected_clip: Option<usize>,
+    pub modal: Modal,
+    pub project_path: Option<PathBuf>,
+    pub dirty: bool,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        UiState {
+            view: View::Rack,
+            pattern: 1,
+            channel: None,
+            song_mode: false,
+            metronome: false,
+            snap: 24,
+            new_note_velocity: 0.8,
+            selected_clip: None,
+            modal: Modal::None,
+            project_path: None,
+            dirty: false,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub serial: u64,
+}
+
+/// Audio connection: real device or none ("no audio device"). UI always works.
+pub struct AudioBridge {
+    output: Option<AudioOutput>,
+    pub status: String,
+    pub ok: bool,
+}
+
+impl AudioBridge {
+    /// Open `device` (or the system default). If the named device is gone, fall back to the default.
+    pub fn open(device: Option<String>) -> Self {
+        let named = device.as_deref().map(|d| (d, beatloom_core::open_audio_output_named(Some(d))));
+        let (result, note) = match named {
+            Some((_, Ok(o))) => (Ok(o), String::new()),
+            Some((d, Err(e))) => {
+                eprintln!("audio: {e}");
+                (beatloom_core::open_audio_output(), format!(" (\"{d}\" unavailable, using default)"))
+            }
+            None => (beatloom_core::open_audio_output(), String::new()),
+        };
+        match result {
+            Ok(o) => {
+                let status = format!("{} · {} Hz{note}", o.device_name, o.sample_rate);
+                AudioBridge { output: Some(o), status, ok: true }
+            }
+            Err(e) => {
+                eprintln!("audio: {e}");
+                AudioBridge { output: None, status: "playback unavailable — editing and WAV export still work".into(), ok: false }
+            }
+        }
+    }
+
+    /// Close the current stream (releases the device).
+    pub fn close(&mut self) {
+        self.output = None;
+    }
+
+    fn ctrl(&mut self) -> Option<&mut Controller> {
+        self.output.as_mut().map(|o| &mut o.controller)
+    }
+
+    pub fn send(&mut self, cmd: Command) {
+        if let Some(c) = self.ctrl() {
+            c.send(cmd);
+        }
+    }
+
+    pub fn collect_garbage(&mut self) {
+        if let Some(c) = self.ctrl() {
+            c.collect_garbage();
+        }
+    }
+
+    pub fn playhead(&self) -> Option<(f64, bool)> {
+        self.output.as_ref().map(|o| {
+            let s = &o.controller.shared;
+            (s.playhead(), s.playing.load(std::sync::atomic::Ordering::Relaxed))
+        })
+    }
+}
+
+/// All app-wide signals (Copy handle).
+#[derive(Clone, Copy)]
+pub struct Studio {
+    pub project: Signal<Project>,
+    pub ui: Signal<UiState>,
+    pub audio: Signal<AudioBridge>,
+    pub library: Signal<SampleLibrary>,
+    pub settings: Signal<Settings>,
+    pub toast: Signal<Toast>,
+    /// (playhead ticks, playing) — updated ~30 Hz.
+    pub transport: Signal<(f64, bool)>,
+}
+
+pub fn studio() -> Studio {
+    use_context::<Studio>()
+}
+
+impl Studio {
+    pub fn notify(mut self, text: impl Into<String>, error: bool) {
+        let serial = self.toast.peek().serial + 1;
+        self.toast.set(Toast { text: text.into(), error, serial });
+    }
+
+    /// Mutate the project and mark it dirty.
+    pub fn edit(mut self, f: impl FnOnce(&mut Project)) {
+        f(&mut self.project.write());
+        if !self.ui.peek().dirty {
+            self.ui.write().dirty = true;
+        }
+    }
+
+    pub fn play_mode(&self) -> PlayMode {
+        let ui = self.ui.peek();
+        if ui.song_mode {
+            PlayMode::Song
+        } else {
+            PlayMode::Pattern(ui.pattern)
+        }
+    }
+
+    /// Recompile and push the song to the audio thread.
+    pub fn sync_engine(mut self) {
+        let song = compile(&self.project.read(), self.play_mode(), &self.library.read());
+        self.audio.write().send(Command::SetSong(Box::new(song)));
+    }
+
+    /// Switch the output device (`None` = system default) and restore the engine state.
+    pub fn switch_output(mut self, device: Option<String>) {
+        self.stop();
+        self.audio.write().close();
+        let bridge = AudioBridge::open(device.clone());
+        let ok = bridge.ok;
+        let status = bridge.status.clone();
+        self.audio.set(bridge);
+        {
+            let mut st = self.settings.write();
+            st.output_device = device;
+            st.save();
+        }
+        self.sync_engine();
+        let metronome = self.ui.peek().metronome;
+        self.audio.write().send(Command::SetMetronome(metronome));
+        self.transport.set((0.0, false));
+        self.notify(if ok { format!("Audio output: {status}") } else { "Could not open the audio output".to_string() }, !ok);
+    }
+
+    pub fn toggle_play(mut self) {
+        let playing = self.transport.peek().1;
+        let mut a = self.audio.write();
+        if playing {
+            a.send(Command::Stop);
+        } else {
+            a.send(Command::Play);
+        }
+        drop(a);
+        let mut t = self.transport.write();
+        t.1 = !playing;
+    }
+
+    pub fn stop(mut self) {
+        self.audio.write().send(Command::Stop);
+        self.transport.write().1 = false;
+    }
+
+    /// Short preview of a channel note (step click, piano key).
+    pub fn preview_note(mut self, channel: ChannelId, pitch: u8) {
+        let idx = self.project.peek().channels.iter().position(|c| c.id == channel);
+        if let Some(i) = idx {
+            if !self.transport.peek().1 {
+                self.audio.write().send(Command::NoteOn { channel: i as u16, pitch, velocity: 0.8, gate_secs: 0.25 });
+            }
+        }
+    }
+
+    pub fn selected_channel(&self) -> Option<ChannelId> {
+        let ui = self.ui.read();
+        let p = self.project.read();
+        ui.channel.filter(|id| p.channel(*id).is_some()).or(p.channels.first().map(|c| c.id))
+    }
+
+    pub fn current_pattern(&self) -> PatternId {
+        let ui = self.ui.read();
+        let p = self.project.read();
+        if p.pattern(ui.pattern).is_some() {
+            ui.pattern
+        } else {
+            p.patterns.first().map(|p| p.id).unwrap_or(1)
+        }
+    }
+}

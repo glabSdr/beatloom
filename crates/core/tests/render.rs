@@ -1,0 +1,179 @@
+//! M2: sequencer + offline render tests (acceptance criteria, determinism, golden files, edge cases).
+
+use beatloom_core::model::*;
+use beatloom_core::render::{export_wav, render_project, wav_bytes, BitDepth, EXPORT_SAMPLE_RATE};
+use beatloom_core::sample::decode_file;
+use beatloom_core::SampleLibrary;
+
+fn tmpdir(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("beatloom-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn four_bar_project(bpm: f64) -> Project {
+    let mut p = Project::starter();
+    p.bpm = bpm;
+    p.playlist.clips = vec![Clip { pattern: 1, track: 0, start_bar: 0, repeat: 4 }];
+    p
+}
+
+#[test]
+fn acceptance_four_bars_at_128_bpm_duration() {
+    let p = four_bar_project(128.0);
+    let path = tmpdir("accept").join("four_bars.wav");
+    let secs = export_wav(&p, None, &SampleLibrary::default(), &path, BitDepth::Sixteen, &|_| {}, None).unwrap();
+    let expected = 4.0 * 4.0 * 60.0 / 128.0;
+    assert!((secs - expected).abs() <= 0.010, "{secs} vs {expected}");
+    let r = hound::WavReader::open(&path).unwrap();
+    assert_eq!(r.spec().sample_rate, 44_100);
+    assert_eq!(r.spec().bits_per_sample, 16);
+    let dur = r.duration() as f64 / 44_100.0;
+    assert!((dur - expected).abs() <= 0.010, "file duration {dur}");
+}
+
+#[test]
+fn export_24_bit_readable() {
+    let p = four_bar_project(140.0);
+    let path = tmpdir("24").join("out 24bit ✓.wav");
+    export_wav(&p, None, &SampleLibrary::default(), &path, BitDepth::TwentyFour, &|_| {}, None).unwrap();
+    let s = decode_file(&path).unwrap();
+    assert_eq!(s.channels, 2);
+    assert!(s.data.iter().any(|v| v.abs() > 0.05));
+}
+
+#[test]
+fn deterministic_bit_identical_render() {
+    let mut p = four_bar_project(128.0);
+    p.swing = 0.37;
+    let lib = SampleLibrary::default();
+    let a = wav_bytes(&render_project(&p, None, &lib, EXPORT_SAMPLE_RATE), EXPORT_SAMPLE_RATE, BitDepth::TwentyFour);
+    let b = wav_bytes(&render_project(&p, None, &lib, EXPORT_SAMPLE_RATE), EXPORT_SAMPLE_RATE, BitDepth::TwentyFour);
+    assert_eq!(a, b);
+    // And through a JSON round-trip (same project *file*).
+    let q = Project::from_json(&p.to_json()).unwrap();
+    let c = wav_bytes(&render_project(&q, None, &lib, EXPORT_SAMPLE_RATE), EXPORT_SAMPLE_RATE, BitDepth::TwentyFour);
+    assert_eq!(a, c);
+}
+
+/// Per-16th RMS (left channel), rounded — tolerant of last-ulp libm differences across OSes.
+fn rms_profile(audio: &[f32], bpm: f64) -> Vec<f64> {
+    let frames_per_16th = (EXPORT_SAMPLE_RATE as f64 * 60.0 / bpm / 4.0) as usize;
+    let left: Vec<f32> = audio.iter().step_by(2).copied().collect();
+    left.chunks(frames_per_16th)
+        .map(|c| {
+            let r = (c.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / c.len() as f64).sqrt();
+            (r * 1e4).round() / 1e4
+        })
+        .collect()
+}
+
+fn golden(name: &str, actual: Vec<f64>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(format!("{name}.json"));
+    if std::env::var_os("BEATLOOM_BLESS").is_some() || !path.exists() {
+        std::fs::write(&path, serde_json::to_string_pretty(&actual).unwrap()).unwrap();
+        eprintln!("golden written: {}", path.display());
+        return;
+    }
+    let expected: Vec<f64> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(expected.len(), actual.len(), "{name}: length changed");
+    for (i, (e, a)) in expected.iter().zip(&actual).enumerate() {
+        assert!((e - a).abs() <= 2e-3, "{name}: 16th #{i}: expected {e}, got {a} (re-bless with BEATLOOM_BLESS=1 if intended)");
+    }
+}
+
+#[test]
+fn golden_starter_song() {
+    let p = Project::starter();
+    let audio = render_project(&p, None, &SampleLibrary::default(), EXPORT_SAMPLE_RATE);
+    golden("starter_song", rms_profile(&audio, p.bpm));
+}
+
+#[test]
+fn golden_swing_all_presets() {
+    let mut p = Project::empty();
+    p.bpm = 100.0;
+    p.swing = 0.5;
+    for (i, preset) in SynthPreset::ALL.into_iter().enumerate() {
+        let id = p.add_channel(|id| Channel::synth(id, preset.label(), preset));
+        p.patterns[0].set_step(id, i as u32, Step { on: true, velocity: 0.8 });
+        p.patterns[0].notes.push(Note { channel: id, pitch: 48 + i as u8, start: (i as u32) * 24 + 12, length: 18, velocity: 0.6 });
+    }
+    let audio = render_project(&p, None, &SampleLibrary::default(), EXPORT_SAMPLE_RATE);
+    golden("swing_all_presets", rms_profile(&audio, p.bpm));
+}
+
+#[test]
+fn empty_project_exports_one_silent_bar() {
+    let p = Project::empty();
+    let audio = render_project(&p, None, &SampleLibrary::default(), EXPORT_SAMPLE_RATE);
+    assert_eq!(audio.len(), 2 * (EXPORT_SAMPLE_RATE as usize * 2)); // 1 bar @120 = 2 s
+    assert!(audio.iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn single_channel_pattern_mode_export() {
+    let mut p = Project::empty();
+    let k = p.add_channel(|id| Channel::synth(id, "k", SynthPreset::Kick));
+    p.patterns[0].set_step(k, 0, Step { on: true, velocity: 1.0 });
+    let audio = render_project(&p, Some(1), &SampleLibrary::default(), EXPORT_SAMPLE_RATE);
+    assert!(audio.iter().any(|v| v.abs() > 0.3));
+}
+
+#[test]
+fn bpm_extremes() {
+    for bpm in [20.0, 999.0] {
+        let p = four_bar_project(bpm);
+        let audio = render_project(&p, None, &SampleLibrary::default(), EXPORT_SAMPLE_RATE);
+        let secs = audio.len() as f64 / 2.0 / EXPORT_SAMPLE_RATE as f64;
+        let expected = 16.0 * 60.0 / bpm;
+        assert!((secs - expected).abs() < 0.010, "{bpm}: {secs}");
+        assert!(audio.iter().all(|v| v.is_finite()));
+    }
+}
+
+fn write_test_wav(path: &std::path::Path, sr: u32, secs: f64) {
+    let spec = hound::WavSpec { channels: 1, sample_rate: sr, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut w = hound::WavWriter::create(path, spec).unwrap();
+    let n = (sr as f64 * secs) as usize;
+    for i in 0..n {
+        w.write_sample(((i as f64 * 0.03).sin() * 12_000.0) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+}
+
+#[test]
+fn short_and_ten_minute_samples_with_rate_mismatch() {
+    let dir = tmpdir("long");
+    write_test_wav(&dir.join("short 0.5s.wav"), 48_000, 0.5);
+    write_test_wav(&dir.join("ten minutes 🎵.wav"), 8_000, 600.0);
+    let mut p = Project::empty();
+    p.bpm = 999.0;
+    let a = p.add_channel(|id| Channel::sampler(id, "short", "short 0.5s.wav"));
+    let b = p.add_channel(|id| Channel::sampler(id, "long", "ten minutes 🎵.wav"));
+    p.patterns[0].set_step(a, 0, Step { on: true, velocity: 1.0 });
+    p.patterns[0].set_step(b, 0, Step { on: true, velocity: 1.0 });
+    let mut lib = SampleLibrary::new(Some(dir.clone()));
+    assert!(lib.resolve_project(&mut p).is_empty());
+    let long = lib.get("ten minutes 🎵.wav").unwrap();
+    assert!((long.duration_secs() - 600.0).abs() < 1e-6);
+    let audio = render_project(&p, None, &lib, EXPORT_SAMPLE_RATE);
+    assert!(audio.iter().any(|v| v.abs() > 0.1));
+}
+
+#[test]
+fn missing_sample_project_still_renders() {
+    let mut p = Project::starter();
+    let v = p.add_channel(|id| Channel::sampler(id, "Vox", "gone/🎤 vox.wav"));
+    p.patterns[0].set_step(v, 0, Step { on: true, velocity: 1.0 });
+    let dir = tmpdir("missing");
+    let path = dir.join("proj.json");
+    p.save(&path).unwrap();
+    let mut loaded = Project::load(&path).unwrap();
+    let mut lib = SampleLibrary::new(Some(dir));
+    let warnings = lib.resolve_project(&mut loaded);
+    assert_eq!(warnings.len(), 1);
+    assert!(loaded.channel(v).unwrap().missing);
+    let audio = render_project(&loaded, None, &lib, EXPORT_SAMPLE_RATE);
+    assert!(!audio.is_empty());
+}
