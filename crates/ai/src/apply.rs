@@ -67,6 +67,7 @@ pub fn apply_arrangement(project: &Project, a: &Arrangement, resolve_file: &dyn 
             pattern: pats[item.pattern.as_str()],
             track: track.min(63),
             start_bar: offset + item.start_bar as u32,
+            offset: 0,
             repeat: item.repeat as u32,
         });
     }

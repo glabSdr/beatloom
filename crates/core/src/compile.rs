@@ -175,7 +175,7 @@ fn arrangement_events(project: &Project, out: &mut Vec<Event>) {
         pattern_events(project, pat, &mut scratch);
         let bars = pat.bars();
         for r in 0..clip.repeat.max(1) {
-            let offset = ((clip.start_bar + r * bars) * TICKS_PER_BAR) as f64;
+            let offset = (clip.start_tick() + r * bars * TICKS_PER_BAR) as f64;
             out.extend(scratch.iter().map(|e| Event { tick: e.tick + offset, ..*e }));
         }
     }
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn song_mode_repeats_clips_and_loop_region() {
         let mut p = proj();
-        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 2, repeat: 3 });
+        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 2, offset: 0, repeat: 3 });
         let s = compile(&p, PlayMode::Song, &SampleLibrary::default());
         assert_eq!(s.events.len(), 9);
         assert_eq!(s.length_ticks, 5.0 * 384.0);
@@ -277,6 +277,19 @@ mod tests {
         p.patterns[0].notes.push(Note { channel: 2, pitch: 40, start: 300, length: 200, velocity: 0.5 });
         let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
         assert_eq!(s.loop_end, 768.0);
+    }
+
+    /// gap-48: clips can start between bar lines (beat / step / free positions).
+    #[test]
+    fn clip_sub_bar_offset_positions_events() {
+        let mut p = proj();
+        p.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 1, offset: 96, repeat: 2 });
+        let s = compile(&p, PlayMode::Song, &SampleLibrary::default());
+        assert_eq!(s.events[0].tick, 384.0 + 96.0, "bar 2, beat 2");
+        assert_eq!(s.events[3].tick, 384.0 + 96.0 + 384.0, "second repeat one pattern-length later");
+        // Ends at tick 480 + 2·384 = 1248 → song spans 4 whole bars.
+        assert_eq!(p.song_bars(), 4);
+        assert_eq!(s.length_ticks, 4.0 * 384.0);
     }
 
     #[test]

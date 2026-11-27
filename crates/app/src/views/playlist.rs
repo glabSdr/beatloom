@@ -1,20 +1,22 @@
 //! Playlist: pattern clips on tracks along a bar timeline, loop region, song mode.
 
 use beatloom_core::model::{Clip, LoopRegion};
-use beatloom_core::time::TICKS_PER_BAR;
+use beatloom_core::time::{bar_beat, snap_tick, PPQ, TICKS_PER_16TH, TICKS_PER_BAR};
 use dioxus::prelude::*;
 
 use crate::state::{studio, View};
 use crate::ui::*;
 
 const TRACK_H: f64 = 34.0;
+/// Playlist snap grid in ticks (Alt while placing/dragging = no snap).
+const SNAPS: [(u32, &str); 5] = [(TICKS_PER_BAR, "Bar"), (PPQ, "Beat"), (PPQ / 2, "1/8"), (TICKS_PER_16TH, "1/16"), (1, "None")];
 
 #[derive(Clone, Copy, PartialEq)]
 struct ClipDrag {
     idx: usize,
     x0: f64,
     y0: f64,
-    bar0: u32,
+    tick0: u32,
     track0: u32,
 }
 
@@ -28,6 +30,8 @@ pub fn Playlist() -> Element {
     let mut ui = s.ui;
     let mut zoom = use_signal(|| 1.0f64);
     let bar_w = 44.0 * zoom();
+    let px_per_tick = bar_w / TICKS_PER_BAR as f64;
+    let snap = ui.read().playlist_snap;
     let mut drag = use_signal(|| None::<ClipDrag>);
     let cur_pat = s.current_pattern();
     let sel_clip = ui.read().selected_clip;
@@ -65,9 +69,13 @@ pub fn Playlist() -> Element {
                 Badge { variant: BadgeVariant::Default, "{cur_name}" }
                 Label { "Zoom" }
                 div { class: "w-24 shrink-0", Slider { min: 0.4, max: 3.0, step: 0.1, value: zoom(), oninput: move |v| zoom.set(v) } }
+                Label { "Snap" }
+                Select { class: "h-7 w-20", value: snap.to_string(),
+                    options: SNAPS.iter().map(|(t, l)| (t.to_string(), l.to_string())).collect::<Vec<_>>(),
+                    onchange: move |v: String| if let Ok(t) = v.parse() { ui.write().playlist_snap = t } }
                 if let Some((idx, clip, name, _)) = sel.clone() {
                     div { class: "flex items-center gap-1.5 rounded-md border px-2 py-0.5",
-                        span { class: "text-xs", "{name} @ bar {clip.start_bar + 1}" }
+                        span { class: "text-xs", {let (b, bt, st) = bar_beat(clip.start_tick() as f64); format!("{name} @ {b}:{bt}:{st:02}")} }
                         Label { "Repeat" }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, onclick: move |_| s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(idx) { c.repeat = c.repeat.saturating_sub(1).max(1) }), "−" }
                         span { class: "font-mono text-xs w-5 text-center", "{clip.repeat}" }
@@ -139,25 +147,31 @@ pub fn Playlist() -> Element {
                             onmousedown: move |e: MouseEvent| {
                                 if e.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                                 let c = e.element_coordinates();
-                                let bar = (c.x / bar_w).floor().max(0.0) as u32;
+                                let q = if e.modifiers().alt() { 1 } else { snap };
+                                let tick = snap_tick((c.x / px_per_tick).max(0.0) as u32, q);
                                 let track = (c.y / TRACK_H).floor().max(0.0) as u32;
                                 let pat = s.current_pattern();
                                 let mut idx = 0;
-                                s.edit(|p| { p.playlist.clips.push(Clip { pattern: pat, track, start_bar: bar, repeat: 1 }); idx = p.playlist.clips.len() - 1; });
+                                let mut clip = Clip { pattern: pat, track, start_bar: 0, offset: 0, repeat: 1 };
+                                clip.set_start_tick(tick);
+                                s.edit(|p| { p.playlist.clips.push(clip); idx = p.playlist.clips.len() - 1; });
                                 ui.write().selected_clip = Some(idx);
                             },
                             onmousemove: move |e: MouseEvent| {
                                 let Some(d) = drag() else { return };
                                 let cc = e.client_coordinates();
-                                let nb = (d.bar0 as i64 + ((cc.x - d.x0) / bar_w).round() as i64).max(0) as u32;
+                                let q = if e.modifiers().alt() { 1 } else { snap };
+                                let raw = (d.tick0 as f64 + (cc.x - d.x0) / px_per_tick).max(0.0) as u32;
+                                // Round to the nearest grid line so small drags don't jump a whole cell.
+                                let nt_tick = snap_tick(raw + q / 2, q);
                                 let nt = (d.track0 as i64 + ((cc.y - d.y0) / TRACK_H).round() as i64).clamp(0, tracks as i64 - 1) as u32;
-                                s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(d.idx) { c.start_bar = nb; c.track = nt; });
+                                s.edit(|p| if let Some(c) = p.playlist.clips.get_mut(d.idx) { c.set_start_tick(nt_tick); c.track = nt; });
                             },
                             onmouseup: move |_| drag.set(None),
                             onmouseleave: move |_| drag.set(None),
                             for (idx, clip, name, bars) in clips.clone() {
                                 {
-                                    let left = clip.start_bar as f64 * bar_w;
+                                    let left = clip.start_tick() as f64 * px_per_tick;
                                     let w = (bars * clip.repeat.max(1)) as f64 * bar_w;
                                     let top = clip.track as f64 * TRACK_H;
                                     let h = hue(clip.pattern);
@@ -178,7 +192,7 @@ pub fn Playlist() -> Element {
                                                 }
                                                 { let mut u = ui.write(); u.selected_clip = Some(idx); u.pattern = clip.pattern; }
                                                 let cc = e.client_coordinates();
-                                                drag.set(Some(ClipDrag { idx, x0: cc.x, y0: cc.y, bar0: clip.start_bar, track0: clip.track }));
+                                                drag.set(Some(ClipDrag { idx, x0: cc.x, y0: cc.y, tick0: clip.start_tick(), track0: clip.track }));
                                             },
                                             ondoubleclick: move |_| { let mut u = ui.write(); u.pattern = clip.pattern; u.view = View::PianoRoll; },
                                             oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },

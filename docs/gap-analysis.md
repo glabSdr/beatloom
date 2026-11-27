@@ -240,7 +240,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 45 | Song loop / timeline selection (PL "Song Loop", "Timeline Selection") | Loop a range of the song | IMPLEMENTED | `compile.rs:154-160`; `playlist.rs:103-117` (ruler); `compile::tests::song_mode_repeats_clips_and_loop_region` | Whole bars only; no Ctrl-drag selection | P0 | — |
 | 46 | Make unique (PL "Clone Clips"; clip menu) | Clone the clip's pattern | IMPLEMENTED | `model.rs` `clone_pattern`; `model::tests::clone_and_song_bars`; `playlist.rs` "Make unique" button | — | P0 | — |
 | 47 | Track mute / solo (PL "Track Mute/Solo") | Mute or solo playlist tracks | MISSING | `Clip.track` is never read in `compile.rs` | No per-track mute or solo | P1 | S |
-| 48 | Playlist snap (PL "Playlist Snap") † | Selectable snap; Alt for none | PARTIAL | `playlist.rs` fixed bar grid (`bar_w`) | Bar-only, with no snap selector and no sub-bar placement | P1 | S |
+| 48 | Playlist snap (PL "Playlist Snap") † | Selectable snap; Alt for none | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-48)` on `gap-closure`.** `model.rs` `Clip.offset` (serde default 0, folded into `start_bar` by `sanitize`), `Clip::start_tick` / `set_start_tick`; `compile.rs` places repeats from `start_tick()`; `song_bars` rounds up; `time.rs` `snap_tick`; `playlist.rs` Snap selector (Bar / Beat / 1/8 / 1/16 / None), Alt = none while placing or dragging. Tests: `compile::tests::clip_sub_bar_offset_positions_events`, `model::tests::clip_start_tick_and_normalisation`, `time::tests::snap_to_grid`. | None in logic. The loop region stays whole bars (row #45, not in this queue). UI: §9 L7. | P1 | S |
 | 49 | Clip resize, slice, slip-edit, chop (PL "Slicing Clips", "Resizing & Slip-editing Clips") | Trim, slice and slip clips | MISSING | `Clip` has no length or offset fields | Only `repeat` changes a clip's length | P1 | M |
 | 50 | Audio clips (PLA) | Audio files placed directly on the timeline | MISSING | not found | — | P1 | L |
 | 51 | Automation clips (PLAC) | Clips that automate parameters | MISSING | not found | No automation of any parameter | P1 | L |
@@ -357,6 +357,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - L3. Select the clip and press "Make unique". A new pattern "Pattern 1 copy" is selected, and editing it does not change the other clips.
 - L4. Double-click a clip: the Piano Roll opens on that pattern.
 - L5. Click ruler bar 3, then Shift-click bar 6. The "Loop 3–6" badge appears. In SONG mode (L), playback starts at bar 3 and loops back from bar 6 to bar 3.
+- L7. Set Snap to Beat and click in the middle of bar 2: the clip starts on a beat (toolbar shows `2:2:01`, `2:3:01`, …). Set 1/16 and drag the clip: it moves in 16th steps. Hold Alt while dragging: it moves freely. In SONG mode, the clip plays exactly from where it is drawn.
 - L6. Shift-click a clip. `research.md` says this deletes it; the code only selects it (D5). Record what happens.
 
 **Browser (B7, B8, #17, #55)**

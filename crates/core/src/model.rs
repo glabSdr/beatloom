@@ -397,6 +397,9 @@ pub struct Clip {
     pub pattern: PatternId,
     pub track: u32,
     pub start_bar: u32,
+    /// Ticks after `start_bar` (sub-bar placement; kept below one bar by `sanitize`).
+    #[serde(default)]
+    pub offset: u32,
     /// Times the pattern plays back-to-back (>= 1).
     #[serde(default = "one_u32")]
     pub repeat: u32,
@@ -404,6 +407,18 @@ pub struct Clip {
 
 fn one_u32() -> u32 {
     1
+}
+
+impl Clip {
+    /// Absolute start position in ticks.
+    pub fn start_tick(&self) -> u32 {
+        self.start_bar.saturating_mul(TICKS_PER_BAR).saturating_add(self.offset)
+    }
+
+    pub fn set_start_tick(&mut self, tick: u32) {
+        self.start_bar = tick / TICKS_PER_BAR;
+        self.offset = tick % TICKS_PER_BAR;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -519,7 +534,7 @@ impl Project {
         for (i, pitch) in [(0u32, 36u8), (6, 36), (10, 39), (14, 41)] {
             pat.notes.push(Note { channel: bass, pitch, start: i * 24, length: 36, velocity: 0.9 });
         }
-        p.playlist.clips.push(Clip { pattern: pat.id, track: 0, start_bar: 0, repeat: 4 });
+        p.playlist.clips.push(Clip { pattern: pat.id, track: 0, start_bar: 0, offset: 0, repeat: 4 });
         p
     }
 
@@ -622,7 +637,7 @@ impl Project {
         self.playlist
             .clips
             .iter()
-            .filter_map(|c| self.pattern(c.pattern).map(|p| c.start_bar + p.bars() * c.repeat.max(1)))
+            .filter_map(|c| self.pattern(c.pattern).map(|p| (c.start_tick() + p.bars() * c.repeat.max(1) * TICKS_PER_BAR).div_ceil(TICKS_PER_BAR)))
             .max()
             .unwrap_or(0)
     }
@@ -653,6 +668,8 @@ impl Project {
         self.playlist.clips.retain(|c| pids.contains(&c.pattern));
         for c in &mut self.playlist.clips {
             c.repeat = c.repeat.clamp(1, 1000);
+            let t = c.start_tick();
+            c.set_start_tick(t);
             c.start_bar = c.start_bar.min(10_000);
         }
         self.playlist.tracks = self.playlist.tracks.clamp(1, 64);
@@ -759,7 +776,7 @@ mod tests {
         let c = p.clone_pattern(1).unwrap();
         assert_ne!(c, 1);
         assert_eq!(p.pattern(c).unwrap().name, "Pattern 1 copy");
-        p.playlist.clips.push(Clip { pattern: c, track: 1, start_bar: 10, repeat: 2 });
+        p.playlist.clips.push(Clip { pattern: c, track: 1, start_bar: 10, offset: 0, repeat: 2 });
         assert_eq!(p.song_bars(), 12);
         p.remove_pattern(c);
         assert_eq!(p.song_bars(), 4);
@@ -809,6 +826,19 @@ mod tests {
         assert_eq!(p.channel(a).unwrap().name, "snare 2");
         assert_eq!(p.channel(b).unwrap().name, "snare 3");
         assert_eq!(p.channel(b).unwrap().sample_path(), Some("/s/snare.wav"));
+    }
+
+    /// gap-48: clip start in ticks; offsets are normalised into whole bars; old files load.
+    #[test]
+    fn clip_start_tick_and_normalisation() {
+        let mut c = Clip { pattern: 1, track: 0, start_bar: 0, offset: 0, repeat: 1 };
+        c.set_start_tick(384 * 3 + 24);
+        assert_eq!((c.start_bar, c.offset, c.start_tick()), (3, 24, 1176));
+        let j = r#"{"bpm":120,"patterns":[{"id":1,"name":"P"}],
+            "playlist":{"clips":[{"pattern":1,"track":0,"start_bar":2},{"pattern":1,"track":0,"start_bar":0,"offset":500}]}}"#;
+        let p = Project::from_json(j).unwrap();
+        assert_eq!(p.playlist.clips[0].offset, 0, "old files: no offset");
+        assert_eq!((p.playlist.clips[1].start_bar, p.playlist.clips[1].offset), (1, 116), "offset ≥ 1 bar is folded into start_bar");
     }
 
     #[test]

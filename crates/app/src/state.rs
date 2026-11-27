@@ -38,6 +38,8 @@ pub struct UiState {
     pub snap: u32,
     pub new_note_velocity: f32,
     pub selected_clip: Option<usize>,
+    /// Playlist snap grid in ticks (384 = bar).
+    pub playlist_snap: u32,
     /// Browser file currently being dragged (drag-and-drop onto the channel rack).
     pub dragged_sample: Option<PathBuf>,
     pub modal: Modal,
@@ -57,6 +59,7 @@ impl Default for UiState {
             new_note_velocity: 0.8,
             selected_clip: None,
             dragged_sample: None,
+            playlist_snap: beatloom_core::time::TICKS_PER_BAR,
             modal: Modal::None,
             project_path: None,
             dirty: false,

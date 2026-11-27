@@ -40,6 +40,12 @@ pub fn swing_offset(tick: u32, swing: f32) -> f64 {
     }
 }
 
+/// Snap a tick position down to a grid of `grid` ticks (`0` or `1` = no snap).
+pub fn snap_tick(tick: u32, grid: u32) -> u32 {
+    let g = grid.max(1);
+    tick / g * g
+}
+
 /// 1-based (bar, beat, sixteenth) for display.
 pub fn bar_beat(tick: f64) -> (u32, u32, u32) {
     let t = tick.max(0.0) as u64;
@@ -82,6 +88,17 @@ mod tests {
         assert_eq!(swing_offset(24, 0.5), 6.0);
         assert_eq!(swing_offset(48, 1.0), 0.0);
         assert_eq!(swing_offset(24, f32::NAN), 0.0);
+    }
+
+    /// gap-48: snapping a tick position down to a grid (1 = no snap).
+    #[test]
+    fn snap_to_grid() {
+        assert_eq!(snap_tick(500, TICKS_PER_BAR), 384);
+        assert_eq!(snap_tick(500, PPQ), 480);
+        assert_eq!(snap_tick(500, TICKS_PER_16TH), 480);
+        assert_eq!(snap_tick(503, TICKS_PER_16TH), 480);
+        assert_eq!(snap_tick(503, 1), 503);
+        assert_eq!(snap_tick(503, 0), 503, "0 behaves like no snap");
     }
 
     #[test]
