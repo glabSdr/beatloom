@@ -2,5 +2,5 @@
 **/*.rs.bk
 *.wav
 .idea/
-
+site/
 !crates/core/tests/data/*.wav

@@ -234,17 +234,138 @@ impl Channel {
     }
 }
 
+/// Most retriggers a single step can make (graph editor "Rep").
+pub const MAX_STEP_REP: u8 = 4;
+/// Neutral release velocity (leaves the channel's envelope release unchanged).
+pub const NEUTRAL_RELEASE: f32 = 0.5;
+
+/// One step-sequencer cell. Besides on/off and velocity it carries the per-step
+/// graph-editor values (FL Studio "Channel Rack" › Graph Editor). Neutral values are
+/// not written to the project file, so old files load and save unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub on: bool,
     #[serde(default = "one")]
     pub velocity: f32,
+    /// -1 (left) ..= 1 (right), on top of the channel pan.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pan: f32,
+    /// Release velocity 0..=1; 0.5 is neutral, higher = longer envelope release.
+    #[serde(default = "neutral_release", skip_serializing_if = "is_neutral_release")]
+    pub release: f32,
+    /// Fine pitch in cents, -100..=100.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fine_pitch: f32,
+    /// Start delay 0..=1, where 1 = 99 % of a 16th note.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shift: f32,
+    /// Retriggers within the step, 1..=MAX_STEP_REP.
+    #[serde(default = "one_u8", skip_serializing_if = "is_one_u8")]
+    pub rep: u8,
 }
 
 impl Default for Step {
     fn default() -> Self {
-        Step { on: false, velocity: 0.8 }
+        Step { on: false, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE, fine_pitch: 0.0, shift: 0.0, rep: 1 }
     }
+}
+
+impl Step {
+    fn sanitize(&mut self) {
+        let fin = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.velocity = fin(self.velocity, 0.0, 1.0, 0.8);
+        self.pan = fin(self.pan, -1.0, 1.0, 0.0);
+        self.release = fin(self.release, 0.0, 1.0, NEUTRAL_RELEASE);
+        self.fine_pitch = fin(self.fine_pitch, -100.0, 100.0, 0.0);
+        self.shift = fin(self.shift, 0.0, 1.0, 0.0);
+        self.rep = self.rep.clamp(1, MAX_STEP_REP);
+    }
+}
+
+/// A step parameter editable in the graph-editor lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphParam {
+    Velocity,
+    Pan,
+    Release,
+    FinePitch,
+    Shift,
+    Rep,
+}
+
+impl GraphParam {
+    pub const ALL: [GraphParam; 6] = [GraphParam::Velocity, GraphParam::Pan, GraphParam::Release, GraphParam::FinePitch, GraphParam::Shift, GraphParam::Rep];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GraphParam::Velocity => "Velocity",
+            GraphParam::Pan => "Pan",
+            GraphParam::Release => "Release",
+            GraphParam::FinePitch => "Fine pitch",
+            GraphParam::Shift => "Shift",
+            GraphParam::Rep => "Rep",
+        }
+    }
+
+    /// Drawn from the centre line (negative and positive values).
+    pub fn bipolar(self) -> bool {
+        matches!(self, GraphParam::Pan | GraphParam::FinePitch)
+    }
+
+    /// Human-readable value of `step` for this parameter.
+    pub fn format(self, s: &Step) -> String {
+        match self {
+            GraphParam::Velocity => format!("{:.0}%", s.velocity * 100.0),
+            GraphParam::Pan => format!("{:+.0}", s.pan * 100.0),
+            GraphParam::Release => format!("{:.0}%", s.release * 100.0),
+            GraphParam::FinePitch => format!("{:+.0} ct", s.fine_pitch),
+            GraphParam::Shift => format!("{:.0}%", s.shift * 100.0),
+            GraphParam::Rep => format!("×{}", s.rep),
+        }
+    }
+}
+
+impl Step {
+    /// Parameter value normalised to 0..=1 (bar height in the graph editor).
+    pub fn graph(&self, p: GraphParam) -> f32 {
+        match p {
+            GraphParam::Velocity => self.velocity,
+            GraphParam::Pan => (self.pan + 1.0) / 2.0,
+            GraphParam::Release => self.release,
+            GraphParam::FinePitch => (self.fine_pitch + 100.0) / 200.0,
+            GraphParam::Shift => self.shift,
+            GraphParam::Rep => (self.rep.max(1) - 1) as f32 / (MAX_STEP_REP - 1) as f32,
+        }
+    }
+
+    /// Set a parameter from a normalised 0..=1 value (clamped).
+    pub fn set_graph(&mut self, p: GraphParam, norm: f32) {
+        let n = if norm.is_finite() { norm.clamp(0.0, 1.0) } else { 0.5 };
+        match p {
+            GraphParam::Velocity => self.velocity = n,
+            GraphParam::Pan => self.pan = n * 2.0 - 1.0,
+            GraphParam::Release => self.release = n,
+            GraphParam::FinePitch => self.fine_pitch = n * 200.0 - 100.0,
+            GraphParam::Shift => self.shift = n,
+            GraphParam::Rep => self.rep = 1 + (n * (MAX_STEP_REP - 1) as f32).round() as u8,
+        }
+    }
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+fn neutral_release() -> f32 {
+    NEUTRAL_RELEASE
+}
+fn is_neutral_release(v: &f32) -> bool {
+    *v == NEUTRAL_RELEASE
+}
+fn one_u8() -> u8 {
+    1
+}
+fn is_one_u8(v: &u8) -> bool {
+    *v == 1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -379,7 +500,7 @@ impl Pattern {
         for v in self.steps.values_mut() {
             v.truncate(self.length_steps as usize);
             for s in v.iter_mut() {
-                s.velocity = if s.velocity.is_finite() { s.velocity.clamp(0.0, 1.0) } else { 0.8 };
+                s.sanitize();
             }
         }
         self.notes.retain(|n| n.length > 0 && n.velocity.is_finite());
@@ -523,13 +644,13 @@ impl Project {
         p.add_channel(|id| Channel::synth(id, "Keys", SynthPreset::Keys));
         let pat = &mut p.patterns[0];
         for i in [0, 4, 8, 12] {
-            pat.set_step(kick, i, Step { on: true, velocity: 1.0 });
+            pat.set_step(kick, i, Step { on: true, velocity: 1.0, ..Step::default() });
         }
         for i in [4, 12] {
-            pat.set_step(clap, i, Step { on: true, velocity: 0.9 });
+            pat.set_step(clap, i, Step { on: true, velocity: 0.9, ..Step::default() });
         }
         for i in [2, 6, 10, 14] {
-            pat.set_step(hat, i, Step { on: true, velocity: 0.7 });
+            pat.set_step(hat, i, Step { on: true, velocity: 0.7, ..Step::default() });
         }
         for (i, pitch) in [(0u32, 36u8), (6, 36), (10, 39), (14, 41)] {
             pat.notes.push(Note { channel: bass, pitch, start: i * 24, length: 36, velocity: 0.9 });
@@ -759,8 +880,8 @@ mod tests {
     fn pattern_lengths_and_resolution_change() {
         let mut p = Pattern::new(1, "x");
         assert_eq!(p.bars(), 1);
-        p.set_step(1, 4, Step { on: true, velocity: 1.0 });
-        p.set_step(1, 5, Step { on: true, velocity: 1.0 });
+        p.set_step(1, 4, Step { on: true, velocity: 1.0, ..Step::default() });
+        p.set_step(1, 5, Step { on: true, velocity: 1.0, ..Step::default() });
         p.set_steps_per_bar(8);
         assert_eq!(p.length_steps, 8);
         assert!(p.step(1, 2).on, "step 4 @16 → step 2 @8");
@@ -790,7 +911,7 @@ mod tests {
         p.auto_length();
         assert_eq!(p.length_steps, 16, "empty pattern → one bar");
         p.set_length_steps(64);
-        p.set_step(1, 20, Step { on: true, velocity: 1.0 });
+        p.set_step(1, 20, Step { on: true, velocity: 1.0, ..Step::default() });
         p.auto_length();
         assert_eq!(p.length_steps, 32, "step 21 → two bars");
         assert!(p.step(1, 20).on, "content kept");
@@ -839,6 +960,54 @@ mod tests {
         let p = Project::from_json(j).unwrap();
         assert_eq!(p.playlist.clips[0].offset, 0, "old files: no offset");
         assert_eq!((p.playlist.clips[1].start_bar, p.playlist.clips[1].offset), (1, 116), "offset ≥ 1 bar is folded into start_bar");
+    }
+
+    /// gap-2: old step JSON loads with neutral graph values; garbage is clamped.
+    #[test]
+    fn step_graph_params_defaults_and_sanitize() {
+        let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"synth","preset":"kick"}}],
+            "patterns":[{"id":1,"name":"P","steps":{"1":[{"on":true,"velocity":1.0},
+              {"on":true,"velocity":1,"pan":-9,"release":7,"fine_pitch":500,"shift":-2,"rep":99}]}}]}"#;
+        let p = Project::from_json(j).unwrap();
+        assert_eq!(p.patterns[0].step(1, 0), Step { on: true, velocity: 1.0, ..Step::default() });
+        let s = p.patterns[0].step(1, 1);
+        assert_eq!((s.pan, s.release, s.fine_pitch, s.shift, s.rep), (-1.0, 1.0, 100.0, 0.0, MAX_STEP_REP));
+        let d = Step::default();
+        assert_eq!((d.pan, d.release, d.fine_pitch, d.shift, d.rep), (0.0, 0.5, 0.0, 0.0, 1));
+    }
+
+    /// gap-2: the graph-editor lane maps a 0..1 bar height onto each step parameter.
+    #[test]
+    fn graph_param_normalised_mapping() {
+        let mut st = Step::default();
+        for (param, norm, check) in [
+            (GraphParam::Velocity, 0.25, 0.25),
+            (GraphParam::Pan, 0.0, -1.0),
+            (GraphParam::Pan, 0.5, 0.0),
+            (GraphParam::Release, 1.0, 1.0),
+            (GraphParam::FinePitch, 0.0, -100.0),
+            (GraphParam::FinePitch, 0.75, 50.0),
+            (GraphParam::Shift, 0.5, 0.5),
+        ] {
+            st.set_graph(param, norm);
+            let raw = match param {
+                GraphParam::Velocity => st.velocity,
+                GraphParam::Pan => st.pan,
+                GraphParam::Release => st.release,
+                GraphParam::FinePitch => st.fine_pitch,
+                GraphParam::Shift => st.shift,
+                GraphParam::Rep => st.rep as f32,
+            };
+            assert!((raw - check).abs() < 1e-6, "{param:?} {norm} → {raw}");
+            assert!((st.graph(param) - norm).abs() < 1e-6, "{param:?} round trip");
+        }
+        // Rep is discrete 1..=MAX_STEP_REP.
+        for (norm, rep) in [(0.0, 1), (0.4, 2), (0.7, 3), (1.0, MAX_STEP_REP), (7.0, MAX_STEP_REP)] {
+            st.set_graph(GraphParam::Rep, norm);
+            assert_eq!(st.rep, rep, "rep at {norm}");
+        }
+        assert_eq!(GraphParam::Pan.label(), "Pan");
+        assert!(GraphParam::Pan.bipolar() && GraphParam::FinePitch.bipolar() && !GraphParam::Velocity.bipolar());
     }
 
     #[test]

@@ -50,7 +50,7 @@ fn sampler_project(path: &str, pitch: f32) -> Project {
         c.adsr = beatloom_core::envelope::Adsr { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.0 };
         c
     });
-    p.patterns[0].set_step(id, 0, Step { on: true, velocity: 1.0 });
+    p.patterns[0].set_step(id, 0, Step { on: true, velocity: 1.0, ..Step::default() });
     p.bpm = 60.0; // one bar = 4 s, longer than the sample
     p
 }
@@ -89,8 +89,8 @@ fn choke_group_stops_first_channel_instantly() {
         c.adsr.release = 0.5;
     }
     p.channels[1].mute = true; // isolate channel A in the output
-    p.patterns[0].set_step(a, 0, Step { on: true, velocity: 1.0 });
-    p.patterns[0].set_step(b, 4, Step { on: true, velocity: 1.0 });
+    p.patterns[0].set_step(a, 0, Step { on: true, velocity: 1.0, ..Step::default() });
+    p.patterns[0].set_step(b, 4, Step { on: true, velocity: 1.0, ..Step::default() });
     p.bpm = 120.0;
     let lib = lib_with("long.wav", sine_sample(200.0, 3.0));
     let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
@@ -111,7 +111,7 @@ fn polyphony_limit_respected() {
         c
     });
     for i in 0..16 {
-        p.patterns[0].set_step(a, i, Step { on: true, velocity: 1.0 });
+        p.patterns[0].set_step(a, i, Step { on: true, velocity: 1.0, ..Step::default() });
     }
     let lib = lib_with("x.wav", sine_sample(100.0, 10.0));
     let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
@@ -221,7 +221,7 @@ fn ten_thousand_notes() {
 fn loop_wraps_in_pattern_mode() {
     let mut p = Project::empty();
     let k = p.add_channel(|id| Channel::synth(id, "k", SynthPreset::Kick));
-    p.patterns[0].set_step(k, 0, Step { on: true, velocity: 1.0 });
+    p.patterns[0].set_step(k, 0, Step { on: true, velocity: 1.0, ..Step::default() });
     p.bpm = 240.0; // bar = 1 s
     let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
     e.play();
@@ -339,4 +339,44 @@ fn root_note_maps_sample_native_pitch() {
     assert_eq!(Project::from_json(j).unwrap().channels[0].root_note, 60);
     let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"sampler","path":"x.wav"},"root_note":200}]}"#;
     assert_eq!(Project::from_json(j).unwrap().channels[0].root_note, beatloom_core::time::PITCH_MAX);
+}
+
+/// gap-2: per-step pan, fine pitch and release are audible in the engine.
+#[test]
+fn step_pan_fine_pitch_and_release_in_engine() {
+    // Pan: a hard-left step on a centred channel is silent on the right.
+    let mut p = sampler_project("s.wav", 0.0);
+    let id = p.channels[0].id;
+    p.channels[0].volume = 0.5;
+    p.patterns[0].set_step(id, 0, Step { on: true, velocity: 1.0, pan: -1.0, ..Step::default() });
+    let lib = lib_with("s.wav", sine_sample(441.0, 0.5));
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+    e.play();
+    let out = render(&mut e, SR as usize / 4);
+    assert!(peak(&left(&out)) > 0.1 && peak(&right(&out)) < 1e-6, "step pan");
+
+    // Fine pitch: +100 cents = +1 semitone → the sample is 2^(1/12) times shorter.
+    let len_at = |cents: f32| {
+        let mut p = sampler_project("s.wav", 0.0);
+        let id = p.channels[0].id;
+        p.patterns[0].set_step(id, 0, Step { on: true, velocity: 1.0, fine_pitch: cents, ..Step::default() });
+        let lib = lib_with("s.wav", sine_sample(441.0, 1.0));
+        let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &lib));
+        e.play();
+        last_nonzero(&left(&render(&mut e, SR as usize * 2))) as f64
+    };
+    let r = len_at(0.0) / len_at(100.0);
+    assert!((r - 2f64.powf(1.0 / 12.0)).abs() < 1e-3, "fine pitch ratio {r}");
+
+    // Release velocity scales the envelope release: higher = longer ring-out.
+    let ring = |release: f32| {
+        let mut p = Project::empty();
+        let k = p.add_channel(|id| Channel::synth(id, "keys", SynthPreset::Pad));
+        p.patterns[0].set_step(k, 0, Step { on: true, velocity: 1.0, release, ..Step::default() });
+        let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
+        e.play();
+        last_nonzero(&left(&render(&mut e, SR as usize * 4)))
+    };
+    let (short, mid, long) = (ring(0.0), ring(0.5), ring(1.0));
+    assert!(short < mid && mid < long, "release 0/0.5/1 → {short}/{mid}/{long}");
 }

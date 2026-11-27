@@ -42,7 +42,7 @@ pub fn apply_arrangement(project: &Project, a: &Arrangement, resolve_file: &dyn 
             let ch = chan[n.inst.as_str()];
             let vel = n.velocity as f32;
             if n.pitch.is_none() && n.length_steps.is_none() {
-                pat.set_step(ch, n.step as u32, Step { on: vel > 0.0, velocity: vel });
+                pat.set_step(ch, n.step as u32, Step { on: vel > 0.0, velocity: vel, ..Step::default() });
             } else {
                 pat.notes.push(Note {
                     channel: ch,

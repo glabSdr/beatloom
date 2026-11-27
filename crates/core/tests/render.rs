@@ -96,7 +96,7 @@ fn golden_swing_all_presets() {
     p.swing = 0.5;
     for (i, preset) in SynthPreset::ALL.into_iter().enumerate() {
         let id = p.add_channel(|id| Channel::synth(id, preset.label(), preset));
-        p.patterns[0].set_step(id, i as u32, Step { on: true, velocity: 0.8 });
+        p.patterns[0].set_step(id, i as u32, Step { on: true, velocity: 0.8, ..Step::default() });
         p.patterns[0].notes.push(Note { channel: id, pitch: 48 + i as u8, start: (i as u32) * 24 + 12, length: 18, velocity: 0.6 });
     }
     let audio = render_project(&p, None, &SampleLibrary::default(), EXPORT_SAMPLE_RATE);
@@ -115,7 +115,7 @@ fn empty_project_exports_one_silent_bar() {
 fn single_channel_pattern_mode_export() {
     let mut p = Project::empty();
     let k = p.add_channel(|id| Channel::synth(id, "k", SynthPreset::Kick));
-    p.patterns[0].set_step(k, 0, Step { on: true, velocity: 1.0 });
+    p.patterns[0].set_step(k, 0, Step { on: true, velocity: 1.0, ..Step::default() });
     let audio = render_project(&p, Some(1), &SampleLibrary::default(), EXPORT_SAMPLE_RATE);
     assert!(audio.iter().any(|v| v.abs() > 0.3));
 }
@@ -151,8 +151,8 @@ fn short_and_ten_minute_samples_with_rate_mismatch() {
     p.bpm = 999.0;
     let a = p.add_channel(|id| Channel::sampler(id, "short", "short 0.5s.wav"));
     let b = p.add_channel(|id| Channel::sampler(id, "long", "ten minutes 🎵.wav"));
-    p.patterns[0].set_step(a, 0, Step { on: true, velocity: 1.0 });
-    p.patterns[0].set_step(b, 0, Step { on: true, velocity: 1.0 });
+    p.patterns[0].set_step(a, 0, Step { on: true, velocity: 1.0, ..Step::default() });
+    p.patterns[0].set_step(b, 0, Step { on: true, velocity: 1.0, ..Step::default() });
     let mut lib = SampleLibrary::new(Some(dir.clone()));
     assert!(lib.resolve_project(&mut p).is_empty());
     let long = lib.get("ten minutes 🎵.wav").unwrap();
@@ -165,7 +165,7 @@ fn short_and_ten_minute_samples_with_rate_mismatch() {
 fn missing_sample_project_still_renders() {
     let mut p = Project::starter();
     let v = p.add_channel(|id| Channel::sampler(id, "Vox", "gone/🎤 vox.wav"));
-    p.patterns[0].set_step(v, 0, Step { on: true, velocity: 1.0 });
+    p.patterns[0].set_step(v, 0, Step { on: true, velocity: 1.0, ..Step::default() });
     let dir = tmpdir("missing");
     let path = dir.join("proj.json");
     p.save(&path).unwrap();
@@ -215,7 +215,7 @@ fn sampler_channels_play_mp3_ogg_flac() {
     let names = ["tone440_mono_44k.mp3", "tone440_mono_22k.ogg", "tone440_stereo_48k.flac"];
     for (i, f) in names.iter().enumerate() {
         let id = p.add_channel(|id| Channel::sampler(id, *f, *f));
-        p.patterns[0].set_step(id, (i * 4) as u32, Step { on: true, velocity: 1.0 });
+        p.patterns[0].set_step(id, (i * 4) as u32, Step { on: true, velocity: 1.0, ..Step::default() });
     }
     let mut lib = SampleLibrary::new(Some(fixtures()));
     assert!(lib.resolve_project(&mut p).is_empty(), "all three load");

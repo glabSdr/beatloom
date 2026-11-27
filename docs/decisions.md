@@ -30,3 +30,9 @@
   - **Whole bars in the playlist.** Song-mode clips still occupy whole bars (`assumptions.md` §7): a 12-step clip plays 12 steps, then rests for the remainder of the bar.
   - **`length_ticks` bug fix.** `Pattern::length_ticks` used to round any note up to a whole bar. It now extends the length only when a note runs past the steps, which is what its doc comment always said.
 - **Export tail (gap 68, 2026-11-27).** Tail modes follow FL's Cut / Leave / Wrap remainder. **Cut stays the default**, because `assumptions.md` §9 and the export-duration acceptance criterion require exact song length. Leave renders until every voice has finished, capped at 30 s (`MAX_TAIL_SECS`) so a 10-minute sample cannot balloon an export. Wrap mixes that same tail into the start and keeps the exact length.
+- **Graph editor (gap 2, 2026-11-27).** Per-step Pan, Release, Fine pitch, Shift and Rep follow the FL manual's "Target Parameters" text. Where the manual is silent, these choices were made:
+  - **Shift:** "100 % shift equals 99 % of … one 16th note". This is applied as given, at every step resolution.
+  - **Rep:** "Retriggers the step to create multiple notes". The manual gives no range; Beatloom uses 1–4 notes evenly spaced within the step, with gates divided for melodic presets.
+  - **Release velocity:** the manual gives no meaning beyond "note release velocity". Beatloom scales the channel's envelope release by 4^(2·r − 1): 0.5 is neutral, 0 gives ¼×, 1 gives 4×.
+  - **Mod X / Mod Y** are not implemented. The manual maps them to the instrument's Mod X/Y, "normally Filter Cutoff/Resonance", and the per-channel filter is roadmap row #19. Building it is outside this gap-closure task, so both sub-gaps move to the roadmap.
+  - **File format:** neutral values are not serialised, so existing project files are byte-compatible.

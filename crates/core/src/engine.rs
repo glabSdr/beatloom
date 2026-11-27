@@ -100,6 +100,9 @@ struct Voice {
     gate: i64,
     /// Remaining fade-out samples when being killed (0 = not killing).
     kill: u16,
+    /// Per-voice pan gains (event pan), multiplied with the channel gains.
+    pan_l: f32,
+    pan_r: f32,
     state: VoiceState,
 }
 
@@ -295,6 +298,13 @@ impl Engine {
 
     /// Start a note on `channel`. `gate` in samples, negative = one-shot.
     pub fn trigger(&mut self, channel: u16, pitch: u8, velocity: f32, gate: i64) {
+        self.trigger_with(channel, pitch, velocity, gate, 0.0, 0.0, crate::model::NEUTRAL_RELEASE);
+    }
+
+    /// [`Self::trigger`] with per-note pan (-1..=1), fine pitch (semitones) and release velocity
+    /// (0..=1, 0.5 neutral; scales the envelope release by 4^(2·release − 1), i.e. ¼× … 4×).
+    #[allow(clippy::too_many_arguments)]
+    pub fn trigger_with(&mut self, channel: u16, pitch: u8, velocity: f32, gate: i64, pan: f32, detune: f32, release: f32) {
         let Some(ch) = self.song.channels.get(channel as usize) else { return };
         if ch.instrument.is_silent() {
             return;
@@ -335,16 +345,21 @@ impl Engine {
         });
         self.age += 1;
         self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let mut adsr = ch.adsr;
+        if release != crate::model::NEUTRAL_RELEASE && release.is_finite() {
+            adsr.release *= 4f32.powf(2.0 * release.clamp(0.0, 1.0) - 1.0);
+        }
         let ctx = NoteCtx {
             pitch,
             velocity: velocity.clamp(0.0, 1.0),
             sample_rate: self.sr,
-            transpose: ch.transpose,
-            adsr: ch.adsr,
+            transpose: ch.transpose + if detune.is_finite() { detune } else { 0.0 },
+            adsr,
             seed: self.seed,
         };
+        let (pan_l, pan_r) = crate::compile::pan_gains(1.0, if pan.is_finite() { pan } else { 0.0 });
         let v = &mut self.voices[slot];
-        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, state: VoiceState::default() };
+        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, state: VoiceState::default() };
         self.song.channels[channel as usize].instrument.start(&mut v.state, &ctx);
     }
 
@@ -354,7 +369,7 @@ impl Engine {
         } else {
             -1
         };
-        self.trigger(e.channel, e.pitch, e.velocity, gate);
+        self.trigger_with(e.channel, e.pitch, e.velocity, gate, e.pan, e.detune, e.release);
     }
 
     fn poll_commands(&mut self) {
@@ -443,8 +458,8 @@ impl Engine {
                     v.active = false;
                 }
             }
-            acc[0] += f[0] * c.gain_l * g;
-            acc[1] += f[1] * c.gain_r * g;
+            acc[0] += f[0] * c.gain_l * v.pan_l * g;
+            acc[1] += f[1] * c.gain_r * v.pan_r * g;
         }
         let m = self.song.master;
         acc[0] = soft_clip(acc[0] * m);

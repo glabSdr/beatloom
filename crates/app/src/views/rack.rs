@@ -1,6 +1,6 @@
 //! Channel rack: one row per channel with mute/solo/volume/pan and the step grid.
 
-use beatloom_core::model::{Channel, ChannelId, ChannelKind, Step, SynthPreset};
+use beatloom_core::model::{Channel, ChannelId, ChannelKind, GraphParam, Step, SynthPreset};
 use dioxus::prelude::*;
 
 use crate::state::{studio, View};
@@ -65,6 +65,9 @@ pub fn Rack() -> Element {
                     span { class: "text-xs text-muted-foreground pl-2",
                         "Click: toggle step · Shift+click: cycle velocity · Wheel: fine velocity · Right-click: clear"
                     }
+                }
+                if let Some(ch) = s.selected_channel() {
+                    GraphEditor { channel: ch, pattern: pat_id }
                 }
             }
         }
@@ -160,19 +163,19 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
                                 onclick: move |e: MouseEvent| {
                                     if e.modifiers().shift() {
                                         let v = if !st.on { 1.0 } else if st.velocity > 0.8 { 0.75 } else if st.velocity > 0.55 { 0.5 } else if st.velocity > 0.3 { 0.25 } else { 1.0 };
-                                        set(i, Step { on: true, velocity: v });
+                                        set(i, Step { on: true, velocity: v, ..st });
                                     } else {
-                                        set(i, Step { on: !st.on, velocity: if st.on { st.velocity } else { st.velocity.max(0.25) } });
+                                        set(i, Step { on: !st.on, velocity: if st.on { st.velocity } else { st.velocity.max(0.25) }, ..st });
                                         if !st.on { s.preview_note(id, 60); }
                                     }
                                     ui.write().channel = Some(id);
                                 },
-                                oncontextmenu: move |e: MouseEvent| { e.prevent_default(); set(i, Step { on: false, velocity: st.velocity }); },
+                                oncontextmenu: move |e: MouseEvent| { e.prevent_default(); set(i, Step { on: false, ..st }); },
                                 onwheel: move |e: WheelEvent| {
                                     if st.on {
                                         let dy = e.delta().strip_units().y;
                                         let v = (st.velocity - (dy.signum() as f32) * 0.05).clamp(0.05, 1.0);
-                                        set(i, Step { on: true, velocity: v });
+                                        set(i, Step { on: true, velocity: v, ..st });
                                     }
                                 },
                                 if st.on {
@@ -185,6 +188,87 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
             }
             if has_notes {
                 Badge { variant: BadgeVariant::Outline, class: "ml-1", "notes" }
+            }
+        }
+    }
+}
+
+/// Graph editor lane for the selected channel: one bar per step for the chosen
+/// parameter (FL Studio "Channel Rack" › Graph Editor). Click or drag to draw values.
+#[component]
+fn GraphEditor(channel: ChannelId, pattern: u32) -> Element {
+    let s = studio();
+    let mut param = use_signal(|| GraphParam::Velocity);
+    const H: f64 = 64.0;
+    let Some(name) = s.project.read().channel(channel).map(|c| c.name.clone()) else { return rsx! {} };
+    let (len, res, steps) = {
+        let p = s.project.read();
+        match p.pattern(pattern) {
+            Some(pt) => (pt.length_steps, pt.steps_per_bar, (0..pt.length_steps).map(|i| pt.step(channel, i)).collect::<Vec<_>>()),
+            None => return rsx! {},
+        }
+    };
+    let pm = param();
+    let draw = move |i: u32, y: f64| {
+        let norm = (1.0 - y / H).clamp(0.0, 1.0) as f32;
+        s.edit(|p| {
+            if let Some(pt) = p.pattern_mut(pattern) {
+                let mut st = pt.step(channel, i);
+                st.set_graph(pm, norm);
+                pt.set_step(channel, i, st);
+            }
+        });
+    };
+    rsx! {
+        div { class: "mt-3 rounded-md border bg-card/60 p-2",
+            div { class: "flex items-center gap-2 pb-2 text-xs",
+                Label { "Graph editor" }
+                span { class: "text-muted-foreground", "{name}" }
+                div { class: "flex rounded-md border overflow-hidden font-semibold",
+                    for gp in GraphParam::ALL {
+                        button {
+                            key: "{gp.label()}",
+                            class: if gp == pm { "px-2 py-0.5 bg-primary text-primary-foreground" } else { "px-2 py-0.5 hover:bg-secondary" },
+                            onclick: move |_| param.set(gp),
+                            "{gp.label()}"
+                        }
+                    }
+                }
+                span { class: "text-muted-foreground", "Click or drag on the bars to draw values" }
+            }
+            // Aligned with the step grid: row px-2 + mute/solo/volume/pan/name widths + gaps + pl-1, minus this panel's p-2.
+            div { class: "flex gap-[3px]", style: "padding-left: 22.375rem",
+                for i in 0..len {
+                    {
+                        let st = steps[i as usize];
+                        let v = st.graph(pm) as f64;
+                        let (top, height) = if pm.bipolar() {
+                            if v >= 0.5 { ((1.0 - v) * H, (v - 0.5) * H) } else { (H / 2.0, (0.5 - v) * H) }
+                        } else {
+                            ((1.0 - v) * H, v * H)
+                        };
+                        let bar_start = i > 0 && i % res == 0;
+                        let shade = if st.on { "bg-primary" } else { "bg-muted-foreground/40" };
+                        rsx! {
+                            div {
+                                key: "{i}",
+                                class: "relative w-5 shrink-0 cursor-crosshair rounded-[3px] bg-secondary",
+                                style: if bar_start { "height: {H}px; margin-left: 8px" } else { "height: {H}px" },
+                                title: "Step {i + 1} · {pm.label()} {pm.format(&st)}",
+                                onmousedown: move |e: MouseEvent| draw(i, e.element_coordinates().y),
+                                onmousemove: move |e: MouseEvent| {
+                                    if e.held_buttons().contains(dioxus::html::input_data::MouseButton::Primary) {
+                                        draw(i, e.element_coordinates().y);
+                                    }
+                                },
+                                if pm.bipolar() {
+                                    div { class: "pointer-events-none absolute left-0 right-0 h-px bg-foreground/30", style: "top: {H / 2.0}px" }
+                                }
+                                div { class: "pointer-events-none absolute left-0 right-0 rounded-[2px] {shade}", style: "top: {top}px; height: {height.max(1.0)}px" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

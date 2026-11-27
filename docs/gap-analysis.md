@@ -126,7 +126,7 @@ Grouped by area (numbers refer to the matrix):
   - Filter #19, LFO #20, normalize #27.
   - Declick (more modes) #26, drag-and-drop loading #17.
 - **Channel rack:**
-  - Graph-editor params beyond velocity #2, per-channel swing mix #4.
+  - Graph-editor **Mod X / Mod Y** per step (moved from #2 by the gap-closure work: they need the instrument filter, #19), per-channel swing mix #4.
   - Mono/porta #10, root note #11, arbitrary pattern length #12, fill-each-N #13.
   - Filter groups #14, layer channels #15, arpeggiator #16.
 - **Piano roll:**
@@ -179,7 +179,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
 |---|---|---|---|---|---|---|---|
 | 1 | Step buttons (CR "Stepsequencer" †) | Left-click turns a step on, right-click turns it off; one step per 16th | IMPLEMENTED | `rack.rs:138-148`; `model.rs` `set_step`; `compile::tests::pattern_mode_events_sorted_with_gates` | Nothing core. The UI gesture needs a manual check (§9 R1). | P0 | — |
-| 2 | Graph editor (CR "Graph Editor & Step/Piano roll View") | Per-step Velocity, Release, Fine pitch, Mod X/Y, Shift, Rep, Pan | PARTIAL | `model.rs` `Step{on, velocity}`; `rack.rs:139-155` (Shift-click and wheel edit velocity) | Only velocity exists. Release, fine pitch, pan, mod X/Y, shift and repeat per step are missing, and there is no graph-editor lane. | P1 | M |
+| 2 | Graph editor (CR "Graph Editor & Step/Piano roll View") | Per-step Velocity, Release, Fine pitch, Mod X/Y, Shift, Rep, Pan | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-2)` on `gap-closure`.** `model.rs` `Step{pan, release, fine_pitch, shift, rep}` (neutral values not serialised; clamped by `Step::sanitize`), `GraphParam` with normalised `Step::graph`/`set_graph`; `compile.rs` shift (100 % = 0.99 × 16th) and rep retriggers, and `Event{pan, detune, release}`; `engine.rs` `trigger_with` (per-voice pan gains, detune, release × 4^(2r−1)); `rack.rs` `GraphEditor` lane (Velocity / Pan / Release / Fine pitch / Shift / Rep, click or drag to draw). Tests: `compile::tests::step_graph_params_compile_to_events`, `step_pan_fine_pitch_and_release_in_engine`, `model::tests::step_graph_params_defaults_and_sanitize`, `model::tests::graph_param_normalised_mapping`. Goldens unchanged. | **Mod X / Mod Y moved to ROADMAP:** they drive the instrument filter (manual: "Normally Filter Cutoff/Resonance"), which is row #19. Lane look and alignment: §9 R7. | P1 | M |
 | 3 | Global swing (CR "Global Swing") | Delays odd steps | IMPLEMENTED | `time.rs` `swing_offset`; `time::tests::swing_only_offbeats`, `compile::tests::swing_delays_offbeat_steps` | Only 16th off-beats swing, so 1/32 grids get no swing on odd 32nds | P0 | — |
 | 4 | Per-channel swing mix (MISC "Time") | Channel multiplier on global swing | MISSING | not found in `model.rs` `Channel` | No per-channel swing field | P2 | S |
 | 5 | Channel volume & pan (CR "Pan & Volume") | Per-channel pan and volume knobs | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-5)` on branch `gap-closure` (base `0a117d7`).** `compile.rs:74-95`; `model.rs` `MAX_CHANNEL_VOLUME = 2.0`; `rack.rs:100` slider 0–200. Tests: `channel_pan_hard_left_and_right` (mutation-checked: fails if `pan_gains` ignores pan), `channel_volume_up_to_200_percent`, `model::tests::sanitize_fixes_garbage`. | None in logic. Slider look and feel: §9 R5. | P0 | S |
@@ -332,6 +332,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - R2. Shift-click a lit step repeatedly. The velocity bar cycles 100 → 75 → 50 → 25 → 100 % and the playback level follows.
 - R3. Hover a lit step and scroll the mouse wheel. The velocity changes in 5 % steps.
 - R4. Click the green LED on Kick: it mutes. Click S on Clap: only Clap is audible.
+- R7. Select Closed Hat. The Graph editor lane appears under the rack, with its bars lined up under the step buttons (check alignment at 16 and 32 steps). Choose Pan and drag across the bars: they draw from the centre line, and playback auto-pans left and right. Choose Rep and set step 3 to ×3: that hat plays a fast triple. Choose Shift and raise one step to 100 %: it plays almost a 16th late. Choose Fine pitch on a sampler and set +100 ct: it sounds one semitone higher. Choose Release on Pad: higher values ring longer. Toggle a step off and on again: its graph values are kept.
 - R6. Type 12 in the Steps field: the grid shows 12 steps, and PAT-mode playback loops every 12 steps (three beats). Turn on step 30 at 32 steps, then press Auto: the length becomes 32 (two bars). Type 0 or 600: an error toast appears and the length is unchanged.
 - R5. Set the Closed Hat pan slider fully left and confirm the hats come only from the left ear. Do the same on the right. Then drag the volume slider to its maximum: the tooltip reads "Volume 200%" and the hats are clearly louder than at 100 %.
 

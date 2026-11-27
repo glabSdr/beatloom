@@ -6,7 +6,7 @@ use crate::instrument::{InstrumentSlot, Sampler};
 use crate::library::SampleLibrary;
 use crate::model::{ChannelKind, Pattern, PatternId, Project};
 use crate::synth::SynthInstrument;
-use crate::time::{clamp_bpm, swing_offset, ROOT_PITCH, TICKS_PER_BAR};
+use crate::time::{clamp_bpm, swing_offset, ROOT_PITCH, TICKS_PER_16TH, TICKS_PER_BAR};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PlayMode {
@@ -26,6 +26,19 @@ pub struct Event {
     pub velocity: f32,
     /// Gate length in ticks; `<= 0` means one-shot (play until the sound ends).
     pub gate: f32,
+    /// Per-event pan -1..=1 (multiplies the channel pan law).
+    pub pan: f32,
+    /// Fine pitch in semitones (step fine pitch: cents / 100).
+    pub detune: f32,
+    /// Release velocity 0..=1 (0.5 = channel release unchanged).
+    pub release: f32,
+}
+
+impl Event {
+    /// A plain note event with neutral pan, pitch and release.
+    pub fn note(tick: f64, channel: u16, pitch: u8, velocity: f32, gate: f32) -> Self {
+        Event { tick, channel, pitch, velocity, gate, pan: 0.0, detune: 0.0, release: crate::model::NEUTRAL_RELEASE }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -111,7 +124,22 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
             for (i, s) in steps.iter().enumerate().take(pat.length_steps as usize) {
                 if s.on && s.velocity > 0.0 {
                     let t = i as u32 * step_ticks;
-                    out.push(Event { tick: t as f64 + swing_offset(t, project.swing), channel: idx as u16, pitch: ROOT_PITCH, velocity: s.velocity, gate });
+                    // Shift: 100 % = 99 % of a 16th (FL Graph Editor). Rep: retrigger within the step.
+                    let start = t as f64 + swing_offset(t, project.swing) + s.shift as f64 * 0.99 * TICKS_PER_16TH as f64;
+                    let rep = s.rep.max(1) as u32;
+                    let sub = step_ticks as f64 / rep as f64;
+                    for k in 0..rep {
+                        out.push(Event {
+                            tick: start + k as f64 * sub,
+                            channel: idx as u16,
+                            pitch: ROOT_PITCH,
+                            velocity: s.velocity,
+                            gate: if one_shot { 0.0 } else { (gate as f64 / rep as f64) as f32 },
+                            pan: s.pan,
+                            detune: s.fine_pitch / 100.0,
+                            release: s.release,
+                        });
+                    }
                 }
             }
         }
@@ -120,13 +148,7 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
     for n in &pat.notes {
         if let Some(idx) = index_of(n.channel) {
             if n.velocity > 0.0 {
-                out.push(Event {
-                    tick: n.start as f64 + swing_offset(n.start, project.swing),
-                    channel: idx as u16,
-                    pitch: n.pitch,
-                    velocity: n.velocity,
-                    gate: n.length.max(1) as f32,
-                });
+                out.push(Event::note(n.start as f64 + swing_offset(n.start, project.swing), idx as u16, n.pitch, n.velocity, n.length.max(1) as f32));
             }
         }
     }
@@ -210,8 +232,8 @@ mod tests {
         let k = p.add_channel(|id| Channel::synth(id, "k", SynthPreset::Kick));
         let b = p.add_channel(|id| Channel::synth(id, "b", SynthPreset::Bass));
         let pat = &mut p.patterns[0];
-        pat.set_step(k, 0, Step { on: true, velocity: 1.0 });
-        pat.set_step(k, 1, Step { on: true, velocity: 1.0 });
+        pat.set_step(k, 0, Step { on: true, velocity: 1.0, ..Step::default() });
+        pat.set_step(k, 1, Step { on: true, velocity: 1.0, ..Step::default() });
         pat.notes.push(Note { channel: b, pitch: 40, start: 0, length: 48, velocity: 0.5 });
         p
     }
@@ -290,6 +312,28 @@ mod tests {
         // Ends at tick 480 + 2·384 = 1248 → song spans 4 whole bars.
         assert_eq!(p.song_bars(), 4);
         assert_eq!(s.length_ticks, 4.0 * 384.0);
+    }
+
+    /// gap-2: graph-editor step parameters reach the events.
+    #[test]
+    fn step_graph_params_compile_to_events() {
+        let mut p = proj();
+        let k = p.channels[0].id;
+        p.patterns[0].notes.clear();
+        p.patterns[0].steps.clear();
+        p.patterns[0].set_step(k, 0, Step { on: true, velocity: 0.9, pan: -0.5, release: 0.8, fine_pitch: 50.0, shift: 0.0, rep: 1 });
+        p.patterns[0].set_step(k, 4, Step { on: true, velocity: 1.0, shift: 1.0, ..Step::default() });
+        p.patterns[0].set_step(k, 8, Step { on: true, velocity: 1.0, rep: 3, ..Step::default() });
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        let e0 = s.events[0];
+        assert_eq!((e0.pan, e0.release, e0.detune), (-0.5, 0.8, 0.5), "pan, release, fine pitch (50 cents = 0.5 st)");
+        // Shift 100 % = 99 % of a 16th (FL Channel Rack › Graph Editor › Shift).
+        assert!((s.events[1].tick - (96.0 + 0.99 * 24.0)).abs() < 1e-9, "shifted tick {}", s.events[1].tick);
+        // Rep 3 retriggers the step three times within its length.
+        let reps: Vec<f64> = s.events.iter().skip(2).map(|e| e.tick).collect();
+        assert_eq!(reps, vec![192.0, 200.0, 208.0]);
+        // Defaults are neutral.
+        assert_eq!((s.events[1].pan, s.events[1].release, s.events[1].detune), (0.0, 0.5, 0.0));
     }
 
     #[test]
