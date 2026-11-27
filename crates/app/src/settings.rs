@@ -14,6 +14,12 @@ pub struct Settings {
     pub export_path: Option<String>,
     #[serde(default)]
     pub export_24bit: bool,
+    /// 32-bit float export (takes precedence over `export_24bit`).
+    #[serde(default)]
+    pub export_float: bool,
+    /// Export sample rate in Hz; `None` = 44.1 kHz.
+    #[serde(default)]
+    pub export_rate: Option<u32>,
     /// Output device name; `None` = system default.
     #[serde(default)]
     pub output_device: Option<String>,

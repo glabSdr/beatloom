@@ -10,12 +10,18 @@ use crate::library::SampleLibrary;
 use crate::model::{PatternId, Project};
 use crate::time::samples_per_tick;
 
+/// Default export sample rate.
 pub const EXPORT_SAMPLE_RATE: u32 = 44_100;
+/// Sample rates the export dialog offers.
+pub const EXPORT_RATES: [u32; 4] = [44_100, 48_000, 88_200, 96_000];
 
+/// WAV sample format (FL Studio "Exporting Audio & MIDI" › WAV bit depth).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BitDepth {
     Sixteen,
     TwentyFour,
+    /// IEEE 32-bit float: lossless copy of the renderer's output, no clipping.
+    Float32,
 }
 
 impl BitDepth {
@@ -23,7 +29,13 @@ impl BitDepth {
         match self {
             BitDepth::Sixteen => 16,
             BitDepth::TwentyFour => 24,
+            BitDepth::Float32 => 32,
         }
+    }
+
+    fn spec(self, sample_rate: u32) -> hound::WavSpec {
+        let sample_format = if self == BitDepth::Float32 { hound::SampleFormat::Float } else { hound::SampleFormat::Int };
+        hound::WavSpec { channels: 2, sample_rate, bits_per_sample: self.bits(), sample_format }
     }
 }
 
@@ -48,11 +60,13 @@ pub const MAX_TAIL_SECS: u32 = 30;
 pub struct ExportOptions {
     pub depth: BitDepth,
     pub tail: TailMode,
+    /// One of [`EXPORT_RATES`].
+    pub sample_rate: u32,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { depth: BitDepth::Sixteen, tail: TailMode::Cut }
+        ExportOptions { depth: BitDepth::Sixteen, tail: TailMode::Cut, sample_rate: EXPORT_SAMPLE_RATE }
     }
 }
 
@@ -120,35 +134,42 @@ pub fn render_project(project: &Project, current_pattern: Option<PatternId>, lib
     render_song(song, sample_rate, &|_| {}, None).unwrap_or_default()
 }
 
-/// [`render_project`] at the export rate with export options (tail mode).
+/// [`render_project`] with export options (tail mode, sample rate).
 pub fn render_project_with(project: &Project, current_pattern: Option<PatternId>, lib: &SampleLibrary, opts: &ExportOptions) -> Vec<f32> {
     let song = compile_for_export(project, current_pattern, lib);
-    render_song_with(song, EXPORT_SAMPLE_RATE, opts.tail, &|_| {}, None).unwrap_or_default()
+    render_song_with(song, opts.sample_rate, opts.tail, &|_| {}, None).unwrap_or_default()
 }
 
-/// Encode interleaved stereo f32 into a WAV file (clipped to ±1, no dither → deterministic).
-pub fn write_wav(path: &Path, samples: &[f32], sample_rate: u32, depth: BitDepth) -> Result<(), String> {
-    let spec = hound::WavSpec { channels: 2, sample_rate, bits_per_sample: depth.bits(), sample_format: hound::SampleFormat::Int };
-    let mut w = hound::WavWriter::create(path, spec).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+/// Write samples: integers are clipped to ±1 and rounded (no dither, so deterministic);
+/// float is written as is (non-finite values become 0).
+fn encode<W: std::io::Write + std::io::Seek>(w: &mut hound::WavWriter<W>, samples: &[f32], depth: BitDepth) -> Result<(), String> {
+    if depth == BitDepth::Float32 {
+        for &s in samples {
+            w.write_sample(if s.is_finite() { s } else { 0.0 }).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
     let max = ((1i64 << (depth.bits() - 1)) - 1) as f32;
     for &s in samples {
         let v = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
         w.write_sample((v * max).round() as i32).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+/// Encode interleaved stereo f32 into a WAV file.
+pub fn write_wav(path: &Path, samples: &[f32], sample_rate: u32, depth: BitDepth) -> Result<(), String> {
+    let mut w = hound::WavWriter::create(path, depth.spec(sample_rate)).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    encode(&mut w, samples, depth)?;
     w.finalize().map_err(|e| e.to_string())
 }
 
 /// Encode to an in-memory WAV (used by determinism tests).
 pub fn wav_bytes(samples: &[f32], sample_rate: u32, depth: BitDepth) -> Vec<u8> {
-    let spec = hound::WavSpec { channels: 2, sample_rate, bits_per_sample: depth.bits(), sample_format: hound::SampleFormat::Int };
     let mut cur = std::io::Cursor::new(Vec::new());
     {
-        let mut w = hound::WavWriter::new(&mut cur, spec).expect("in-memory wav");
-        let max = ((1i64 << (depth.bits() - 1)) - 1) as f32;
-        for &s in samples {
-            let v = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
-            w.write_sample((v * max).round() as i32).expect("write");
-        }
+        let mut w = hound::WavWriter::new(&mut cur, depth.spec(sample_rate)).expect("in-memory wav");
+        encode(&mut w, samples, depth).expect("write");
         w.finalize().expect("finalize");
     }
     cur.into_inner()
@@ -177,8 +198,12 @@ pub fn export_wav_with(
     progress: &dyn Fn(f32),
     cancel: Option<&AtomicBool>,
 ) -> Result<f64, String> {
+    let rate = opts.sample_rate;
+    if !EXPORT_RATES.contains(&rate) {
+        return Err(format!("unsupported export sample rate {rate} Hz (use one of {EXPORT_RATES:?})"));
+    }
     let song = compile_for_export(project, current_pattern, lib);
-    let audio = render_song_with(song, EXPORT_SAMPLE_RATE, opts.tail, progress, cancel).ok_or_else(|| "export cancelled".to_string())?;
-    write_wav(path, &audio, EXPORT_SAMPLE_RATE, opts.depth)?;
-    Ok(audio.len() as f64 / 2.0 / EXPORT_SAMPLE_RATE as f64)
+    let audio = render_song_with(song, rate, opts.tail, progress, cancel).ok_or_else(|| "export cancelled".to_string())?;
+    write_wav(path, &audio, rate, opts.depth)?;
+    Ok(audio.len() as f64 / 2.0 / rate as f64)
 }

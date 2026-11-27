@@ -301,3 +301,37 @@ fn export_tail_cut_leave_wrap() {
     let e = render_project_with(&Project::empty(), None, &lib, &opts(TailMode::Leave));
     assert_eq!(e.len(), 2 * song);
 }
+
+/// gap-64: 32-bit float WAV and selectable export sample rates.
+#[test]
+fn export_float32_and_sample_rates() {
+    use beatloom_core::render::{export_wav_with, render_song_with, ExportOptions, TailMode, EXPORT_RATES};
+    let p = four_bar_project(128.0);
+    let lib = SampleLibrary::default();
+    let dir = tmpdir("rates");
+    assert_eq!(EXPORT_RATES, [44_100, 48_000, 88_200, 96_000]);
+    assert_eq!(ExportOptions::default().sample_rate, EXPORT_SAMPLE_RATE);
+    // 32-bit float: header says float, samples are the renderer's f32 values exactly.
+    let path = dir.join("float.wav");
+    let opts = ExportOptions { depth: BitDepth::Float32, ..ExportOptions::default() };
+    export_wav_with(&p, None, &lib, &path, &opts, &|_| {}, None).unwrap();
+    let mut r = hound::WavReader::open(&path).unwrap();
+    assert_eq!((r.spec().sample_format, r.spec().bits_per_sample), (hound::SampleFormat::Float, 32));
+    let written: Vec<f32> = r.samples::<f32>().map(|s| s.unwrap()).collect();
+    let song = beatloom_core::compile_for_export(&p, None, &lib);
+    let rendered = render_song_with(song, EXPORT_SAMPLE_RATE, TailMode::Cut, &|_| {}, None).unwrap();
+    assert_eq!(written, rendered, "float export is lossless");
+    // Every rate keeps the exact 7.5 s duration (4 bars @ 128 BPM) and writes its rate.
+    for rate in EXPORT_RATES {
+        let path = dir.join(format!("r{rate}.wav"));
+        let secs = export_wav_with(&p, None, &lib, &path, &ExportOptions { sample_rate: rate, ..ExportOptions::default() }, &|_| {}, None).unwrap();
+        assert!((secs - 7.5).abs() <= 0.010, "{rate}: {secs}");
+        let r = hound::WavReader::open(&path).unwrap();
+        assert_eq!(r.spec().sample_rate, rate);
+        assert!((r.duration() as f64 / rate as f64 - 7.5).abs() <= 0.010);
+    }
+    // Unsupported rates are refused before anything is written.
+    let bad = dir.join("bad.wav");
+    let e = export_wav_with(&p, None, &lib, &bad, &ExportOptions { sample_rate: 12_345, ..ExportOptions::default() }, &|_| {}, None);
+    assert!(e.is_err() && !bad.exists());
+}

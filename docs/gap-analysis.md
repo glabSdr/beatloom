@@ -271,7 +271,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 
 | # | FL Studio feature | What FL Studio does (manual) | Status | Evidence | Gap: what exactly is absent | Pri | Eff |
 |---|---|---|---|---|---|---|---|
-| 64 | WAV bit depth and rate (EXP "WAV bit depth", "Output format") | 16-bit int, 24-bit int, 32-bit float | PARTIAL | `render.rs` `BitDepth`; `acceptance_four_bars_at_128_bpm_duration`, `export_24_bit_readable` | No 32-bit float; rate fixed at 44.1 kHz | P2 | S |
+| 64 | WAV bit depth and rate (EXP "WAV bit depth", "Output format") | 16-bit int, 24-bit int, 32-bit float | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-64)` on `gap-closure`.** `render.rs` `BitDepth::Float32` (IEEE float WAV, lossless, unclipped), `EXPORT_RATES = [44100, 48000, 88200, 96000]`, `ExportOptions.sample_rate` (other rates are refused before writing); `export.rs` 32-bit float button and Sample rate selector (persisted in settings). Tests: `export_float32_and_sample_rates` (float header and bit-exact samples; 7.5 s ±10 ms at every rate; bad rate → error and no file), `acceptance_four_bars_at_128_bpm_duration`, `export_24_bit_readable`. | None in logic. Dialog: §9 E4. | P2 | S |
 | 65 | MP3 / OGG / FLAC export (EXP "Output format") | Several output formats | MISSING | `render.rs` writes WAV with hound only | No encoders (the dependency whitelist excludes them) | P1 | M |
 | 66 | Offline render (EXP "About Rendering") | Non-real-time render | IMPLEMENTED | `render.rs` `render_song`; `deterministic_bit_identical_render`, `golden_starter_song` | — | P0 | — |
 | 67 | Split mixer tracks / stems (EXP "Split Mixer Tracks") | One WAV per track | MISSING | not found | No per-channel or per-track stems | P1 | M |
@@ -379,6 +379,8 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - E2. Start a long export (raise the clip repeat to 200), then press "Cancel render". The dialog reports "Export cancelled" and no partial file is left behind (D4).
 
 - E3. Add a Pad note in the last beat of a 1-bar song. Export three times with Tail = Cut, Leave and Wrap. Cut is exactly 2.00 s at 120 BPM and the pad stops abruptly. Leave is longer and the pad fades out naturally. Wrap is 2.00 s and the pad's release is audible at the very start, so looping the file is seamless.
+
+- E4. In the export dialog, choose 32-bit float and 96.0 kHz and export. Another player or editor reports the file as 32-bit float at 96000 Hz, with the same length as the 44.1 kHz export. Reopen the dialog: the choices are remembered.
 
 **AI (B19), with `--features ai`**
 - A1. Click ✦ AI, enter an API key, and type a prompt. New channels and patterns are added after the last clip, and BPM and swing change.
