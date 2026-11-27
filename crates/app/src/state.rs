@@ -38,6 +38,8 @@ pub struct UiState {
     pub snap: u32,
     pub new_note_velocity: f32,
     pub selected_clip: Option<usize>,
+    /// Record control moves as automation while playing in song mode.
+    pub rec_automation: bool,
     /// Channel rack display filter group.
     pub rack_group: beatloom_core::model::GroupFilter,
     /// Piano-roll clipboard (Ctrl+C / Ctrl+V), starts relative to the first note.
@@ -66,6 +68,7 @@ impl Default for UiState {
             playlist_snap: beatloom_core::time::TICKS_PER_BAR,
             note_clipboard: Vec::new(),
             rack_group: Default::default(),
+            rec_automation: false,
             modal: Modal::None,
             project_path: None,
             dirty: false,
@@ -200,6 +203,17 @@ impl Studio {
         f(&mut self.project.write());
         if !self.ui.peek().dirty {
             self.ui.write().dirty = true;
+        }
+    }
+
+    /// If automation recording is armed and the song is playing, record `value` (0..1) for
+    /// `target` at the playhead (FL "Recording automation").
+    #[track_caller]
+    pub fn record_move(self, target: beatloom_core::model::AutoTarget, value: f32) {
+        let (rec, song) = { let u = self.ui.peek(); (u.rec_automation, u.song_mode) };
+        let (tick, playing) = *self.transport.peek();
+        if rec && song && playing {
+            self.edit(|p| p.record_automation(target, tick.max(0.0) as u32, value));
         }
     }
 

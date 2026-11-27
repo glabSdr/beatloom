@@ -125,13 +125,22 @@ pub fn TopBar() -> Element {
                     span { class: "w-8 text-right font-mono text-xs text-muted-foreground", "{(swing * 100.0).round()}%" }
                 }
                 div { class: "flex items-center gap-1.5",
+                    button {
+                        class: if ui.read().rec_automation { "rounded px-1.5 py-0.5 text-xs font-bold bg-destructive text-white" } else { "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground" },
+                        title: "Record automation: while playing in SONG mode, moving volume / pan / main sliders writes automation clips",
+                        onclick: move |_| { let v = !ui.peek().rec_automation; ui.write().rec_automation = v; },
+                        "● Auto"
+                    }
                     Label { "Click" }
                     Switch { checked: metronome, title: "Metronome (M)", onchange: move |v| ui.write().metronome = v }
                 }
                 div { class: "flex items-center gap-1.5 w-28",
                     Label { "Main" }
                     Slider { min: 0.0, max: 150.0, step: 1.0, value: (master * 100.0).round() as f64, title: "Main volume",
-                        oninput: move |v: f64| s.edit(|p| p.master_volume = (v / 100.0) as f32) }
+                        oninput: move |v: f64| {
+                            s.edit(|p| p.master_volume = (v / 100.0) as f32);
+                            s.record_move(beatloom_core::model::AutoTarget::MasterVolume, (v / 150.0) as f32);
+                        } }
                 }
             }
             Button { variant: ButtonVariant::Ghost, size: ButtonSize::Icon, title: "Shortcuts & help (F1)", onclick: move |_| ui.write().modal = Modal::Help, "?" }

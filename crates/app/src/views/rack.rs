@@ -171,11 +171,17 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
             }
             div { class: "w-20", title: "Volume {(ch.volume * 100.0).round()}%",
                 Slider { min: 0.0, max: 200.0, step: 1.0, value: (ch.volume * 100.0).round() as f64,
-                    oninput: move |v: f64| s.edit(|p| if let Some(c) = p.channel_mut(id) { c.volume = (v / 100.0) as f32 }) }
+                    oninput: move |v: f64| {
+                        s.edit(|p| if let Some(c) = p.channel_mut(id) { c.volume = (v / 100.0) as f32 });
+                        s.record_move(beatloom_core::model::AutoTarget::Volume(id), (v / 200.0) as f32);
+                    } }
             }
             div { class: "w-14", title: "Pan {(ch.pan * 100.0).round()}",
                 Slider { min: -100.0, max: 100.0, step: 1.0, value: (ch.pan * 100.0).round() as f64,
-                    oninput: move |v: f64| s.edit(|p| if let Some(c) = p.channel_mut(id) { c.pan = (v / 100.0) as f32 }) }
+                    oninput: move |v: f64| {
+                        s.edit(|p| if let Some(c) = p.channel_mut(id) { c.pan = (v / 100.0) as f32 });
+                        s.record_move(beatloom_core::model::AutoTarget::Pan(id), ((v / 100.0 + 1.0) / 2.0) as f32);
+                    } }
             }
             button {
                 class: "w-36 truncate rounded-md border bg-background/60 px-2 py-1 text-left text-sm hover:border-primary",

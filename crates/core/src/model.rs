@@ -1680,6 +1680,32 @@ impl Project {
         self.playlist.automation.len() - 1
     }
 
+    /// Record a control move as automation at absolute `tick` (FL "Recording automation").
+    /// Writes into the clip for `target` that starts at or before `tick` (growing it to cover the
+    /// point), or creates one from the bar of `tick` to the song end on a new track. Points within
+    /// 6 ticks of the new one are replaced, so drags stay light.
+    pub fn record_automation(&mut self, target: AutoTarget, tick: u32, value: f32) {
+        let existing = self.playlist.automation.iter().enumerate().filter(|(_, a)| a.target == target && a.start <= tick).max_by_key(|(_, a)| a.start).map(|(i, _)| i);
+        let i = match existing {
+            Some(i) => i,
+            None => {
+                let start = tick / TICKS_PER_BAR * TICKS_PER_BAR;
+                let end = self.song_bars() * TICKS_PER_BAR;
+                let length = if end > start { end - start } else { 4 * TICKS_PER_BAR };
+                let track = self.playlist.tracks.min(63);
+                self.playlist.tracks = (track + 1).min(64);
+                self.playlist.automation.push(AutomationClip { target, track, start, length, points: Vec::new() });
+                self.playlist.automation.len() - 1
+            }
+        };
+        let a = &mut self.playlist.automation[i];
+        let rel = tick - a.start;
+        a.length = a.length.max(rel + 1);
+        a.points.retain(|p| p.tick.abs_diff(rel) > 6);
+        let at = a.points.partition_point(|p| p.tick < rel);
+        a.points.insert(at, AutoPoint { tick: rel, value: value.clamp(0.0, 1.0) });
+    }
+
     /// Place a sample on the playlist as an audio clip (FL: drag a sample onto the Playlist).
     /// Reuses a sampler channel already playing `path`, else creates one. Returns its id.
     pub fn add_audio_clip(&mut self, path: &str, name: &str, track: u32, start: u32, length: u32) -> ChannelId {
@@ -2429,6 +2455,31 @@ mod tests {
         let mut got: Vec<(u32, u8, u32)> = p.notes.iter().map(|x| (x.start, x.pitch, x.length)).collect();
         got.sort();
         assert_eq!(got, vec![(0, 60, 24), (24, 64, 24), (48, 67, 24), (72, 60, 24), (192, 72, 24)], "unselected notes untouched");
+    }
+
+    /// gap-75: recording automation from control moves (FL Mouse & Controller Recording).
+    #[test]
+    fn record_automation_into_clips() {
+        let mut p = Project::starter(); // 4-bar song
+        let kick = p.channels[0].id;
+        // First move creates a clip for the target, spanning from the bar to the song end.
+        p.record_automation(AutoTarget::Volume(kick), 400, 0.25);
+        assert_eq!(p.playlist.automation.len(), 1);
+        let a = &p.playlist.automation[0];
+        assert_eq!((a.start, a.length), (384, 3 * 384), "starts at the bar, runs to the song end");
+        assert_eq!(a.points, vec![AutoPoint { tick: 16, value: 0.25 }]);
+        // Later moves add points; moves within 6 ticks overwrite instead of piling up.
+        p.record_automation(AutoTarget::Volume(kick), 500, 0.5);
+        p.record_automation(AutoTarget::Volume(kick), 503, 0.6);
+        p.record_automation(AutoTarget::Volume(kick), 450, 0.4);
+        let pts: Vec<(u32, f32)> = p.playlist.automation[0].points.iter().map(|q| (q.tick, q.value)).collect();
+        assert_eq!(pts, vec![(16, 0.25), (66, 0.4), (119, 0.6)], "sorted; the move at 503 replaced the point at 500");
+        // A different target gets its own clip; past the clip end the clip grows.
+        p.record_automation(AutoTarget::MasterVolume, 0, 1.0);
+        assert_eq!(p.playlist.automation.len(), 2);
+        p.record_automation(AutoTarget::Volume(kick), 384 * 6, 0.9);
+        assert_eq!(p.playlist.automation[0].length, 384 * 5 + 1, "extended to cover the new point");
+        assert!(p.playlist.automation[0].track >= 1, "recorded clips go on their own track");
     }
 
     #[test]

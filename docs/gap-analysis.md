@@ -294,7 +294,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 72 | Audio recording (REC "Recording Audio") | Arm a mixer track and record | MISSING | no input stream in `device.rs` | — | P2 | L |
 | 73 | MIDI input (REC "Recording Notes") | Play and record from MIDI controllers | NOT-IN-SCOPE | **Moved to ROADMAP 2026-11-27 (`docs(gap-73)`, branch `missing-closure`).** Excluded by the gap-closure ground rules ("no VST/recording/MIDI"), which restate the original v1 spec constraint. No code added. | Reason: MIDI input is excluded by the spec; it also needs a MIDI crate outside the whitelist (`deps.md`). | P1 | M |
 | 74 | VST/AU hosting (WRAP; BR "Plugin Database") | Load VST 1/2/3 and AU plugins | MISSING | not found | — | P2 | L |
-| 75 | Automation recording (AREC "Recording automation") | Record knob moves into automation | MISSING | not found | — | P2 | M |
+| 75 | Automation recording (AREC "Recording automation") | Record knob moves into automation | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-75)` on `missing-closure`.** `model.rs` `Project::record_automation` (writes into the target's clip, creating it bar-aligned on a new track or growing it; thins points within 6 ticks); `state.rs` `Studio::record_move` (armed, song mode, playing); `rack.rs` volume and pan sliders and `topbar.rs` Main slider record their moves; "● Auto" toggle. Test: `model::tests::record_automation_into_clips`. | Mouse recording only. **Controller (MIDI) recording is NOT-IN-SCOPE** (spec excludes MIDI). UI: §9 M75. | P2 | M |
 
 ## 8. Top 10 recommended next features
 
@@ -432,6 +432,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - M37. Select a long chord and press Strum ↑: its notes start one after another, lowest first. Press Arp ↑ on another chord: it becomes a run of single notes. Select a long note and press Ctrl+U: it splits into snap-sized pieces.
 - M39. In the piano roll choose Lane = Velocity and drag across the lane: the bars follow and the notes get louder or softer. Choose Pitch, click a point at the centre at bar 1 and another at the top at bar 2: a held note bends up two semitones. Right-click a point to delete it.
 - M56. Select a sample in the browser and type `Kick, 808` in the Tags field: chips "#808" and "#Kick" appear. Tag another file `808`. Click #808: both files are listed. Switch to "all" and add #Kick: only the first file remains. Restart the app: the tags are still there.
+- M75. Press "● Auto" (it turns red), switch to SONG and play. Drag the Bass volume slider up and down for a few bars, then stop. A "Bass · Volume" automation clip with the drawn curve appears on a new track, and playback repeats the moves.
 
 ## 10. Gap-closure summary (2026-11-27, branch `gap-closure`)
 
