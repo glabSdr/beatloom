@@ -140,6 +140,14 @@ impl DeclickMode {
 pub struct SampleOpts {
     /// Play the sample backwards (Precomputed Processes › Reverse).
     pub reverse: bool,
+    /// Start offset as a fraction 0..1 of the sample, along the playback direction (Playback › Start Offset).
+    pub start: f32,
+}
+
+impl SampleOpts {
+    fn sanitize(&mut self) {
+        self.start = if self.start.is_finite() { self.start.clamp(0.0, 0.999) } else { 0.0 };
+    }
 }
 
 /// The small fixed parameter set every synth preset exposes.
@@ -282,6 +290,7 @@ impl Channel {
         self.choke_group = self.choke_group.min(MAX_CHOKE_GROUP);
         self.polyphony = self.polyphony.clamp(1, MAX_POLYPHONY);
         self.root_note = self.root_note.clamp(PITCH_MIN, PITCH_MAX);
+        self.sample.sanitize();
         if let ChannelKind::Synth { params, .. } = &mut self.kind {
             *params = params.sanitized();
         }

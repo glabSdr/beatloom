@@ -78,6 +78,8 @@ pub fn ChannelSettings() -> Element {
                     Label { "Reverse" }
                     Switch { checked: ch.sample.reverse, title: "Play the sample backwards", onchange: move |v: bool| edit(Box::new(move |c| c.sample.reverse = v)) }
                 }
+                Param { label: "Start offset", value: (ch.sample.start * 100.0) as f64, min: 0.0, max: 99.9, step: 0.1, unit: " %",
+                    oninput: move |v: f64| edit(Box::new(move |c| c.sample.start = (v / 100.0) as f32)) }
                 div { class: "flex items-center justify-between gap-2",
                     Label { "Declick" }
                     Select {

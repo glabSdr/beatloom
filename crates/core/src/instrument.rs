@@ -31,6 +31,8 @@ pub struct VoiceState {
     pub vel: f32,
     /// Sampler read position (frames) and increment.
     pub pos: f64,
+    /// Read position at note start (start offset), for the declick fade-in.
+    pub pos0: f64,
     pub rate: f64,
     /// Oscillator phases 0..1.
     pub phase: [f32; 4],
@@ -94,7 +96,8 @@ impl Sampler {
 impl Instrument for Sampler {
     fn start(&self, v: &mut VoiceState, ctx: &NoteCtx) {
         let semis = ctx.pitch as f64 - ROOT_PITCH as f64 + ctx.transpose as f64;
-        v.pos = 0.0;
+        v.pos = (self.opts.start.clamp(0.0, 1.0) as f64 * self.sample.frames() as f64).floor();
+        v.pos0 = v.pos;
         v.rate = semitone_ratio(semis) * self.sample.sample_rate as f64 / ctx.sample_rate.max(1.0) as f64;
         v.vel = ctx.velocity;
         v.sr = ctx.sample_rate;
@@ -119,7 +122,7 @@ impl Instrument for Sampler {
             let remaining = (frames as f64 - v.pos) / rate;
             g *= (remaining / fade).min(1.0) as f32;
             if self.declick == DeclickMode::Generic {
-                g *= ((v.pos / rate + 1.0) / fade).min(1.0) as f32;
+                g *= (((v.pos - v.pos0) / rate + 1.0) / fade).min(1.0) as f32;
             }
         }
         out[0] = (l0 + (l1 - l0) * frac) * g;

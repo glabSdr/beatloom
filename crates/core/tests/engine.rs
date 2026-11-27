@@ -461,3 +461,22 @@ fn sampler_reverse_plays_backwards() {
     let fwd = render_sampler(&p, ramp_sample(), SR as usize * 2);
     assert!(fwd[0] < 0.01 && fwd[SR as usize - 10] > 0.69);
 }
+
+/// gap-23: start offset skips into the sample (FL Sampler › Playback › Start Offset).
+#[test]
+fn sampler_start_offset() {
+    let mut p = plain_sampler();
+    p.master_volume = 0.5; // ramp × 0.5 stays below the soft-clip knee → exact values
+    p.channels[0].sample.start = 0.5;
+    let out = render_sampler(&p, ramp_sample(), SR as usize * 2);
+    assert!((out[0] - 0.25).abs() < 1e-3, "starts half-way: {}", out[0]);
+    assert!((last_nonzero(&out) as i64 - SR as i64 / 2).abs() <= 2, "half the length");
+    // Offset applies along the playback direction: reversed + 50 % starts mid-way, going down.
+    p.channels[0].sample.reverse = true;
+    let out = render_sampler(&p, ramp_sample(), SR as usize * 2);
+    assert!((out[0] - 0.25).abs() < 1e-3 && out[1000] < out[0], "reverse from the middle");
+    assert!((last_nonzero(&out) as i64 - SR as i64 / 2).abs() <= 2);
+    // Out-of-range values are clamped on load.
+    let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"sampler","path":"x"},"sample":{"start":3}}]}"#;
+    assert!(Project::from_json(j).unwrap().channels[0].sample.start < 1.0);
+}
