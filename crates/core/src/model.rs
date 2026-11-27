@@ -134,6 +134,41 @@ impl DeclickMode {
     }
 }
 
+/// Per-channel low-pass filter with its own envelope (FL "Instrument" tab › Filter section).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterOpts {
+    pub enabled: bool,
+    /// Normalised cutoff 0..1 → 20 Hz · 1000^cutoff (20 Hz … 20 kHz).
+    pub cutoff: f32,
+    /// 0..1; near 1 the filter rings strongly.
+    pub resonance: f32,
+    /// Envelope depth -1..1, in units of 6 octaves.
+    pub env_amount: f32,
+    pub env: Adsr,
+}
+
+impl Default for FilterOpts {
+    fn default() -> Self {
+        FilterOpts { enabled: false, cutoff: 1.0, resonance: 0.0, env_amount: 0.0, env: Adsr { attack: 0.0, decay: 0.3, sustain: 0.0, release: 0.3 } }
+    }
+}
+
+impl FilterOpts {
+    /// Cutoff in Hz for an envelope level 0..1 (before clamping to the sample rate).
+    pub fn cutoff_hz(&self, env_level: f32) -> f32 {
+        20.0 * 1000f32.powf(self.cutoff) * (self.env_amount * 6.0 * env_level).exp2()
+    }
+
+    fn sanitize(&mut self) {
+        let fin = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.cutoff = fin(self.cutoff, 0.0, 1.0, 1.0);
+        self.resonance = fin(self.resonance, 0.0, 1.0, 0.0);
+        self.env_amount = fin(self.env_amount, -1.0, 1.0, 0.0);
+        self.env = self.env.sanitized();
+    }
+}
+
 /// Sample loop behaviour while a note is held (FL Studio "Sampler Channel Settings" › Playback).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -273,6 +308,9 @@ pub struct Channel {
     /// Sampler playback options (ignored by synth channels).
     #[serde(default, skip_serializing_if = "is_default_opts")]
     pub sample: SampleOpts,
+    /// Low-pass filter with envelope (any channel kind).
+    #[serde(default, skip_serializing_if = "is_default_filter")]
+    pub filter: FilterOpts,
     /// Root key: the note that plays the sample (or synth) at its native pitch. MIDI, C4 = 60.
     #[serde(default = "default_root")]
     pub root_note: u8,
@@ -286,6 +324,9 @@ fn one() -> f32 {
 }
 fn default_poly() -> u8 {
     DEFAULT_POLYPHONY
+}
+fn is_default_filter(f: &FilterOpts) -> bool {
+    *f == FilterOpts::default()
 }
 fn is_default_opts(o: &SampleOpts) -> bool {
     *o == SampleOpts::default()
@@ -319,6 +360,7 @@ impl Channel {
             slide_time: 0.1,
             declick: DeclickMode::OutOnly,
             sample: SampleOpts::default(),
+            filter: FilterOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
         }
@@ -342,6 +384,7 @@ impl Channel {
             slide_time: 0.1,
             declick: DeclickMode::OutOnly,
             sample: SampleOpts::default(),
+            filter: FilterOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
         }
@@ -364,6 +407,7 @@ impl Channel {
         self.polyphony = self.polyphony.clamp(1, MAX_POLYPHONY);
         self.root_note = self.root_note.clamp(PITCH_MIN, PITCH_MAX);
         self.sample.sanitize();
+        self.filter.sanitize();
         self.slide_time = if self.slide_time.is_finite() { self.slide_time.clamp(0.0, 5.0) } else { 0.1 };
         if let ChannelKind::Synth { params, .. } = &mut self.kind {
             *params = params.sanitized();

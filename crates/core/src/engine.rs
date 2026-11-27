@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::compile::{CompiledSong, Event};
-use crate::envelope::Adsr;
+use crate::envelope::{Adsr, EnvState};
 use crate::instrument::{Instrument, NoteCtx, Sampler, VoiceState};
 use crate::sample::SampleData;
 use crate::spsc::{self, Consumer, Producer};
@@ -106,6 +106,9 @@ struct Voice {
     /// Remaining glide in semitones (porta / slides) and its per-sample step towards 0.
     glide: f32,
     glide_step: f32,
+    /// Filter envelope and state-variable filter integrators (L ic1, ic2, R ic1, ic2).
+    fenv: EnvState,
+    svf: [f32; 4],
     state: VoiceState,
 }
 
@@ -259,6 +262,7 @@ impl Engine {
                 }
             } else {
                 v.state.env.release();
+                v.fenv.release();
             }
         }
     }
@@ -382,7 +386,12 @@ impl Engine {
             }
         }
         let v = &mut self.voices[slot];
-        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, glide, glide_step, state: VoiceState::default() };
+        let filter = ch.filter;
+        let mut fenv = EnvState::default();
+        if filter.enabled {
+            fenv.start(&filter.env, self.sr);
+        }
+        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, glide, glide_step, fenv, svf: [0.0; 4], state: VoiceState::default() };
         self.song.channels[channel as usize].instrument.start(&mut v.state, &ctx);
     }
 
@@ -465,6 +474,7 @@ impl Engine {
             if v.gate >= 0 {
                 if v.gate == 0 {
                     v.state.env.release();
+                    v.fenv.release();
                 }
                 v.gate -= 1;
             }
@@ -479,6 +489,11 @@ impl Engine {
             if !c.instrument.next(&mut v.state, &mut f) {
                 v.active = false;
                 continue;
+            }
+            if c.filter.enabled {
+                let level = v.fenv.next();
+                let fc = c.filter.cutoff_hz(level).clamp(20.0, 0.45 * self.sr);
+                svf_lowpass(&mut v.svf, &mut f, fc / self.sr, c.filter.resonance);
             }
             let mut g = 1.0;
             if v.kill > 0 {
@@ -517,6 +532,25 @@ impl Engine {
             acc[1] += s;
         }
         acc
+    }
+}
+
+/// Topology-preserving state-variable low-pass (one stereo frame, in place).
+/// `fc` is the cutoff as a fraction of the sample rate.
+#[inline]
+fn svf_lowpass(s: &mut [f32; 4], f: &mut [f32; 2], fc: f32, resonance: f32) {
+    let g = (std::f32::consts::PI * fc).tan();
+    let k = 2.0 - 1.95 * resonance.clamp(0.0, 1.0);
+    let a1 = 1.0 / (1.0 + g * (g + k));
+    let (a2, a3) = (g * a1, g * g * a1);
+    for ch in 0..2 {
+        let (ic1, ic2) = (s[2 * ch], s[2 * ch + 1]);
+        let v3 = f[ch] - ic2;
+        let v1 = a1 * ic1 + a2 * v3;
+        let v2 = ic2 + a2 * ic1 + a3 * v3;
+        s[2 * ch] = 2.0 * v1 - ic1;
+        s[2 * ch + 1] = 2.0 * v2 - ic2;
+        f[ch] = v2;
     }
 }
 

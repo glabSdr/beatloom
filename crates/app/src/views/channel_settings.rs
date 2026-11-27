@@ -201,6 +201,28 @@ pub fn ChannelSettings() -> Element {
             }
             div { class: "flex flex-col gap-2 rounded-md border p-2",
                 div { class: "flex items-center justify-between gap-2",
+                    Label { "Filter" }
+                    Switch { checked: ch.filter.enabled, title: "Low-pass filter with envelope", onchange: move |v: bool| edit(Box::new(move |c| c.filter.enabled = v)) }
+                }
+                if ch.filter.enabled {
+                    Param { label: "Cutoff", value: ch.filter.cutoff_hz(0.0).round() as f64, min: 20.0, max: 20000.0, step: 1.0, unit: " Hz",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.filter.cutoff = ((v.max(20.0) / 20.0).ln() / 1000f64.ln()) as f32)) }
+                    Param { label: "Resonance", value: ch.filter.resonance as f64, min: 0.0, max: 1.0, step: 0.01, unit: "",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.filter.resonance = v as f32)) }
+                    Param { label: "Env amount", value: ch.filter.env_amount as f64, min: -1.0, max: 1.0, step: 0.01, unit: "",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.filter.env_amount = v as f32)) }
+                    Param { label: "Env attack", value: ch.filter.env.attack as f64, min: 0.0, max: 2.0, step: 0.001, unit: " s",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.filter.env.attack = v as f32)) }
+                    Param { label: "Env decay", value: ch.filter.env.decay as f64, min: 0.0, max: 2.0, step: 0.001, unit: " s",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.filter.env.decay = v as f32)) }
+                    Param { label: "Env sustain", value: ch.filter.env.sustain as f64, min: 0.0, max: 1.0, step: 0.01, unit: "",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.filter.env.sustain = v as f32)) }
+                    Param { label: "Env release", value: ch.filter.env.release as f64, min: 0.0, max: 4.0, step: 0.001, unit: " s",
+                        oninput: move |v: f64| edit(Box::new(move |c| c.filter.env.release = v as f32)) }
+                }
+            }
+            div { class: "flex flex-col gap-2 rounded-md border p-2",
+                div { class: "flex items-center justify-between gap-2",
                     Label { "Mono" }
                     Switch { checked: ch.mono, title: "One note at a time", onchange: move |v: bool| edit(Box::new(move |c| c.mono = v)) }
                     Label { "Porta" }

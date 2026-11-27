@@ -633,3 +633,47 @@ fn mono_and_porta_glide() {
     let out = left(&render(&mut e, SR as usize * 2));
     assert!((zc_rate(&out[s + 200..s + 2400]) - 882.0).abs() < 40.0);
 }
+
+/// Deterministic white noise, 2 s.
+fn noise_sample() -> Arc<SampleData> {
+    let mut x = 0x1234_5678u32;
+    Arc::new(SampleData::mono((0..SR as usize * 2).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; (x as f32 / u32::MAX as f32) * 0.6 - 0.3 }).collect(), SR))
+}
+
+fn brightness(x: &[f32]) -> f32 {
+    let d: f32 = x.windows(2).map(|w| (w[1] - w[0]).abs()).sum();
+    d / x.iter().map(|v| v.abs()).sum::<f32>().max(1e-9)
+}
+
+/// gap-19: per-channel low-pass filter with resonance and a filter envelope (FL Instrument › Filter).
+#[test]
+fn channel_filter_cutoff_resonance_envelope() {
+    let run = |f: Option<FilterOpts>, sample: Arc<SampleData>| {
+        let mut p = plain_sampler();
+        p.master_volume = 0.5;
+        if let Some(f) = f {
+            p.channels[0].filter = f;
+        }
+        render_sampler(&p, sample, SR as usize)
+    };
+    let open = run(None, noise_sample());
+    let dark = run(Some(FilterOpts { enabled: true, cutoff: 0.3, ..FilterOpts::default() }), noise_sample());
+    assert!(brightness(&dark) < brightness(&open) * 0.5, "low cutoff darkens: {} vs {}", brightness(&dark), brightness(&open));
+    // Resonance boosts a sine sitting at the cutoff frequency.
+    let at_441 = (441.0f32 / 20.0).ln() / 1000f32.ln(); // normalised cutoff for 441 Hz
+    let flat = run(Some(FilterOpts { enabled: true, cutoff: at_441, resonance: 0.0, ..FilterOpts::default() }), sine_sample(441.0, 1.0));
+    let peaky = run(Some(FilterOpts { enabled: true, cutoff: at_441, resonance: 0.9, ..FilterOpts::default() }), sine_sample(441.0, 1.0));
+    assert!(peak(&peaky[10_000..]) > peak(&flat[10_000..]) * 2.0, "resonance: {} vs {}", peak(&peaky[10_000..]), peak(&flat[10_000..]));
+    // Filter envelope: a positive amount opens the filter at the attack and closes as it decays.
+    let env = FilterOpts {
+        enabled: true,
+        cutoff: 0.2,
+        env_amount: 1.0,
+        env: beatloom_core::envelope::Adsr { attack: 0.0, decay: 0.15, sustain: 0.0, release: 0.05 },
+        ..FilterOpts::default()
+    };
+    let swept = run(Some(env), noise_sample());
+    assert!(brightness(&swept[200..2400]) > brightness(&swept[20_000..22_200]) * 1.5, "envelope sweeps the cutoff down");
+    // Disabled = bit-identical to no filter.
+    assert_eq!(run(Some(FilterOpts { enabled: false, cutoff: 0.1, ..FilterOpts::default() }), noise_sample()), open);
+}

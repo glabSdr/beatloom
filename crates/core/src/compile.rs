@@ -53,6 +53,7 @@ pub struct ChannelRt {
     pub mono: bool,
     pub porta: bool,
     pub slide_secs: f32,
+    pub filter: crate::model::FilterOpts,
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +121,7 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                 mono: c.mono,
                 porta: c.porta,
                 slide_secs: c.slide_time,
+                filter: c.filter,
             }
         })
         .collect()

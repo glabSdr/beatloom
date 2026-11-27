@@ -41,3 +41,7 @@
   - **Mono** fades the channel's other voices over 64 samples when a new note starts.
   - **Porta** starts every new note at the channel's previous pitch and glides linearly, in semitones, to its own pitch over `slide_time` (default 0.1 s). The glide retriggers the sound rather than bending the old voice legato; that keeps all instruments on one code path.
   - **The glide is a per-voice `pitch_mod`** set by the engine every frame. Later rows reuse it for LFO pitch and slide/porta notes.
+- **Filter (gap 19, 2026-11-27).**
+  - **Design:** one per-voice low-pass (a topology-preserving state-variable filter) with resonance and its own ADSR, sweeping the cutoff by up to ±6 octaves. It applies to every channel kind, after the instrument.
+  - **Filter types:** the manual's Filter Section also lists other types; "Per-channel filter with envelopes" (row #19) is met with low-pass only.
+  - **Scope boundary:** step/note Mod X/Y were moved to the roadmap by the gap-closure work. They remain roadmap items (ground rule 1), even though this filter now gives them a target.
