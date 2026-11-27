@@ -1,6 +1,6 @@
 //! Channel rack: one row per channel with mute/solo/volume/pan and the step grid.
 
-use beatloom_core::model::{Channel, ChannelId, ChannelKind, GraphParam, Step, SynthPreset};
+use beatloom_core::model::{Channel, ChannelId, ChannelKind, GraphParam, GroupFilter, Step, SynthPreset};
 use dioxus::prelude::*;
 
 use crate::state::{studio, View};
@@ -10,7 +10,18 @@ use crate::ui::*;
 pub fn Rack() -> Element {
     let s = studio();
     let pat_id = s.current_pattern();
-    let ids: Vec<ChannelId> = s.project.read().channels.iter().map(|c| c.id).collect();
+    let filter = s.ui.read().rack_group.clone();
+    let ids: Vec<ChannelId> = s.project.read().filtered_channels(&filter).iter().map(|c| c.id).collect();
+    let groups = s.project.read().channel_groups();
+    let encode = |f: &GroupFilter| match f { GroupFilter::All => "*".to_string(), GroupFilter::Unsorted => "".to_string(), GroupFilter::Group(g) => format!("g:{g}") };
+    let group_options: Vec<(String, String)> = [("*".to_string(), "All channels".to_string()), ("".to_string(), "Unsorted".to_string())]
+        .into_iter()
+        .chain(groups.iter().map(|g| (format!("g:{g}"), g.clone())))
+        .collect();
+    let filter_value = encode(&filter);
+    // Page Up / Page Down step through the filter groups (FL Channel Filter Groups).
+    let all_filters: Vec<GroupFilter> = [GroupFilter::All, GroupFilter::Unsorted].into_iter().chain(groups.iter().cloned().map(GroupFilter::Group)).collect();
+    let cur = all_filters.iter().position(|f| *f == filter).unwrap_or(0);
     let presets: Vec<(String, String)> = std::iter::once(("".to_string(), "+ Synth…".to_string()))
         .chain(SynthPreset::ALL.iter().map(|p| (p.id().to_string(), p.label().to_string())))
         .collect();
@@ -24,9 +35,29 @@ pub fn Rack() -> Element {
         }
     };
     rsx! {
-        div { class: "h-full overflow-auto p-3",
+        div { class: "h-full overflow-auto p-3 outline-none",
+            tabindex: 0,
+            onkeydown: move |e: KeyboardEvent| {
+                let n = all_filters.len();
+                let next = match e.key() { Key::PageDown => Some((cur + 1) % n), Key::PageUp => Some((cur + n - 1) % n), _ => None };
+                if let Some(i) = next {
+                    e.prevent_default();
+                    let mut ui = s.ui;
+                    ui.write().rack_group = all_filters[i].clone();
+                }
+            },
             ondragover: move |e: DragEvent| e.prevent_default(),
             ondrop: drop_new,
+            div { class: "flex items-center gap-2 pb-2 text-xs",
+                Label { "Show" }
+                Select { class: "h-7 w-40", value: filter_value, options: group_options,
+                    onchange: move |v: String| {
+                        let f = if v == "*" { GroupFilter::All } else if v.is_empty() { GroupFilter::Unsorted } else { GroupFilter::Group(v.trim_start_matches("g:").to_string()) };
+                        let mut ui = s.ui;
+                        ui.write().rack_group = f;
+                    } }
+                span { class: "text-muted-foreground", "Page Up / Page Down: switch group · set a channel's group in its settings" }
+            }
             div { class: "flex flex-col gap-1 min-w-max",
                 if ids.is_empty() {
                     div { class: "rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground",

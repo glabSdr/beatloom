@@ -38,6 +38,8 @@ pub struct UiState {
     pub snap: u32,
     pub new_note_velocity: f32,
     pub selected_clip: Option<usize>,
+    /// Channel rack display filter group.
+    pub rack_group: beatloom_core::model::GroupFilter,
     /// Piano-roll clipboard (Ctrl+C / Ctrl+V), starts relative to the first note.
     pub note_clipboard: Vec<beatloom_core::model::Note>,
     /// Playlist snap grid in ticks (384 = bar).
@@ -63,6 +65,7 @@ impl Default for UiState {
             dragged_sample: None,
             playlist_snap: beatloom_core::time::TICKS_PER_BAR,
             note_clipboard: Vec::new(),
+            rack_group: Default::default(),
             modal: Modal::None,
             project_path: None,
             dirty: false,

@@ -308,6 +308,9 @@ pub struct Channel {
     pub choke_group: u8,
     #[serde(default = "default_poly")]
     pub polyphony: u8,
+    /// Display filter group in the channel rack ("" = Unsorted).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     /// Share of the global swing this channel follows, 0..1 (Misc › Time › Swing mix).
     #[serde(default = "one", skip_serializing_if = "is_one_f32")]
     pub swing_mix: f32,
@@ -376,6 +379,7 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            group: String::new(),
             swing_mix: 1.0,
             mono: false,
             porta: false,
@@ -401,6 +405,7 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            group: String::new(),
             swing_mix: 1.0,
             mono: false,
             porta: false,
@@ -1071,6 +1076,16 @@ fn fmt_version() -> u32 {
     FORMAT_VERSION
 }
 
+/// Which channels the rack shows (FL "Channel Filter Groups").
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum GroupFilter {
+    #[default]
+    All,
+    /// Channels with no group.
+    Unsorted,
+    Group(String),
+}
+
 #[derive(Debug)]
 pub enum ProjectError {
     Io(String),
@@ -1175,6 +1190,26 @@ impl Project {
         }
         let n = self.unique_channel_name(name);
         self.add_channel(|id| Channel::sampler(id, n, path))
+    }
+
+    /// Named channel groups, sorted, without duplicates.
+    pub fn channel_groups(&self) -> Vec<String> {
+        let mut g: Vec<String> = self.channels.iter().map(|c| c.group.trim().to_string()).filter(|g| !g.is_empty()).collect();
+        g.sort();
+        g.dedup();
+        g
+    }
+
+    /// Channels shown by a rack display filter, in rack order.
+    pub fn filtered_channels(&self, f: &GroupFilter) -> Vec<&Channel> {
+        self.channels
+            .iter()
+            .filter(|c| match f {
+                GroupFilter::All => true,
+                GroupFilter::Unsorted => c.group.trim().is_empty(),
+                GroupFilter::Group(g) => c.group.trim() == g,
+            })
+            .collect()
     }
 
     pub fn channel(&self, id: ChannelId) -> Option<&Channel> {
@@ -1825,6 +1860,25 @@ mod tests {
         assert_eq!(a.value_at(400.0), 0.5);
         assert!(p.playlist.tracks >= 4, "track count grows to fit");
         assert_eq!(AutoTarget::MasterVolume.current(&p), 0.8 / 1.5);
+    }
+
+    /// gap-14: channel display filter groups (FL Channel Rack › Channel Filter Groups).
+    #[test]
+    fn channel_filter_groups() {
+        let mut p = Project::starter(); // Kick, Clap, Closed Hat, Bass, Keys
+        let ids: Vec<ChannelId> = p.channels.iter().map(|c| c.id).collect();
+        for (i, g) in [(0, "Drums"), (1, "Drums"), (2, "Drums"), (3, "Synths")] {
+            p.channel_mut(ids[i]).unwrap().group = g.into();
+        }
+        assert_eq!(p.channel_groups(), vec!["Drums".to_string(), "Synths".to_string()]);
+        let names = |f: GroupFilter| p.filtered_channels(&f).iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(GroupFilter::All).len(), 5);
+        assert_eq!(names(GroupFilter::Group("Drums".into())), vec!["Kick", "Clap", "Closed Hat"]);
+        assert_eq!(names(GroupFilter::Unsorted), vec!["Keys"]);
+        // Saved with the project; empty group not written.
+        let q = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(q.channels[0].group, "Drums");
+        assert!(!Project::starter().to_json().contains("\"group\""));
     }
 
     #[test]

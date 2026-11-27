@@ -173,6 +173,10 @@ pub fn ChannelSettings() -> Element {
                 Label { "Channel" }
                 Input { value: ch.name.clone(), onchange: move |v: String| { let v = v.trim().to_string(); if !v.is_empty() { edit(Box::new(move |c| c.name = v)) } } }
             }
+            div { class: "flex flex-col gap-1",
+                Label { "Group" }
+                Input { value: ch.group.clone(), placeholder: "e.g. Drums (empty = Unsorted)", onchange: move |v: String| { let v = v.trim().to_string(); edit(Box::new(move |c| c.group = v)) } }
+            }
             div { class: "flex flex-col gap-2 rounded-md border p-2", {kind_block} }
             div { class: "flex flex-col gap-2 rounded-md border p-2",
                 Param { label: "Pitch", value: ch.pitch as f64, min: -48.0, max: 48.0, step: 1.0, unit: " st",
