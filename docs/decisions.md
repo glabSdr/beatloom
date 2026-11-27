@@ -29,3 +29,4 @@
   - **Exact loop length in pattern mode.** Pattern mode now loops at the exact length (`Pattern::length_ticks`), so a 12-step pattern loops every 12 steps.
   - **Whole bars in the playlist.** Song-mode clips still occupy whole bars (`assumptions.md` §7): a 12-step clip plays 12 steps, then rests for the remainder of the bar.
   - **`length_ticks` bug fix.** `Pattern::length_ticks` used to round any note up to a whole bar. It now extends the length only when a note runs past the steps, which is what its doc comment always said.
+- **Export tail (gap 68, 2026-11-27).** Tail modes follow FL's Cut / Leave / Wrap remainder. **Cut stays the default**, because `assumptions.md` §9 and the export-duration acceptance criterion require exact song length. Leave renders until every voice has finished, capped at 30 s (`MAX_TAIL_SECS`) so a 10-minute sample cannot balloon an export. Wrap mixes that same tail into the start and keeps the exact length.

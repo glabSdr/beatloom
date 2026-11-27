@@ -254,3 +254,50 @@ fn export_cancel_mid_render_writes_nothing() {
     assert!(export_wav(&p, None, &SampleLibrary::default(), &path, BitDepth::Sixteen, &|_| {}, Some(&ok)).is_ok());
     assert!(path.exists());
 }
+
+/// One bar at 120 BPM (2 s) with a pad note in the last beat: its 0.8 s release runs past the end.
+fn tail_project() -> Project {
+    let mut p = Project::empty();
+    let pad = p.add_channel(|id| Channel::synth(id, "pad", SynthPreset::Pad));
+    p.patterns[0].notes.push(Note { channel: pad, pitch: 60, start: 288, length: 96, velocity: 1.0 });
+    p
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+}
+
+/// gap-68: export tail modes (FL "Exporting Audio & MIDI" › Project type › Tail).
+#[test]
+fn export_tail_cut_leave_wrap() {
+    use beatloom_core::render::{render_project_with, ExportOptions, TailMode, MAX_TAIL_SECS};
+    let p = tail_project();
+    let lib = SampleLibrary::default();
+    let sr = EXPORT_SAMPLE_RATE as usize;
+    let song = 2 * sr; // stereo frames → interleaved samples = 2 × frames
+    let opts = |tail| ExportOptions { tail, ..ExportOptions::default() };
+    let cut = render_project_with(&p, None, &lib, &opts(TailMode::Cut));
+    let leave = render_project_with(&p, None, &lib, &opts(TailMode::Leave));
+    let wrap = render_project_with(&p, None, &lib, &opts(TailMode::Wrap));
+    // Cut: exact song length (the acceptance criterion's default).
+    assert_eq!(cut.len(), 2 * song);
+    assert!(rms(&cut[cut.len() - 2000..]) > 0.01, "pad still sounding when cut");
+    // Leave: the release rings out after the song end, then stops.
+    assert!(leave.len() > cut.len(), "tail appended");
+    assert!(leave.len() <= cut.len() + 2 * (MAX_TAIL_SECS as usize * sr), "tail is capped");
+    assert_eq!(&leave[..cut.len()], &cut[..], "song part identical");
+    assert!(rms(&leave[cut.len()..cut.len() + 4000]) > 0.01, "tail is audible");
+    assert!(leave[leave.len() - 200..].iter().all(|v| v.abs() < 1e-3), "tail ends in silence");
+    // Wrap: song length, with the tail mixed into the start (seamless loop).
+    assert_eq!(wrap.len(), cut.len());
+    assert!(rms(&cut[..4000]) < 1e-6, "song start is silent without wrap");
+    assert!(rms(&wrap[..4000]) > 0.01, "wrapped tail sounds at the start");
+    let tail = &leave[cut.len()..];
+    for i in 0..tail.len().min(cut.len()) {
+        assert!((wrap[i] - (cut[i] + tail[i])).abs() < 1e-6, "wrap = song + tail at sample {i}");
+    }
+    // Default stays Cut; an empty project has no tail to leave.
+    assert_eq!(ExportOptions::default().tail, TailMode::Cut);
+    let e = render_project_with(&Project::empty(), None, &lib, &opts(TailMode::Leave));
+    assert_eq!(e.len(), 2 * song);
+}

@@ -27,6 +27,35 @@ impl BitDepth {
     }
 }
 
+/// What happens to sound still ringing at the end of the song
+/// (FL Studio "Exporting Audio & MIDI" › Project type › Tail).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TailMode {
+    /// Stop exactly at the song end (default; matches the export-duration acceptance criterion).
+    #[default]
+    Cut,
+    /// Keep rendering after the end until every voice has finished (capped at [`MAX_TAIL_SECS`]).
+    Leave,
+    /// Render the tail, then mix it into the start of the song; the length stays exact (seamless loops).
+    Wrap,
+}
+
+/// Longest tail rendered by [`TailMode::Leave`] / [`TailMode::Wrap`].
+pub const MAX_TAIL_SECS: u32 = 30;
+
+/// Export settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExportOptions {
+    pub depth: BitDepth,
+    pub tail: TailMode,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        ExportOptions { depth: BitDepth::Sixteen, tail: TailMode::Cut }
+    }
+}
+
 /// Exact number of frames for a compiled (non-looping) song.
 pub fn song_frames(song: &CompiledSong, sample_rate: u32) -> usize {
     (song.length_ticks * samples_per_tick(song.bpm, sample_rate as f64)).round() as usize
@@ -35,6 +64,11 @@ pub fn song_frames(song: &CompiledSong, sample_rate: u32) -> usize {
 /// Render a compiled song to interleaved stereo f32.
 /// `progress` gets 0..=1; returning early when `cancel` is set yields `None`.
 pub fn render_song(song: CompiledSong, sample_rate: u32, progress: &dyn Fn(f32), cancel: Option<&AtomicBool>) -> Option<Vec<f32>> {
+    render_song_with(song, sample_rate, TailMode::Cut, progress, cancel)
+}
+
+/// [`render_song`] with a tail mode.
+pub fn render_song_with(song: CompiledSong, sample_rate: u32, tail: TailMode, progress: &dyn Fn(f32), cancel: Option<&AtomicBool>) -> Option<Vec<f32>> {
     let frames = song_frames(&song, sample_rate);
     let mut engine = Engine::offline(sample_rate, song);
     engine.play();
@@ -50,6 +84,32 @@ pub fn render_song(song: CompiledSong, sample_rate: u32, progress: &dyn Fn(f32),
             progress(i as f32 / total_blocks as f32);
         }
     }
+    if tail != TailMode::Cut {
+        // Render the remainder block by block until every voice has finished.
+        let cap = MAX_TAIL_SECS as usize * sample_rate as usize * 2;
+        let mut rest = Vec::new();
+        let mut block = vec![0.0f32; BLOCK * 2];
+        while engine.active_voices() > 0 && rest.len() < cap {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return None;
+            }
+            engine.render(&mut block, 2);
+            rest.extend_from_slice(&block);
+        }
+        // Drop the silent end of the last block (keep whole stereo frames).
+        let end = rest.iter().rposition(|v| *v != 0.0).map_or(0, |i| (i / 2 + 1) * 2);
+        rest.truncate(end.min(cap));
+        match tail {
+            TailMode::Leave => out.extend_from_slice(&rest),
+            TailMode::Wrap if !out.is_empty() => {
+                let n = out.len();
+                for (i, v) in rest.iter().enumerate() {
+                    out[i % n] += *v;
+                }
+            }
+            _ => {}
+        }
+    }
     progress(1.0);
     Some(out)
 }
@@ -58,6 +118,12 @@ pub fn render_song(song: CompiledSong, sample_rate: u32, progress: &dyn Fn(f32),
 pub fn render_project(project: &Project, current_pattern: Option<PatternId>, lib: &SampleLibrary, sample_rate: u32) -> Vec<f32> {
     let song = compile_for_export(project, current_pattern, lib);
     render_song(song, sample_rate, &|_| {}, None).unwrap_or_default()
+}
+
+/// [`render_project`] at the export rate with export options (tail mode).
+pub fn render_project_with(project: &Project, current_pattern: Option<PatternId>, lib: &SampleLibrary, opts: &ExportOptions) -> Vec<f32> {
+    let song = compile_for_export(project, current_pattern, lib);
+    render_song_with(song, EXPORT_SAMPLE_RATE, opts.tail, &|_| {}, None).unwrap_or_default()
 }
 
 /// Encode interleaved stereo f32 into a WAV file (clipped to ±1, no dither → deterministic).
@@ -98,8 +164,21 @@ pub fn export_wav(
     progress: &dyn Fn(f32),
     cancel: Option<&AtomicBool>,
 ) -> Result<f64, String> {
+    export_wav_with(project, current_pattern, lib, path, &ExportOptions { depth, ..ExportOptions::default() }, progress, cancel)
+}
+
+/// [`export_wav`] with full export options.
+pub fn export_wav_with(
+    project: &Project,
+    current_pattern: Option<PatternId>,
+    lib: &SampleLibrary,
+    path: &Path,
+    opts: &ExportOptions,
+    progress: &dyn Fn(f32),
+    cancel: Option<&AtomicBool>,
+) -> Result<f64, String> {
     let song = compile_for_export(project, current_pattern, lib);
-    let audio = render_song(song, EXPORT_SAMPLE_RATE, progress, cancel).ok_or_else(|| "export cancelled".to_string())?;
-    write_wav(path, &audio, EXPORT_SAMPLE_RATE, depth)?;
+    let audio = render_song_with(song, EXPORT_SAMPLE_RATE, opts.tail, progress, cancel).ok_or_else(|| "export cancelled".to_string())?;
+    write_wav(path, &audio, EXPORT_SAMPLE_RATE, opts.depth)?;
     Ok(audio.len() as f64 / 2.0 / EXPORT_SAMPLE_RATE as f64)
 }

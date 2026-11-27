@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beatloom_core::compile_for_export;
-use beatloom_core::render::{render_song, song_frames, write_wav, BitDepth, EXPORT_SAMPLE_RATE};
+use beatloom_core::render::{render_song_with, song_frames, write_wav, BitDepth, TailMode, EXPORT_SAMPLE_RATE};
 use dioxus::prelude::*;
 
 use crate::asyncx::{background, sleep};
@@ -24,6 +24,7 @@ pub fn ExportDialog() -> Element {
     });
     let mut path = use_signal(|| initial);
     let mut bits24 = use_signal(|| s.settings.peek().export_24bit);
+    let mut tail = use_signal(|| TailMode::Cut);
     let mut progress = use_signal(|| None::<f32>);
     let mut cancel = use_signal(|| Arc::new(AtomicBool::new(false)));
 
@@ -62,9 +63,10 @@ pub fn ExportDialog() -> Element {
         cancel.set(c.clone());
         progress.set(Some(0.0));
         let pr2 = pr.clone();
+        let tail_mode = tail();
         spawn(async move {
             let job = background(move || {
-                let audio = render_song(song, EXPORT_SAMPLE_RATE, &|f| pr2.store(f.to_bits(), Ordering::Relaxed), Some(&c)).ok_or_else(|| "Export cancelled".to_string())?;
+                let audio = render_song_with(song, EXPORT_SAMPLE_RATE, tail_mode, &|f| pr2.store(f.to_bits(), Ordering::Relaxed), Some(&c)).ok_or_else(|| "Export cancelled".to_string())?;
                 write_wav(&out, &audio, EXPORT_SAMPLE_RATE, depth)?;
                 Ok::<_, String>((out, audio.len() as f64 / 2.0 / EXPORT_SAMPLE_RATE as f64))
             });
@@ -90,7 +92,7 @@ pub fn ExportDialog() -> Element {
     let busy = progress().is_some();
     rsx! {
         Dialog { title: "Export WAV", on_close: move |_| { cancel.peek().store(true, Ordering::Relaxed); ui.write().modal = Modal::None },
-            div { class: "text-sm text-muted-foreground", "Renders the {what} offline: {secs:.2} s, 44.1 kHz stereo." }
+            div { class: "text-sm text-muted-foreground", "Renders the {what} offline: {secs:.2} s (plus any tail), 44.1 kHz stereo." }
             Label { "Output file" }
             Input { value: path(), oninput: move |v| path.set(v) }
             div { class: "flex items-center gap-3",
@@ -98,6 +100,14 @@ pub fn ExportDialog() -> Element {
                 div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
                     button { class: if !bits24() { "px-3 py-1 bg-primary text-primary-foreground" } else { "px-3 py-1 hover:bg-secondary" }, onclick: move |_| bits24.set(false), "16-bit" }
                     button { class: if bits24() { "px-3 py-1 bg-primary text-primary-foreground" } else { "px-3 py-1 hover:bg-secondary" }, onclick: move |_| bits24.set(true), "24-bit" }
+                }
+            }
+            div { class: "flex items-center gap-3",
+                Label { "Tail" }
+                div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
+                    for (mode, label, tip) in [(TailMode::Cut, "Cut", "Stop exactly at the song end"), (TailMode::Leave, "Leave", "Let notes and releases ring out after the end (up to 30 s)"), (TailMode::Wrap, "Wrap", "Mix the ring-out into the start, for seamless loops")] {
+                        button { key: "{label}", title: tip, class: if tail() == mode { "px-3 py-1 bg-primary text-primary-foreground" } else { "px-3 py-1 hover:bg-secondary" }, onclick: move |_| tail.set(mode), "{label}" }
+                    }
                 }
             }
             if let Some(f) = progress() {

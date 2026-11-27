@@ -275,7 +275,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 65 | MP3 / OGG / FLAC export (EXP "Output format") | Several output formats | MISSING | `render.rs` writes WAV with hound only | No encoders (the dependency whitelist excludes them) | P1 | M |
 | 66 | Offline render (EXP "About Rendering") | Non-real-time render | IMPLEMENTED | `render.rs` `render_song`; `deterministic_bit_identical_render`, `golden_starter_song` | — | P0 | — |
 | 67 | Split mixer tracks / stems (EXP "Split Mixer Tracks") | One WAV per track | MISSING | not found | No per-channel or per-track stems | P1 | M |
-| 68 | Tail options (EXP "Tail") | Leave, wrap or cut the remainder | PARTIAL | `assumptions.md` §9 and `render.rs:210` give exact song length, i.e. cut only | Release tails are truncated at the song end; no leave or wrap option | P1 | S |
+| 68 | Tail options (EXP "Tail") | Leave, wrap or cut the remainder | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-68)` on `gap-closure`.** `render.rs` `TailMode {Cut, Leave, Wrap}`, `MAX_TAIL_SECS = 30`, `ExportOptions`, `render_song_with`, `render_project_with`, `export_wav_with`; `export.rs` Tail selector (Cut is the default, per `assumptions.md` §9). Test: `export_tail_cut_leave_wrap` (Cut has exact length; Leave appends an audible tail ending in silence with the song part bit-identical; Wrap keeps the length and equals song + tail sample by sample; an empty project has no tail). Existing duration tests unchanged. | None in logic. Dialog: §9 E3. | P1 | S |
 
 ### 7.8 Mixer, recording, MIDI, plugins, automation
 
@@ -374,6 +374,8 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 **Export (B16, B17)**
 - E1. Ctrl+E, choose 24-bit, and export. The progress bar fills, and the file plays in another player at the expected length (song bars × 4 beats × 60 / BPM).
 - E2. Start a long export (raise the clip repeat to 200), then press "Cancel render". The dialog reports "Export cancelled" and no partial file is left behind (D4).
+
+- E3. Add a Pad note in the last beat of a 1-bar song. Export three times with Tail = Cut, Leave and Wrap. Cut is exactly 2.00 s at 120 BPM and the pad stops abruptly. Leave is longer and the pad fades out naturally. Wrap is 2.00 s and the pad's release is audible at the very start, so looping the file is seamless.
 
 **AI (B19), with `--features ai`**
 - A1. Click ✦ AI, enter an API key, and type a prompt. New channels and patterns are added after the last clip, and BPM and swing change.
