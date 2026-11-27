@@ -189,7 +189,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 9 | Polyphony MAX (MISC "Polyphony") | Limits voices | IMPLEMENTED | `engine.rs:311-330`; `polyphony_limit_respected` | — | P0 | — |
 | 10 | Mono / Slide / Porta (MISC "Polyphony") | Mono playback and portamento between notes | MISSING | not found | No mono mode and no glide | P1 | M |
 | 11 | Root note & pitch (MISC "Preview Keyboard (Root note)") | Set the channel root key | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-11)` on `gap-closure`.** `model.rs` `Channel.root_note` (serde default C4, clamped C0–B8); `compile.rs` `channel_runtime` transposes by `ROOT_PITCH − root_note`; `channel_settings.rs` Root note picker and Pitch slider ±48. Tests: `root_note_maps_sample_native_pitch` (root plays native; root C3 → C4 is 2× speed; root C5 → C4 is ½ speed; steps follow the root; old files default to C4; clamp), `pitch_plus_12_is_octave_up_and_twice_as_fast`. | None in logic. Picker UI: §9 C6. | P1 | S |
-| 12 | Pattern length (CR "Pattern Length") | Auto or 1–512 steps | PARTIAL | `model.rs` `set_length_steps` clamps 1..=512; `model::tests::pattern_lengths_and_resolution_change`; UI offers only whole bars 1–8 (`tabs.rs:74`) | No odd step lengths (e.g. 12 steps) in the UI and no auto length | P1 | S |
+| 12 | Pattern length (CR "Pattern Length") | Auto or 1–512 steps | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-12)` on `gap-closure`.** `tabs.rs` Steps field (1–512) and Auto button; `model.rs` `Pattern::auto_length`; `compile.rs` pattern mode loops at `length_ticks()`; `length_ticks` fixed to match its doc. Tests: `compile::tests::odd_pattern_length_loops_exactly` (12 steps @1/16 → 288 ticks; 7 @1/32; a note past the steps extends to whole bars), `model::tests::auto_length_fits_content`, `model::tests::pattern_lengths_and_resolution_change`. | None in logic. Auto is a one-shot action, not FL's persistent mode (`decisions.md`). UI: §9 R6. | P1 | S |
 | 13 | Fill each N steps (CR channel menu) | Fill every 2, 4 or 8 steps | MISSING | not found | — | P1 | S |
 | 14 | Channel filter groups (CR "Channel Filter Groups") | Show subsets of channels | MISSING | not found | — | P2 | S |
 | 15 | Layer channels (LAY) | One channel triggers child channels | MISSING | not found | — | P2 | M |
@@ -332,6 +332,7 @@ Ranked by user value per unit of effort for a **sampling and arrangement** DAW. 
 - R2. Shift-click a lit step repeatedly. The velocity bar cycles 100 → 75 → 50 → 25 → 100 % and the playback level follows.
 - R3. Hover a lit step and scroll the mouse wheel. The velocity changes in 5 % steps.
 - R4. Click the green LED on Kick: it mutes. Click S on Clap: only Clap is audible.
+- R6. Type 12 in the Steps field: the grid shows 12 steps, and PAT-mode playback loops every 12 steps (three beats). Turn on step 30 at 32 steps, then press Auto: the length becomes 32 (two bars). Type 0 or 600: an error toast appears and the length is unchanged.
 - R5. Set the Closed Hat pan slider fully left and confirm the hats come only from the left ear. Do the same on the right. Then drag the volume slider to its maximum: the tooltip reads "Volume 200%" and the hats are clearly louder than at 100 %.
 
 **Channel settings (B9, B10, B11, B12, B14)**

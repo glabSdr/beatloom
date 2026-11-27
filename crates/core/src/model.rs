@@ -294,7 +294,11 @@ impl Pattern {
     pub fn length_ticks(&self) -> u32 {
         let steps = self.length_steps.max(1) * self.step_ticks();
         let notes_end = self.notes.iter().map(|n| n.start.saturating_add(n.length)).max().unwrap_or(0);
-        steps.max(notes_end.div_ceil(TICKS_PER_BAR) * TICKS_PER_BAR)
+        if notes_end <= steps {
+            steps
+        } else {
+            notes_end.div_ceil(TICKS_PER_BAR) * TICKS_PER_BAR
+        }
     }
 
     /// Whole bars this pattern occupies on the playlist (>= 1).
@@ -343,6 +347,21 @@ impl Pattern {
             }
             *v = nv;
         }
+    }
+
+    /// FL-style "Auto" length: fit the pattern to its content, rounded up to whole bars (>= 1).
+    pub fn auto_length(&mut self) {
+        let st = self.step_ticks();
+        let steps_end = self
+            .steps
+            .values()
+            .filter_map(|v| v.iter().rposition(|s| s.on))
+            .map(|i| (i as u32 + 1) * st)
+            .max()
+            .unwrap_or(0);
+        let notes_end = self.notes.iter().map(|n| n.start.saturating_add(n.length)).max().unwrap_or(0);
+        let bars = steps_end.max(notes_end).div_ceil(TICKS_PER_BAR).max(1);
+        self.set_length_steps(bars * self.steps_per_bar);
     }
 
     pub fn set_length_steps(&mut self, len: u32) {
@@ -728,6 +747,27 @@ mod tests {
         assert_eq!(p.song_bars(), 12);
         p.remove_pattern(c);
         assert_eq!(p.song_bars(), 4);
+    }
+
+    /// gap-12: auto length fits the pattern to its content in whole bars.
+    #[test]
+    fn auto_length_fits_content() {
+        let mut p = Pattern::new(1, "x");
+        p.set_length_steps(64);
+        p.auto_length();
+        assert_eq!(p.length_steps, 16, "empty pattern → one bar");
+        p.set_length_steps(64);
+        p.set_step(1, 20, Step { on: true, velocity: 1.0 });
+        p.auto_length();
+        assert_eq!(p.length_steps, 32, "step 21 → two bars");
+        assert!(p.step(1, 20).on, "content kept");
+        p.notes.push(Note { channel: 1, pitch: 60, start: 1000, length: 100, velocity: 1.0 });
+        p.auto_length();
+        assert_eq!(p.length_steps, 48, "note ending at tick 1100 → three bars");
+        p.set_steps_per_bar(8);
+        p.notes.clear();
+        p.auto_length();
+        assert_eq!(p.length_steps, 16, "8-step resolution: step content in bar 2 → 2 bars");
     }
 
     #[test]

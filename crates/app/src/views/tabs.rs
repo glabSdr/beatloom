@@ -1,4 +1,4 @@
-use beatloom_core::model::ALLOWED_STEP_RES;
+use beatloom_core::model::{ALLOWED_STEP_RES, MAX_PATTERN_STEPS};
 use dioxus::prelude::*;
 
 use crate::state::{studio, View};
@@ -12,10 +12,15 @@ pub fn Tabs() -> Element {
     let view = ui.read().view;
     let pat_id = s.current_pattern();
     let patterns: Vec<(String, String)> = s.project.read().patterns.iter().map(|p| (p.id.to_string(), p.name.clone())).collect();
-    let (res, bars, name) = {
+    let (res, bars, name, len) = {
         let p = s.project.read();
         let pat = p.pattern(pat_id);
-        (pat.map(|p| p.steps_per_bar).unwrap_or(16), pat.map(|p| p.bars()).unwrap_or(1), pat.map(|p| p.name.clone()).unwrap_or_default())
+        (
+            pat.map(|p| p.steps_per_bar).unwrap_or(16),
+            pat.map(|p| p.bars()).unwrap_or(1),
+            pat.map(|p| p.name.clone()).unwrap_or_default(),
+            pat.map(|p| p.length_steps).unwrap_or(16),
+        )
     };
     let tab = |v: View, label: &'static str, key: &'static str| {
         let active = view == v;
@@ -82,6 +87,27 @@ pub fn Tabs() -> Element {
                     })
                 },
             }
+            Label { "Steps" }
+            Input {
+                class: "h-7 w-16",
+                r#type: "number",
+                min: "1",
+                max: MAX_PATTERN_STEPS.to_string(),
+                step: "1",
+                value: len.to_string(),
+                onchange: move |v: String| match v.trim().parse::<u32>() {
+                    Ok(n) if (1..=MAX_PATTERN_STEPS).contains(&n) => s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) {
+                        pt.set_length_steps(n);
+                        // Notes past the new end would stretch the pattern back to whole bars: trim them.
+                        let max_tick = n * pt.step_ticks();
+                        pt.notes.retain(|x| x.start < max_tick);
+                        for x in &mut pt.notes { x.length = x.length.min(max_tick - x.start); }
+                    }),
+                    _ => s.notify(format!("Pattern length must be 1–{MAX_PATTERN_STEPS} steps"), true),
+                },
+            }
+            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Auto length: fit the pattern to its content (whole bars)",
+                onclick: move |_| s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.auto_length() }), "Auto" }
             }
         }
     }

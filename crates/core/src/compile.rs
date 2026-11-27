@@ -144,7 +144,8 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
         PlayMode::Pattern(id) => {
             let Some(pat) = project.pattern(id).or(project.patterns.first()) else { return song };
             pattern_events(project, pat, &mut song.events);
-            let len = (pat.bars() * TICKS_PER_BAR) as f64;
+            // Exact length, so odd lengths (e.g. 12 steps) loop where they end.
+            let len = pat.length_ticks() as f64;
             song.loop_end = len;
             song.length_ticks = len;
         }
@@ -258,6 +259,24 @@ mod tests {
         assert!(s.channels[0].gain_l > 0.0);
         assert_eq!(s.channels[1].gain_l, 0.0, "non-solo silenced");
         assert!(s.channels[2].instrument.is_silent());
+    }
+
+    /// gap-12: odd pattern lengths loop at their exact length in pattern mode.
+    #[test]
+    fn odd_pattern_length_loops_exactly() {
+        let mut p = proj();
+        p.patterns[0].set_length_steps(12);
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        assert_eq!(s.loop_end, 12.0 * 24.0, "12 steps of 1/16");
+        assert_eq!(s.length_ticks, 288.0);
+        p.patterns[0].set_steps_per_bar(32);
+        p.patterns[0].set_length_steps(7);
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        assert_eq!(s.loop_end, 7.0 * 12.0, "7 steps of 1/32");
+        // A note running past the steps still extends the loop to whole bars.
+        p.patterns[0].notes.push(Note { channel: 2, pitch: 40, start: 300, length: 200, velocity: 0.5 });
+        let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+        assert_eq!(s.loop_end, 768.0);
     }
 
     #[test]
