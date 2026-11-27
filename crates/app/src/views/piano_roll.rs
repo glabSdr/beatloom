@@ -1,6 +1,6 @@
 //! Piano roll: note grid for the selected channel in the current pattern.
 
-use beatloom_core::model::{ChannelId, Note};
+use beatloom_core::model::{ChannelId, Note, MAX_NOTE_COLOR};
 use beatloom_core::time::{is_black_key, note_name, Chord, Scale, PITCH_MAX, PITCH_MIN, PPQ, TICKS_PER_BAR};
 use dioxus::prelude::*;
 
@@ -79,6 +79,7 @@ pub fn PianoRoll() -> Element {
     let mut scale = use_signal(|| None::<Scale>);
     let mut scale_root = use_signal(|| 0u8);
     let mut stamp = use_signal(|| None::<Chord>);
+    let mut color = use_signal(|| 0u8);
 
     let (notes, pat_bars, ch_name) = {
         let p = s.project.read();
@@ -204,6 +205,14 @@ pub fn PianoRoll() -> Element {
                 Select { class: "h-7 w-28", value: stamp().map(|c| c.label().to_string()).unwrap_or_default(), title: "Click places this chord instead of a single note",
                     options: std::iter::once(("".to_string(), "Off".to_string())).chain(Chord::ALL.iter().map(|c| (c.label().to_string(), c.label().to_string()))).collect::<Vec<_>>(),
                     onchange: move |v: String| stamp.set(Chord::ALL.iter().copied().find(|c| c.label() == v)) }
+                Label { "Color" }
+                Select { class: "h-7 w-24", value: color().to_string(), title: "Colour group for new notes",
+                    options: (0..=MAX_NOTE_COLOR).map(|c| (c.to_string(), format!("Color {}", c + 1))).collect::<Vec<_>>(),
+                    onchange: move |v: String| if let Ok(c) = v.parse() { color.set(c) } }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Put the selected notes into this colour group",
+                    onclick: move |_| { let (sel, c) = (multi.peek().clone(), color()); s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.set_color(&sel, c) }) }, "Paint sel." }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Select every note of this channel in this colour group",
+                    onclick: move |_| { let v = s.project.peek().pattern(pat_id).map(|pt| pt.notes_with_color(ch_id, color())).unwrap_or_default(); multi.set(v) }, "Select color" }
                 Label { "Ghosts" }
                 Switch { checked: show_ghosts(), title: "Show other channels' notes (ghost channels)", onchange: move |v| show_ghosts.set(v) }
                 Label { "New velocity" }
@@ -274,7 +283,8 @@ pub fn PianoRoll() -> Element {
                             if let Some(chord) = stamp() {
                                 let (len, vel) = (last_len().max(1), ui.peek().new_note_velocity);
                                 let mut new = Vec::new();
-                                s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.stamp(ch_id, pitch, start, len, chord, vel) });
+                                let c = color();
+                                s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.stamp(ch_id, pitch, start, len, chord, vel); pt.set_color(&new, c) });
                                 multi.set(new);
                                 s.preview_note(ch_id, pitch);
                                 return;
@@ -283,7 +293,7 @@ pub fn PianoRoll() -> Element {
                             let vel = ui.peek().new_note_velocity;
                             let mut idx = 0;
                             s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) {
-                                pt.notes.push(Note { channel: ch_id, pitch, start, length: len, velocity: vel, ..Note::default() });
+                                pt.notes.push(Note { channel: ch_id, pitch, start, length: len, velocity: vel, color: color(), ..Note::default() });
                                 idx = pt.notes.len() - 1;
                             });
                             selected.set(Some(idx));
@@ -377,12 +387,13 @@ pub fn PianoRoll() -> Element {
                                 let top = (PITCH_MAX - n.pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H;
                                 let is_sel = multi.read().contains(&idx) || selected() == Some(idx);
                                 let alpha = 0.35 + 0.65 * n.velocity;
+                                let hue_style = if n.color > 0 { format!(" background-color: oklch(0.72 0.15 {});", n.color as u32 * 22 + 20) } else { String::new() };
                                 let muted_style = if n.muted { " filter: grayscale(1); opacity: 0.3; background-image: repeating-linear-gradient(45deg, transparent 0 3px, rgba(0,0,0,0.4) 3px 5px);" } else { "" };
                                 rsx! {
                                     div {
                                         key: "{idx}",
                                         class: if is_sel { "absolute rounded-[3px] border border-white bg-primary text-[9px] text-primary-foreground overflow-hidden" } else { "absolute rounded-[3px] border border-black/40 bg-primary text-[9px] text-primary-foreground overflow-hidden" },
-                                        style: "left: {left}px; top: {top + 1.0}px; width: {w}px; height: {ROW_H - 2.0}px; opacity: {alpha};{muted_style}",
+                                        style: "left: {left}px; top: {top + 1.0}px; width: {w}px; height: {ROW_H - 2.0}px; opacity: {alpha};{hue_style}{muted_style}",
                                         title: "{note_name(n.pitch)} vel {(n.velocity * 100.0).round()}%",
                                         onmousedown: move |e: MouseEvent| {
                                             e.stop_propagation();

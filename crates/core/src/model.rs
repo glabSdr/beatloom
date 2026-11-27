@@ -600,11 +600,21 @@ pub struct Note {
     /// Kept in the pattern but not played (Piano roll › Mute).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// Colour group 0..=MAX_NOTE_COLOR (Piano roll › Color Groups).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub color: u8,
+}
+
+/// Highest note colour group (16 groups: 0–15).
+pub const MAX_NOTE_COLOR: u8 = 15;
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 impl Default for Note {
     fn default() -> Self {
-        Note { channel: 0, pitch: ROOT_PITCH, start: 0, length: TICKS_PER_BAR / 16, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE, muted: false }
+        Note { channel: 0, pitch: ROOT_PITCH, start: 0, length: TICKS_PER_BAR / 16, velocity: 0.8, pan: 0.0, release: NEUTRAL_RELEASE, muted: false, color: 0 }
     }
 }
 
@@ -769,6 +779,20 @@ impl Pattern {
         (first..self.notes.len()).collect()
     }
 
+    /// Indices of channel `ch`'s notes in colour group `color` (select by colour).
+    pub fn notes_with_color(&self, ch: ChannelId, color: u8) -> Vec<usize> {
+        self.notes.iter().enumerate().filter(|(_, n)| n.channel == ch && n.color == color).map(|(i, _)| i).collect()
+    }
+
+    /// Put the given notes into colour group `color` (clamped).
+    pub fn set_color(&mut self, idx: &[usize], color: u8) {
+        for &i in idx {
+            if let Some(n) = self.notes.get_mut(i) {
+                n.color = color.min(MAX_NOTE_COLOR);
+            }
+        }
+    }
+
     /// Flip the mute state of the given notes.
     pub fn toggle_mute(&mut self, idx: &[usize]) {
         for &i in idx {
@@ -854,6 +878,7 @@ impl Pattern {
             n.velocity = n.velocity.clamp(0.0, 1.0);
             n.pan = if n.pan.is_finite() { n.pan.clamp(-1.0, 1.0) } else { 0.0 };
             n.release = if n.release.is_finite() { n.release.clamp(0.0, 1.0) } else { NEUTRAL_RELEASE };
+            n.color = n.color.min(MAX_NOTE_COLOR);
             n.start = n.start.min(MAX_PATTERN_STEPS * TICKS_PER_BAR);
             n.length = n.length.min(64 * TICKS_PER_BAR);
         }
@@ -1920,6 +1945,20 @@ mod tests {
         // Notes above the top of the range are dropped, not clamped onto one key.
         let mut p = Pattern::new(1, "x");
         assert_eq!(p.stamp(1, 117, 0, 24, crate::time::Chord::Major, 1.0).len(), 1);
+    }
+
+    /// gap-41: note colour groups (FL Piano roll › Color Groups): 16 colours, select by colour.
+    #[test]
+    fn note_color_groups() {
+        let mut p = Pattern::new(1, "x");
+        p.notes = vec![Note { channel: 1, ..Note::default() }, Note { channel: 1, color: 3, ..Note::default() }, Note { channel: 2, color: 3, ..Note::default() }];
+        assert_eq!(p.notes_with_color(1, 3), vec![1]);
+        p.set_color(&[0], 99);
+        assert_eq!(p.notes[0].color, MAX_NOTE_COLOR, "clamped to 0–15");
+        let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"synth","preset":"keys"}}],"patterns":[{"id":1,"name":"P","notes":[{"channel":1,"pitch":60,"start":0,"length":24,"velocity":1,"color":40}]}]}"#;
+        let q = Project::from_json(j).unwrap();
+        assert_eq!(q.patterns[0].notes[0].color, MAX_NOTE_COLOR);
+        assert!(!Project::starter().to_json().contains("\"color\""), "colour 0 not written");
     }
 
     #[test]
