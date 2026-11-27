@@ -134,6 +134,8 @@ impl Instrument for SynthInstrument {
     #[inline]
     fn next(&self, v: &mut VoiceState, out: &mut [f32; 2]) -> bool {
         let sr = v.sr;
+        // Engine pitch modulation (porta glide, slides, LFO) in semitones.
+        let fm = if v.pitch_mod != 0.0 { semitone_ratio(v.pitch_mod as f64) as f32 } else { 1.0 };
         let env = v.env.next();
         if v.env.is_done() {
             return false;
@@ -141,7 +143,7 @@ impl Instrument for SynthInstrument {
         let s = match self.preset {
             SynthPreset::Kick | SynthPreset::Tom => {
                 v.freq = v.freq_end + (v.freq - v.freq_end) * v.pitch_coef;
-                advance(&mut v.phase[0], v.freq / sr);
+                advance(&mut v.phase[0], v.freq * fm / sr);
                 let click = noise(&mut v.rng) * v.amp2 * 0.5;
                 v.amp2 *= v.amp2_coef;
                 let s = (sin01(v.phase[0]) + click) * v.amp;
@@ -152,7 +154,7 @@ impl Instrument for SynthInstrument {
                 s
             }
             SynthPreset::Snare => {
-                advance(&mut v.phase[0], v.freq / sr);
+                advance(&mut v.phase[0], v.freq * fm / sr);
                 let body = sin01(v.phase[0]) * v.amp;
                 let n = noise(&mut v.rng);
                 // one-pole high-pass on noise
@@ -203,7 +205,7 @@ impl Instrument for SynthInstrument {
                 s * 0.6
             }
             SynthPreset::Bass => {
-                let dt = v.freq / sr;
+                let dt = v.freq * fm / sr;
                 let osc = saw(v.phase[0], dt) * 0.7 + sin01(v.phase[1]) * 0.5;
                 advance(&mut v.phase[0], dt);
                 advance(&mut v.phase[1], dt * 0.5);
@@ -215,7 +217,7 @@ impl Instrument for SynthInstrument {
                 v.filt[1] * 0.9
             }
             SynthPreset::Keys => {
-                let dt = v.freq / sr;
+                let dt = v.freq * fm / sr;
                 let m = sin01(v.phase[1]) * v.amp2;
                 let s = sin01(v.phase[0] + m * 0.159) * v.amp;
                 advance(&mut v.phase[0], dt);
@@ -228,7 +230,7 @@ impl Instrument for SynthInstrument {
                 s * 0.6
             }
             SynthPreset::Pad => {
-                let dt = v.freq / sr;
+                let dt = v.freq * fm / sr;
                 let detune = [1.0, 1.004, 0.996, 0.5];
                 let mut acc = 0.0;
                 for (k, d) in detune.iter().enumerate() {

@@ -44,6 +44,8 @@ pub struct VoiceState {
     pub amp2: f32,
     pub amp2_coef: f32,
     pub filt: [f32; 4],
+    /// Pitch offset in semitones set by the engine every frame (glide, slides, LFO).
+    pub pitch_mod: f32,
     pub rng: u32,
     pub t: u32,
     pub params: SynthParams,
@@ -176,7 +178,7 @@ impl Instrument for Sampler {
         out[1] = (r0 + (r1 - r0) * frac) * g;
         v.t = v.t.saturating_add(1);
         let prev = v.pos;
-        v.pos += v.rate;
+        v.pos += if v.pitch_mod != 0.0 { v.rate * semitone_ratio(v.pitch_mod as f64) } else { v.rate };
         self.apply_loop(v, prev, frames);
         true
     }

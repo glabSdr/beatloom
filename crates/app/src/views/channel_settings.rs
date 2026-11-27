@@ -199,6 +199,16 @@ pub fn ChannelSettings() -> Element {
                     }
                 }
             }
+            div { class: "flex flex-col gap-2 rounded-md border p-2",
+                div { class: "flex items-center justify-between gap-2",
+                    Label { "Mono" }
+                    Switch { checked: ch.mono, title: "One note at a time", onchange: move |v: bool| edit(Box::new(move |c| c.mono = v)) }
+                    Label { "Porta" }
+                    Switch { checked: ch.porta, title: "Glide from the previous note's pitch", onchange: move |v: bool| edit(Box::new(move |c| c.porta = v)) }
+                }
+                Param { label: "Slide time", value: ch.slide_time as f64, min: 0.0, max: 2.0, step: 0.01, unit: " s",
+                    oninput: move |v: f64| edit(Box::new(move |c| c.slide_time = v as f32)) }
+            }
             div { class: "flex gap-2 pt-1",
                 Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Preview C4",
                     onclick: move |_| s.preview_note(id, 60), "▶ Preview" }

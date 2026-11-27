@@ -586,3 +586,50 @@ fn chop_slices_into_pattern_notes() {
     assert!(p.channel(id).unwrap().sample.slice_map, "chopping turns slice map on");
     assert!(p.chop_slices_to_pattern(1, 999, 1.0).is_none());
 }
+
+fn zc_rate(x: &[f32]) -> f64 {
+    zero_crossings(x) as f64 / 2.0 / (x.len() as f64 / SR as f64)
+}
+
+/// gap-10: mono plays one note at a time; porta glides from the previous note (FL Misc › Polyphony).
+#[test]
+fn mono_and_porta_glide() {
+    let mk = |mono: bool, porta: bool| {
+        let mut p = plain_sampler();
+        p.master_volume = 0.5;
+        let id = p.channels[0].id;
+        p.patterns[0].steps.clear();
+        p.channels[0].mono = mono;
+        p.channels[0].porta = porta;
+        p.channels[0].slide_time = 0.2;
+        // 60 BPM: one beat = 1 s. C4 for a beat, then C5 overlapping it.
+        p.patterns[0].notes.push(Note { channel: id, pitch: 60, start: 0, length: 192, velocity: 1.0, ..Note::default() });
+        p.patterns[0].notes.push(Note { channel: id, pitch: 72, start: 96, length: 96, velocity: 1.0, ..Note::default() });
+        p
+    };
+    let lib = || lib_with("s.wav", sine_sample(441.0, 4.0));
+    // Poly: both notes sound together during the overlap.
+    let mut e = Engine::offline(SR, compile(&mk(false, false), PlayMode::Pattern(1), &lib()));
+    e.play();
+    render(&mut e, SR as usize + 4410);
+    assert_eq!(e.active_voices(), 2, "poly keeps both");
+    // Mono: the second note replaces the first.
+    let mut e = Engine::offline(SR, compile(&mk(true, false), PlayMode::Pattern(1), &lib()));
+    e.play();
+    render(&mut e, SR as usize + 4410);
+    assert_eq!(e.active_voices(), 1, "mono keeps one");
+    // Porta: the C5 note starts near C4's pitch and arrives at C5 after the slide time.
+    let mut e = Engine::offline(SR, compile(&mk(true, true), PlayMode::Pattern(1), &lib()));
+    e.play();
+    let out = left(&render(&mut e, SR as usize * 2));
+    let s = SR as usize;
+    let early = zc_rate(&out[s + 200..s + 2400]); // first ~50 ms of the second note
+    let late = zc_rate(&out[s + 22050..s + 33075]); // 0.5–0.75 s in
+    assert!(early < 700.0, "starts gliding from ~441 Hz: {early}");
+    assert!((late - 882.0).abs() < 20.0, "arrives at the octave: {late}");
+    // Without porta the octave is there immediately.
+    let mut e = Engine::offline(SR, compile(&mk(true, false), PlayMode::Pattern(1), &lib()));
+    e.play();
+    let out = left(&render(&mut e, SR as usize * 2));
+    assert!((zc_rate(&out[s + 200..s + 2400]) - 882.0).abs() < 40.0);
+}

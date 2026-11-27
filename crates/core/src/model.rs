@@ -258,6 +258,15 @@ pub struct Channel {
     pub choke_group: u8,
     #[serde(default = "default_poly")]
     pub polyphony: u8,
+    /// One note at a time (Misc › Polyphony › Mono).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mono: bool,
+    /// Glide from the previous note's pitch (Misc › Polyphony › Porta).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub porta: bool,
+    /// Glide time in seconds (Misc › Polyphony › SLIDE).
+    #[serde(default = "default_slide", skip_serializing_if = "is_default_slide")]
+    pub slide_time: f32,
     /// Sampler edge fades (ignored by synth channels).
     #[serde(default)]
     pub declick: DeclickMode,
@@ -281,6 +290,12 @@ fn default_poly() -> u8 {
 fn is_default_opts(o: &SampleOpts) -> bool {
     *o == SampleOpts::default()
 }
+fn default_slide() -> f32 {
+    0.1
+}
+fn is_default_slide(v: &f32) -> bool {
+    *v == 0.1
+}
 fn default_root() -> u8 {
     ROOT_PITCH
 }
@@ -299,6 +314,9 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            mono: false,
+            porta: false,
+            slide_time: 0.1,
             declick: DeclickMode::OutOnly,
             sample: SampleOpts::default(),
             root_note: ROOT_PITCH,
@@ -319,6 +337,9 @@ impl Channel {
             pitch: 0.0,
             choke_group: 0,
             polyphony: DEFAULT_POLYPHONY,
+            mono: false,
+            porta: false,
+            slide_time: 0.1,
             declick: DeclickMode::OutOnly,
             sample: SampleOpts::default(),
             root_note: ROOT_PITCH,
@@ -343,6 +364,7 @@ impl Channel {
         self.polyphony = self.polyphony.clamp(1, MAX_POLYPHONY);
         self.root_note = self.root_note.clamp(PITCH_MIN, PITCH_MAX);
         self.sample.sanitize();
+        self.slide_time = if self.slide_time.is_finite() { self.slide_time.clamp(0.0, 5.0) } else { 0.1 };
         if let ChannelKind::Synth { params, .. } = &mut self.kind {
             *params = params.sanitized();
         }

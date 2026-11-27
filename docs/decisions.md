@@ -37,3 +37,7 @@
   - **Mod X / Mod Y** are not implemented. The manual maps them to the instrument's Mod X/Y, "normally Filter Cutoff/Resonance", and the per-channel filter is roadmap row #19. Building it is outside this gap-closure task, so both sub-gaps move to the roadmap.
   - **File format:** neutral values are not serialised, so existing project files are byte-compatible.
 - **Declicking (gap 26, 2026-11-27).** Sampler channels get None / Out only / Generic edge fades of about 2 ms. "Out only" and "Generic" are names from the FL manual's Declicking list; the manual's Transient, Smooth and Crossfade modes are not defined there, and Crossfade presupposes loop points (roadmap #22). **The default is Out only**, which removes end-of-sample clicks without softening attacks; Generic also fades in. **Choke stays a hard cut,** because the choke acceptance criterion requires instant silence (`choke_group_stops_first_channel_instantly`). Browser audition uses Out only.
+- **Mono / porta (gap 10, 2026-11-27).**
+  - **Mono** fades the channel's other voices over 64 samples when a new note starts.
+  - **Porta** starts every new note at the channel's previous pitch and glides linearly, in semitones, to its own pitch over `slide_time` (default 0.1 s). The glide retriggers the sound rather than bending the old voice legato; that keeps all instruments on one code path.
+  - **The glide is a per-voice `pitch_mod`** set by the engine every frame. Later rows reuse it for LFO pitch and slide/porta notes.

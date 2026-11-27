@@ -50,6 +50,9 @@ pub struct ChannelRt {
     pub polyphony: u8,
     pub adsr: Adsr,
     pub transpose: f32,
+    pub mono: bool,
+    pub porta: bool,
+    pub slide_secs: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -106,7 +109,18 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
             let (gain_l, gain_r) = if audible { pan_gains(c.volume, c.pan) } else { (0.0, 0.0) };
             // Notes are played relative to the channel's root key: the root plays at native pitch.
             let transpose = c.pitch + (ROOT_PITCH as f32 - c.root_note as f32);
-            ChannelRt { instrument, gain_l, gain_r, choke_group: c.choke_group, polyphony: c.polyphony.max(1), adsr: c.adsr, transpose }
+            ChannelRt {
+                instrument,
+                gain_l,
+                gain_r,
+                choke_group: c.choke_group,
+                polyphony: c.polyphony.max(1),
+                adsr: c.adsr,
+                transpose,
+                mono: c.mono,
+                porta: c.porta,
+                slide_secs: c.slide_time,
+            }
         })
         .collect()
 }

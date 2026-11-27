@@ -103,6 +103,9 @@ struct Voice {
     /// Per-voice pan gains (event pan), multiplied with the channel gains.
     pan_l: f32,
     pan_r: f32,
+    /// Remaining glide in semitones (porta / slides) and its per-sample step towards 0.
+    glide: f32,
+    glide_step: f32,
     state: VoiceState,
 }
 
@@ -136,7 +139,12 @@ pub struct Engine {
     rx: Option<Consumer<Command>>,
     garbage: Option<Producer<Garbage>>,
     shared: Arc<Shared>,
+    /// Last pitch played per channel (porta), -1 = none. Allocated once.
+    last_pitch: Box<[i16]>,
 }
+
+/// Channels tracked for porta (indices beyond this never glide).
+const MAX_TRACKED_CHANNELS: usize = 1024;
 
 impl Engine {
     /// Engine plus its UI-side controller.
@@ -169,6 +177,7 @@ impl Engine {
             rx: None,
             garbage: None,
             shared: Arc::new(Shared::default()),
+            last_pitch: vec![-1i16; MAX_TRACKED_CHANNELS].into_boxed_slice(),
         }
     }
 
@@ -222,6 +231,7 @@ impl Engine {
         self.reseek_cursor_inclusive();
         self.last_beat = -1;
         self.seed = 0x9E37_79B9;
+        self.last_pitch.fill(-1);
         self.playing = true;
     }
 
@@ -358,8 +368,21 @@ impl Engine {
             seed: self.seed,
         };
         let (pan_l, pan_r) = crate::compile::pan_gains(1.0, if pan.is_finite() { pan } else { 0.0 });
+        // Porta: start at the channel's previous pitch and glide over the slide time.
+        let (mono, porta, slide) = (ch.mono, ch.porta, ch.slide_secs);
+        let last = self.last_pitch.get(channel as usize).copied().unwrap_or(-1);
+        let glide = if porta && last >= 0 { last as f32 - pitch as f32 } else { 0.0 };
+        let glide_step = if glide != 0.0 { glide / (slide.max(0.0) * self.sr).max(1.0) } else { 0.0 };
+        if let Some(lp) = self.last_pitch.get_mut(channel as usize) {
+            *lp = pitch as i16;
+        }
+        if mono {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.channel == channel && v.kill == 0) {
+                v.kill = KILL_FADE;
+            }
+        }
         let v = &mut self.voices[slot];
-        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, state: VoiceState::default() };
+        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, glide, glide_step, state: VoiceState::default() };
         self.song.channels[channel as usize].instrument.start(&mut v.state, &ctx);
     }
 
@@ -444,6 +467,13 @@ impl Engine {
                     v.state.env.release();
                 }
                 v.gate -= 1;
+            }
+            if v.glide != 0.0 {
+                v.state.pitch_mod = v.glide;
+                let next = v.glide - v.glide_step;
+                v.glide = if next.signum() != v.glide.signum() { 0.0 } else { next };
+            } else {
+                v.state.pitch_mod = 0.0;
             }
             let mut f = [0.0f32; 2];
             if !c.instrument.next(&mut v.state, &mut f) {
