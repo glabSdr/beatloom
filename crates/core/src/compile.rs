@@ -116,7 +116,8 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
     let step_ticks = pat.step_ticks();
     for (idx, ch) in project.channels.iter().enumerate() {
         let one_shot = match &ch.kind {
-            ChannelKind::Sampler { .. } => true,
+            // A looping sample has no natural end, so its steps are gated like melodic synths.
+            ChannelKind::Sampler { .. } => !ch.sample.loops(),
             ChannelKind::Synth { preset, .. } => preset.is_drum(),
         };
         let gate = if one_shot { 0.0 } else { step_ticks as f32 };

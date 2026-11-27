@@ -480,3 +480,42 @@ fn sampler_start_offset() {
     let j = r#"{"bpm":120,"channels":[{"id":1,"name":"a","kind":{"type":"sampler","path":"x"},"sample":{"start":3}}]}"#;
     assert!(Project::from_json(j).unwrap().channels[0].sample.start < 1.0);
 }
+
+/// gap-22: loop points let a short sample sustain a long note (FL Sampler › Playback).
+#[test]
+fn sampler_loop_forward_and_ping_pong() {
+    let short = || sine_sample(441.0, 0.1); // 0.1 s
+    let with_note = |mode: LoopMode| {
+        let mut p = plain_sampler();
+        p.patterns[0].steps.clear();
+        let id = p.channels[0].id;
+        // 1 beat at 60 BPM = 1 s.
+        p.patterns[0].notes.push(Note { channel: id, pitch: 60, start: 0, length: 96, ..Note::default() });
+        p.channels[0].sample.loop_mode = mode;
+        p.channels[0].sample.loop_start = 0.25;
+        p.channels[0].sample.loop_end = 0.75;
+        p
+    };
+    let off = render_sampler(&with_note(LoopMode::Off), short(), SR as usize * 2);
+    assert!((last_nonzero(&off) as i64 - 4410).abs() < 10, "no loop: ends with the sample");
+    let fwd = render_sampler(&with_note(LoopMode::Forward), short(), SR as usize * 2);
+    let end = last_nonzero(&fwd);
+    // Sustains for the whole 1 s note (this test channel has release 0), i.e. 10× the sample.
+    assert!(end + 2 >= SR as usize && end < SR as usize + 2000, "forward loop sustains the note: {end}");
+    assert!(peak(&fwd[SR as usize / 2..SR as usize / 2 + 2000]) > 0.3, "still sounding mid-note");
+    // Ping-pong on a ramp: after reaching the loop end, the read position travels back.
+    let mut p = with_note(LoopMode::PingPong);
+    p.master_volume = 0.5;
+    let pp = render_sampler(&p, ramp_sample(), SR as usize * 2);
+    let i_end = (0.75 * SR as f32) as usize;
+    assert!(pp[i_end + 1000] < pp[i_end - 10], "direction reversed at loop end");
+    assert!(pp[i_end + 1000] > 0.25 * 0.5, "…but stays inside the loop");
+    assert!(pp.iter().take(SR as usize).all(|v| *v <= 0.75 * 0.5 + 1e-3), "never passes the loop end while held");
+    // A looping sampler step is gated for one step (otherwise it would ring forever).
+    let mut p = plain_sampler();
+    p.channels[0].sample.loop_mode = LoopMode::Forward;
+    let out = render_sampler(&p, short(), SR as usize * 4);
+    let step = SR as usize / 4; // one 16th at 60 BPM = 0.25 s
+    let end = last_nonzero(&out);
+    assert!(end + 2 >= step && end < step + 2000, "step gate ends the loop: {end}");
+}

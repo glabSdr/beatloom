@@ -134,19 +134,54 @@ impl DeclickMode {
     }
 }
 
+/// Sample loop behaviour while a note is held (FL Studio "Sampler Channel Settings" › Playback).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopMode {
+    /// Play once to the end.
+    #[default]
+    Off,
+    /// Jump from the loop end back to the loop start ("Use loop points").
+    Forward,
+    /// Bounce between the loop points ("Ping pong loop").
+    PingPong,
+}
+
 /// Sampler playback options (FL Studio "Sampler Channel Settings"). Ignored by synth channels.
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SampleOpts {
     /// Play the sample backwards (Precomputed Processes › Reverse).
     pub reverse: bool,
     /// Start offset as a fraction 0..1 of the sample, along the playback direction (Playback › Start Offset).
     pub start: f32,
+    pub loop_mode: LoopMode,
+    /// Loop points as fractions 0..1 of the sample, along the playback direction.
+    pub loop_start: f32,
+    pub loop_end: f32,
+}
+
+impl Default for SampleOpts {
+    fn default() -> Self {
+        SampleOpts { reverse: false, start: 0.0, loop_mode: LoopMode::Off, loop_start: 0.0, loop_end: 1.0 }
+    }
 }
 
 impl SampleOpts {
     fn sanitize(&mut self) {
-        self.start = if self.start.is_finite() { self.start.clamp(0.0, 0.999) } else { 0.0 };
+        let fin = |v: f32, d: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { d };
+        self.start = fin(self.start, 0.0).min(0.999);
+        self.loop_start = fin(self.loop_start, 0.0);
+        self.loop_end = fin(self.loop_end, 1.0);
+        if self.loop_end <= self.loop_start {
+            self.loop_start = 0.0;
+            self.loop_end = 1.0;
+        }
+    }
+
+    /// True when held notes should loop (a loop needs a release to end).
+    pub fn loops(&self) -> bool {
+        self.loop_mode != LoopMode::Off
     }
 }
 

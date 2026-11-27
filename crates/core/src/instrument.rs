@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::envelope::{Adsr, EnvState};
-use crate::model::{DeclickMode, SampleOpts, SynthParams};
+use crate::model::{DeclickMode, LoopMode, SampleOpts, SynthParams};
 use crate::sample::SampleData;
 use crate::synth::SynthInstrument;
 use crate::time::ROOT_PITCH;
@@ -31,8 +31,6 @@ pub struct VoiceState {
     pub vel: f32,
     /// Sampler read position (frames) and increment.
     pub pos: f64,
-    /// Read position at note start (start offset), for the declick fade-in.
-    pub pos0: f64,
     pub rate: f64,
     /// Oscillator phases 0..1.
     pub phase: [f32; 4],
@@ -80,6 +78,34 @@ impl Sampler {
         Sampler { sample, declick, opts: SampleOpts::default() }
     }
 
+    /// Wrap or bounce the read position at the loop points (positive rate = forward).
+    #[inline]
+    fn apply_loop(&self, v: &mut VoiceState, prev: f64, frames: usize) {
+        let o = &self.opts;
+        if !o.loops() {
+            return;
+        }
+        let (ls, le) = (o.loop_start as f64 * frames as f64, o.loop_end as f64 * frames as f64);
+        let span = le - ls;
+        if span < 1.0 {
+            return;
+        }
+        match o.loop_mode {
+            LoopMode::Forward if v.rate > 0.0 && prev < le && v.pos >= le => {
+                v.pos = ls + (v.pos - le) % span;
+            }
+            LoopMode::PingPong if v.rate > 0.0 && prev < le && v.pos >= le => {
+                v.pos = (le - (v.pos - le)).max(ls);
+                v.rate = -v.rate;
+            }
+            LoopMode::PingPong if v.rate < 0.0 && v.pos <= ls => {
+                v.pos = (ls + (ls - v.pos)).min(le);
+                v.rate = -v.rate;
+            }
+            _ => {}
+        }
+    }
+
     /// Stereo frame at playback position `i` (frames from the start of playback).
     #[inline]
     fn frame_at(&self, i: usize, frames: usize) -> (f32, f32) {
@@ -97,7 +123,6 @@ impl Instrument for Sampler {
     fn start(&self, v: &mut VoiceState, ctx: &NoteCtx) {
         let semis = ctx.pitch as f64 - ROOT_PITCH as f64 + ctx.transpose as f64;
         v.pos = (self.opts.start.clamp(0.0, 1.0) as f64 * self.sample.frames() as f64).floor();
-        v.pos0 = v.pos;
         v.rate = semitone_ratio(semis) * self.sample.sample_rate as f64 / ctx.sample_rate.max(1.0) as f64;
         v.vel = ctx.velocity;
         v.sr = ctx.sample_rate;
@@ -118,16 +143,19 @@ impl Instrument for Sampler {
         if self.declick != DeclickMode::None {
             // Fade window in output frames; positions measured in output frames too.
             let fade = (DECLICK_SECS * v.sr).max(1.0) as f64;
-            let rate = v.rate.max(1e-9);
+            let rate = v.rate.abs().max(1e-9);
             let remaining = (frames as f64 - v.pos) / rate;
-            g *= (remaining / fade).min(1.0) as f32;
+            g *= (remaining / fade).clamp(0.0, 1.0) as f32;
             if self.declick == DeclickMode::Generic {
-                g *= (((v.pos - v.pos0) / rate + 1.0) / fade).min(1.0) as f32;
+                g *= ((v.t as f64 + 1.0) / fade).min(1.0) as f32;
             }
         }
         out[0] = (l0 + (l1 - l0) * frac) * g;
         out[1] = (r0 + (r1 - r0) * frac) * g;
+        v.t = v.t.saturating_add(1);
+        let prev = v.pos;
         v.pos += v.rate;
+        self.apply_loop(v, prev, frames);
         true
     }
 }
