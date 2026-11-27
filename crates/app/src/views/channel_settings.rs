@@ -1,6 +1,6 @@
 //! Right-hand panel: settings of the selected channel.
 
-use beatloom_core::model::{ArpDirection, ChannelKind, DeclickMode, LfoShape, LoopMode, StretchMode, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
+use beatloom_core::model::{ArpDirection, ChannelId, ChannelKind, LayerMode, DeclickMode, LfoShape, LoopMode, StretchMode, SynthParams, SynthPreset, MAX_CHOKE_GROUP, MAX_POLYPHONY};
 use beatloom_core::time::{note_name, PITCH_MAX, PITCH_MIN};
 use dioxus::prelude::*;
 
@@ -49,6 +49,38 @@ pub fn ChannelSettings() -> Element {
                     oninput: move |v: f64| set_params(Box::new(move |p| p.decay = v as f32)) }
                 Param { label: "Tone", value: params.tone as f64, min: 0.0, max: 1.0, step: 0.01, unit: "",
                     oninput: move |v: f64| set_params(Box::new(move |p| p.tone = v as f32)) }
+            }
+        }
+        ChannelKind::Layer { children, mode } => {
+            let others: Vec<(ChannelId, String, bool)> = s
+                .project
+                .read()
+                .channels
+                .iter()
+                .filter(|c| c.id != id && c.layer_children().is_none())
+                .map(|c| (c.id, c.name.clone(), children.contains(&c.id)))
+                .collect();
+            rsx! {
+                Label { "Layer" }
+                div { class: "flex items-center justify-between gap-2",
+                    span { class: "text-xs text-muted-foreground", "Mode" }
+                    Select { class: "h-7 w-32", value: format!("{mode:?}"),
+                        options: [("All", "All children"), ("Sequential", "Sequential"), ("Random", "Random")].iter().map(|(k, l)| (k.to_string(), l.to_string())).collect::<Vec<_>>(),
+                        onchange: move |v: String| {
+                            let m = match v.as_str() { "Sequential" => LayerMode::Sequential, "Random" => LayerMode::Random, _ => LayerMode::All };
+                            edit(Box::new(move |c| if let ChannelKind::Layer { mode, .. } = &mut c.kind { *mode = m }))
+                        } }
+                }
+                span { class: "text-[11px] text-muted-foreground", "Children (this channel's steps and notes play on them):" }
+                for (cid, name, on) in others {
+                    div { key: "{cid}", class: "flex items-center justify-between gap-2",
+                        span { class: "truncate text-xs", "{name}" }
+                        Switch { checked: on, onchange: move |v: bool| edit(Box::new(move |c| if let ChannelKind::Layer { children, .. } = &mut c.kind {
+                            children.retain(|x| *x != cid);
+                            if v { children.push(cid) }
+                        })) }
+                    }
+                }
             }
         }
         ChannelKind::Sampler { path } => {

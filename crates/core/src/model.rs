@@ -366,11 +366,31 @@ impl SynthParams {
     }
 }
 
+/// How a layer channel passes notes to its children (FL "Layer Settings").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerMode {
+    /// Every child plays every note.
+    #[default]
+    All,
+    /// Children take turns (round robin).
+    Sequential,
+    /// A pseudo-random child per note (deterministic).
+    Random,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChannelKind {
     Sampler { path: String },
     Synth { preset: SynthPreset, #[serde(default)] params: SynthParams },
+    /// Makes no sound; passes its steps and notes to the child channels.
+    Layer {
+        #[serde(default)]
+        children: Vec<ChannelId>,
+        #[serde(default)]
+        mode: LayerMode,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -521,6 +541,18 @@ impl Channel {
             arp: ArpOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
+        }
+    }
+
+    /// A layer channel that forwards its notes to `children`.
+    pub fn layer(id: ChannelId, name: impl Into<String>, children: Vec<ChannelId>, mode: LayerMode) -> Self {
+        Channel { kind: ChannelKind::Layer { children, mode }, ..Channel::sampler(id, name, "") }
+    }
+
+    pub fn layer_children(&self) -> Option<&[ChannelId]> {
+        match &self.kind {
+            ChannelKind::Layer { children, .. } => Some(children),
+            _ => None,
         }
     }
 
@@ -1402,6 +1434,11 @@ impl Project {
         self.channels.retain(|c| c.id != id);
         self.playlist.audio_clips.retain(|a| a.channel != id);
         self.playlist.automation.retain(|a| a.target.channel() != Some(id));
+        for c in &mut self.channels {
+            if let ChannelKind::Layer { children, .. } = &mut c.kind {
+                children.retain(|x| *x != id);
+            }
+        }
         for p in &mut self.patterns {
             p.steps.remove(&id);
             p.notes.retain(|n| n.channel != id);
@@ -1623,6 +1660,15 @@ impl Project {
             self.patterns.push(Pattern::new(1, "Pattern 1"));
         }
         let ids: std::collections::HashSet<_> = self.channels.iter().map(|c| c.id).collect();
+        // Layer children must exist and must not be layers themselves (no nesting, no cycles).
+        let layers: std::collections::HashSet<_> = self.channels.iter().filter(|c| c.layer_children().is_some()).map(|c| c.id).collect();
+        for c in &mut self.channels {
+            if let ChannelKind::Layer { children, .. } = &mut c.kind {
+                children.retain(|x| ids.contains(x) && !layers.contains(x));
+                let mut seen = std::collections::HashSet::new();
+                children.retain(|x| seen.insert(*x));
+            }
+        }
         for p in &mut self.patterns {
             p.sanitize();
             p.steps.retain(|k, _| ids.contains(k));

@@ -93,6 +93,15 @@ pub fn Rack() -> Element {
                         },
                         "+ Sampler"
                     }
+                    Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, title: "Add a layer channel: it plays its steps/notes on the child channels you pick in its settings",
+                        onclick: move |_| {
+                            let mut id = 0;
+                            s.edit(|p| { let n = p.unique_channel_name("Layer"); id = p.add_channel(|id| Channel::layer(id, n, Vec::new(), Default::default())); });
+                            let mut ui = s.ui;
+                            ui.write().channel = Some(id);
+                        },
+                        "+ Layer"
+                    }
                     if let Some(sel) = s.selected_channel() {
                         span { class: "text-xs text-muted-foreground pl-2", "Fill each" }
                         for n in [2u32, 4, 8] {
@@ -130,6 +139,7 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
         ChannelKind::Synth { preset, .. } => preset.label().to_string(),
         ChannelKind::Sampler { path } if path.is_empty() => "empty sampler".into(),
         ChannelKind::Sampler { .. } => "sampler".into(),
+        ChannelKind::Layer { children, .. } => format!("layer → {} channel(s)", children.len()),
     };
     let beat_len = (res / 4).max(1);
     let set = move |i: u32, st: Step| s.edit(|p| if let Some(pt) = p.pattern_mut(pattern) { pt.set_step(id, i, st) });

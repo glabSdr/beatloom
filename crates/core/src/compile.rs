@@ -145,6 +145,7 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
         .map(|c| {
             let instrument = match &c.kind {
                 ChannelKind::Synth { preset, params } => InstrumentSlot::Synth(SynthInstrument { preset: *preset, params: *params }),
+                ChannelKind::Layer { .. } => InstrumentSlot::Silent,
                 ChannelKind::Sampler { path } => match (c.missing, lib.get(path)) {
                     (false, Some(sample)) => {
                         // Tempo sync: fit the sample to N beats at the project tempo.
@@ -189,11 +190,7 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
 fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
     let step_ticks = pat.step_ticks();
     for (idx, ch) in project.channels.iter().enumerate() {
-        let one_shot = match &ch.kind {
-            // A looping sample has no natural end, so its steps are gated like melodic synths.
-            ChannelKind::Sampler { .. } => !ch.sample.loops(),
-            ChannelKind::Synth { preset, .. } => preset.is_drum(),
-        };
+        let one_shot = is_one_shot(ch);
         let gate = if one_shot { 0.0 } else { step_ticks as f32 };
         if let Some(steps) = pat.steps.get(&ch.id) {
             for (i, s) in steps.iter().enumerate().take(pat.length_steps as usize) {
@@ -315,7 +312,58 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
         }
     }
     sort_events(&mut song.events);
+    expand_layers(project, &mut song.events);
+    sort_events(&mut song.events);
     song
+}
+
+/// Whether a channel's sound plays out by itself (step triggers are one-shot).
+fn is_one_shot(c: &crate::model::Channel) -> bool {
+    match &c.kind {
+        ChannelKind::Sampler { .. } => !c.sample.loops(),
+        ChannelKind::Synth { preset, .. } => preset.is_drum(),
+        ChannelKind::Layer { .. } => false,
+    }
+}
+
+/// Replace events on layer channels with events on their children (FL Layer: All / Sequential / Random).
+fn expand_layers(project: &Project, events: &mut Vec<Event>) {
+    use crate::model::LayerMode;
+    if !project.channels.iter().any(|c| c.layer_children().is_some()) {
+        return;
+    }
+    let index_of = |id| project.channels.iter().position(|c| c.id == id);
+    let mut turn: std::collections::HashMap<u16, usize> = std::collections::HashMap::new();
+    let mut rng = 0x9E37_79B9u32;
+    let mut out = Vec::with_capacity(events.len());
+    for e in events.drain(..) {
+        let Some(ChannelKind::Layer { children, mode }) = project.channels.get(e.channel as usize).map(|c| &c.kind) else {
+            out.push(e);
+            continue;
+        };
+        let kids: Vec<usize> = children.iter().filter_map(|&c| index_of(c)).collect();
+        if kids.is_empty() {
+            continue;
+        }
+        let chosen: Vec<usize> = match mode {
+            LayerMode::All => kids.clone(),
+            LayerMode::Sequential => {
+                let t = turn.entry(e.channel).or_insert(0);
+                let k = kids[*t % kids.len()];
+                *t += 1;
+                vec![k]
+            }
+            LayerMode::Random => {
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                vec![kids[(rng >> 16) as usize % kids.len()]]
+            }
+        };
+        for k in chosen {
+            let gate = if is_one_shot(&project.channels[k]) { 0.0 } else { e.gate };
+            out.push(Event { channel: k as u16, gate, ..e });
+        }
+    }
+    *events = out;
 }
 
 /// Automation clips on audible tracks → one lane per target. Between clips of the same target
@@ -647,6 +695,42 @@ mod tests {
         assert!(pitches(&r1).iter().all(|p| [60, 64, 67].contains(p)));
         // Off: the chord plays as written.
         assert_eq!(mk(ArpOpts::default()).len(), 3);
+    }
+
+    /// gap-15: layer channels pass their notes to child channels (FL Layer Settings).
+    #[test]
+    fn layer_channels_fan_out_to_children() {
+        use crate::model::LayerMode;
+        let mk = |mode: LayerMode| {
+            let mut p = Project::empty();
+            let kick = p.add_channel(|id| Channel::synth(id, "kick", SynthPreset::Kick));
+            let bass = p.add_channel(|id| Channel::synth(id, "bass", SynthPreset::Bass));
+            let layer = p.add_channel(|id| Channel::layer(id, "layer", vec![kick, bass], mode));
+            for i in [0, 4, 8, 12] {
+                p.patterns[0].set_step(layer, i, Step { on: true, velocity: 1.0, ..Step::default() });
+            }
+            let s = compile(&p, PlayMode::Pattern(1), &SampleLibrary::default());
+            assert!(s.channels[2].instrument.is_silent(), "the layer itself makes no sound");
+            (p, s.events.iter().map(|e| (e.tick as u32, e.channel, e.gate as u32)).collect::<Vec<_>>())
+        };
+        let (_, all) = mk(LayerMode::All);
+        assert_eq!(all.len(), 8, "every step reaches both children");
+        assert!(all.iter().all(|e| e.1 != 2));
+        assert!(all.iter().filter(|e| e.1 == 0).all(|e| e.2 == 0), "kick child stays one-shot");
+        assert!(all.iter().filter(|e| e.1 == 1).all(|e| e.2 == 24), "bass child is gated for a step");
+        let (_, seq) = mk(LayerMode::Sequential);
+        assert_eq!(seq.iter().map(|e| e.1).collect::<Vec<_>>(), vec![0, 1, 0, 1], "round robin");
+        let (_, rnd) = mk(LayerMode::Random);
+        assert_eq!(rnd.len(), 4);
+        assert_eq!(rnd, mk(LayerMode::Random).1, "deterministic");
+        // Deleting a child removes it from the layer; nested layers are ignored.
+        let (mut p, _) = mk(LayerMode::All);
+        p.remove_channel(1);
+        assert_eq!(p.channel(3).unwrap().layer_children(), Some(&[2u32][..]));
+        let inner = p.add_channel(|id| Channel::layer(id, "inner", vec![2], LayerMode::All));
+        if let ChannelKind::Layer { children, .. } = &mut p.channel_mut(3).unwrap().kind { children.push(inner); }
+        let q = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(q.channel(3).unwrap().layer_children(), Some(&[2u32][..]), "layers can't contain layers");
     }
 
     #[test]
