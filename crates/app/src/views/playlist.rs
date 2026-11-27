@@ -43,6 +43,18 @@ struct AudioDrag {
     resize: bool,
 }
 
+/// Dragging on an automation clip.
+#[derive(Clone, Copy, PartialEq)]
+enum AutoDrag {
+    Move { idx: usize, x0: f64, y0: f64, start0: u32, track0: u32 },
+    Resize { idx: usize, x0: f64, len0: u32 },
+    /// A breakpoint; `ox, oy` = client position of the curve area's top-left, `h` its height.
+    Point { idx: usize, pi: usize, ox: f64, oy: f64, h: f64 },
+}
+
+/// Height of the curve area inside an automation clip.
+const AUTO_BODY_H: f64 = TRACK_H - 14.0;
+
 fn hue(id: u32) -> u32 {
     (id.wrapping_mul(67) + 30) % 360
 }
@@ -57,6 +69,28 @@ pub fn Playlist() -> Element {
     let snap = ui.read().playlist_snap;
     let mut drag = use_signal(|| None::<ClipDrag>);
     let mut adrag = use_signal(|| None::<AudioDrag>);
+    let mut autodrag = use_signal(|| None::<AutoDrag>);
+    let autos: Vec<(usize, beatloom_core::model::AutomationClip, String)> = {
+        let p = s.project.read();
+        p.playlist
+            .automation
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let who = a.target.channel().and_then(|c| p.channel(c)).map(|c| format!("{} · ", c.name)).unwrap_or_default();
+                (i, a.clone(), format!("{who}{}", a.target.param_label()))
+            })
+            .collect()
+    };
+    let auto_targets: Vec<(String, String)> = {
+        let p = s.project.read();
+        std::iter::once(("".to_string(), "+ Automation…".to_string()))
+            .chain(std::iter::once(("m".to_string(), "Main volume".to_string())))
+            .chain(p.channels.iter().flat_map(|c| {
+                [("v", "Volume"), ("p", "Pan"), ("c", "Cutoff")].map(|(k, l)| (format!("{k}:{}", c.id), format!("{} · {l}", c.name)))
+            }))
+            .collect()
+    };
     let audio: Vec<(usize, beatloom_core::model::AudioClip, String)> = {
         let p = s.project.read();
         p.playlist.audio_clips.iter().enumerate().map(|(i, a)| (i, *a, p.channel(a.channel).map(|c| c.name.clone()).unwrap_or_default())).collect()
@@ -132,6 +166,31 @@ pub fn Playlist() -> Element {
                 if let Some(r) = loop_region {
                     Badge { variant: BadgeVariant::Secondary, "Loop {r.start_bar + 1}–{r.end_bar}" }
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, onclick: move |_| s.edit(|p| p.playlist.loop_region = None), "Clear loop" }
+                }
+                Select {
+                    class: "h-7 w-40",
+                    title: "Create an automation clip for a parameter",
+                    value: "",
+                    options: auto_targets,
+                    onchange: move |v: String| {
+                        use beatloom_core::model::AutoTarget;
+                        let id = |s: &str| s.split(':').nth(1).and_then(|x| x.parse().ok());
+                        let target = match v.chars().next() {
+                            Some('m') => Some(AutoTarget::MasterVolume),
+                            Some('v') => id(&v).map(AutoTarget::Volume),
+                            Some('p') => id(&v).map(AutoTarget::Pan),
+                            Some('c') => id(&v).map(AutoTarget::Cutoff),
+                            _ => None,
+                        };
+                        if let Some(t) = target {
+                            s.edit(|p| {
+                                let start = p.playlist.loop_region.map(|r| r.start_bar * TICKS_PER_BAR).unwrap_or(0);
+                                let len = p.song_bars().max(4) * TICKS_PER_BAR;
+                                let track = p.playlist.tracks;
+                                p.add_automation_clip(t, track, start, len);
+                            });
+                        }
+                    },
                 }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Add a track",
                     onclick: move |_| s.edit(|p| p.playlist.tracks = (p.playlist.tracks + 1).min(64)), "+ Track" }
@@ -229,6 +288,32 @@ pub fn Playlist() -> Element {
                                 ui.write().selected_clip = Some(idx);
                             },
                             onmousemove: move |e: MouseEvent| {
+                                if let Some(d) = autodrag() {
+                                    let cc = e.client_coordinates();
+                                    let q = if e.modifiers().alt() { 1 } else { snap };
+                                    let near = |v: f64| snap_tick(v.max(0.0) as u32 + q / 2, q);
+                                    match d {
+                                        AutoDrag::Move { idx, x0, y0, start0, track0 } => {
+                                            let ns = near(start0 as f64 + (cc.x - x0) / px_per_tick);
+                                            let nt = (track0 as i64 + ((cc.y - y0) / TRACK_H).round() as i64).clamp(0, tracks as i64 - 1) as u32;
+                                            s.edit(|p| if let Some(a) = p.playlist.automation.get_mut(idx) { a.start = ns; a.track = nt; });
+                                        }
+                                        AutoDrag::Resize { idx, x0, len0 } => {
+                                            let nl = near(len0 as f64 + (cc.x - x0) / px_per_tick).max(1);
+                                            s.edit(|p| if let Some(a) = p.playlist.automation.get_mut(idx) { a.length = nl; });
+                                        }
+                                        AutoDrag::Point { idx, pi, ox, oy, h } => {
+                                            let t = snap_tick(((cc.x - ox) / px_per_tick).max(0.0) as u32, if e.modifiers().alt() { 1 } else { snap.min(24) });
+                                            let v = (1.0 - (cc.y - oy) / h).clamp(0.0, 1.0) as f32;
+                                            s.edit(|p| if let Some(a) = p.playlist.automation.get_mut(idx) {
+                                                let lo = if pi > 0 { a.points[pi - 1].tick } else { 0 };
+                                                let hi = a.points.get(pi + 1).map_or(a.length, |n| n.tick);
+                                                if let Some(pt) = a.points.get_mut(pi) { pt.tick = t.clamp(lo, hi); pt.value = v; }
+                                            });
+                                        }
+                                    }
+                                    return;
+                                }
                                 if let Some(d) = adrag() {
                                     let cc = e.client_coordinates();
                                     let q = if e.modifiers().alt() { 1 } else { snap };
@@ -271,8 +356,8 @@ pub fn Playlist() -> Element {
                                     }
                                 }
                             },
-                            onmouseup: move |_| { drag.set(None); adrag.set(None); },
-                            onmouseleave: move |_| { drag.set(None); adrag.set(None); },
+                            onmouseup: move |_| { drag.set(None); adrag.set(None); autodrag.set(None); },
+                            onmouseleave: move |_| { drag.set(None); adrag.set(None); autodrag.set(None); },
                             for (idx, clip, name, bars) in clips.clone() {
                                 {
                                     let left = clip.start_tick() as f64 * px_per_tick;
@@ -366,6 +451,80 @@ pub fn Playlist() -> Element {
                                                     e.stop_propagation();
                                                     let cc = e.client_coordinates();
                                                     adrag.set(Some(AudioDrag { idx: ai, x0: cc.x, y0: cc.y, start0: a.start, track0: a.track, len0: a.length, resize: true }));
+                                                },
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for (ai, a, alabel) in autos.clone() {
+                                {
+                                    let w = (a.length as f64 * px_per_tick).max(6.0);
+                                    let curve: String = a.points.iter().map(|p| format!("{:.1},{:.1}", p.tick as f64 * px_per_tick, (1.0 - p.value as f64) * AUTO_BODY_H)).collect::<Vec<_>>().join(" ");
+                                    let dots: Vec<(f64, f64)> = a.points.iter().map(|p| (p.tick as f64 * px_per_tick, (1.0 - p.value as f64) * AUTO_BODY_H)).collect();
+                                    let dim = if track_state.2.track_audible(a.track) { "" } else { " opacity: 0.35;" };
+                                    let pts = a.points.clone();
+                                    rsx! {
+                                        div {
+                                            key: "auto-{ai}",
+                                            class: "absolute overflow-hidden rounded-md border border-black/50 bg-violet-500/30 text-[10px] text-foreground",
+                                            style: "left: {a.start as f64 * px_per_tick}px; top: {a.track as f64 * TRACK_H + 2.0}px; width: {w - 1.0}px; height: {TRACK_H - 4.0}px;{dim}",
+                                            oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
+                                            // Header strip: move the clip.
+                                            div { class: "h-2.5 cursor-move truncate bg-violet-500/50 px-1 leading-[10px]",
+                                                title: "Automation: {alabel} — drag here to move; click below to add or drag points; right-click a point to delete it",
+                                                onmousedown: move |e: MouseEvent| {
+                                                    e.stop_propagation();
+                                                    if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
+                                                        s.edit(|p| { if ai < p.playlist.automation.len() { p.playlist.automation.remove(ai); } });
+                                                        return;
+                                                    }
+                                                    let cc = e.client_coordinates();
+                                                    autodrag.set(Some(AutoDrag::Move { idx: ai, x0: cc.x, y0: cc.y, start0: a.start, track0: a.track }));
+                                                },
+                                                "{alabel}"
+                                            }
+                                            // Curve area: add / drag / delete points.
+                                            div { class: "relative cursor-crosshair", style: "height: {AUTO_BODY_H}px;",
+                                                onmousedown: move |e: MouseEvent| {
+                                                    e.stop_propagation();
+                                                    let ec = e.element_coordinates();
+                                                    let cc = e.client_coordinates();
+                                                    let (ox, oy) = (cc.x - ec.x, cc.y - ec.y);
+                                                    let nearest = pts.iter().enumerate().map(|(i, p)| {
+                                                        let (px, py) = (p.tick as f64 * px_per_tick, (1.0 - p.value as f64) * AUTO_BODY_H);
+                                                        (i, ((px - ec.x).powi(2) + (py - ec.y).powi(2)).sqrt())
+                                                    }).min_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, d)| *d < 8.0).map(|(i, _)| i);
+                                                    if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
+                                                        match nearest {
+                                                            Some(i) if pts.len() > 1 => s.edit(|p| { if let Some(a) = p.playlist.automation.get_mut(ai) { a.points.remove(i); } }),
+                                                            _ => s.edit(|p| { if ai < p.playlist.automation.len() { p.playlist.automation.remove(ai); } }),
+                                                        }
+                                                        return;
+                                                    }
+                                                    let pi = match nearest {
+                                                        Some(i) => i,
+                                                        None => {
+                                                            let t = snap_tick((ec.x / px_per_tick).max(0.0) as u32, snap.min(24)).min(a.length);
+                                                            let v = (1.0 - ec.y / AUTO_BODY_H).clamp(0.0, 1.0) as f32;
+                                                            let i = pts.iter().position(|p| p.tick > t).unwrap_or(pts.len());
+                                                            s.edit(|p| if let Some(a) = p.playlist.automation.get_mut(ai) { a.points.insert(i, beatloom_core::model::AutoPoint { tick: t, value: v }); });
+                                                            i
+                                                        }
+                                                    };
+                                                    autodrag.set(Some(AutoDrag::Point { idx: ai, pi, ox, oy, h: AUTO_BODY_H }));
+                                                },
+                                                svg { class: "pointer-events-none absolute inset-0", width: "{w}", height: "{AUTO_BODY_H}",
+                                                    polyline { points: "{curve}", fill: "none", stroke: "rgb(221,214,254)", stroke_width: "1.5" }
+                                                    for (k, (x, y)) in dots.iter().enumerate() {
+                                                        circle { key: "{k}", cx: "{x}", cy: "{y}", r: "2.5", fill: "white" }
+                                                    }
+                                                }
+                                            }
+                                            div { class: "absolute right-0 top-0 h-full w-1.5 cursor-ew-resize bg-black/20 hover:bg-white/50",
+                                                onmousedown: move |e: MouseEvent| {
+                                                    e.stop_propagation();
+                                                    autodrag.set(Some(AutoDrag::Resize { idx: ai, x0: e.client_coordinates().x, len0: a.length }));
                                                 },
                                             }
                                         }

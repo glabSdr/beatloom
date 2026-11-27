@@ -869,6 +869,94 @@ impl Clip {
     }
 }
 
+/// What an automation clip controls (FL "Automation Clips - Playlist").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "param", content = "channel", rename_all = "snake_case")]
+pub enum AutoTarget {
+    /// Channel volume; value 0..1 maps to 0–200 %.
+    Volume(ChannelId),
+    /// Channel pan; value 0..1 maps to left..right.
+    Pan(ChannelId),
+    /// Channel filter cutoff (normalised, as `FilterOpts::cutoff`; needs the filter enabled).
+    Cutoff(ChannelId),
+    /// Main volume; value 0..1 maps to 0–150 %.
+    MasterVolume,
+}
+
+impl AutoTarget {
+    pub fn channel(self) -> Option<ChannelId> {
+        match self {
+            AutoTarget::Volume(c) | AutoTarget::Pan(c) | AutoTarget::Cutoff(c) => Some(c),
+            AutoTarget::MasterVolume => None,
+        }
+    }
+
+    pub fn param_label(self) -> &'static str {
+        match self {
+            AutoTarget::Volume(_) => "Volume",
+            AutoTarget::Pan(_) => "Pan",
+            AutoTarget::Cutoff(_) => "Cutoff",
+            AutoTarget::MasterVolume => "Main volume",
+        }
+    }
+
+    /// Parameter value for a normalised automation value 0..1.
+    pub fn map(self, v: f32) -> f32 {
+        let v = v.clamp(0.0, 1.0);
+        match self {
+            AutoTarget::Volume(_) => v * MAX_CHANNEL_VOLUME,
+            AutoTarget::Pan(_) => v * 2.0 - 1.0,
+            AutoTarget::Cutoff(_) => v,
+            AutoTarget::MasterVolume => v * 1.5,
+        }
+    }
+
+    /// Normalised value 0..1 of the parameter's current (static) setting in `p`.
+    pub fn current(self, p: &Project) -> f32 {
+        let ch = self.channel().and_then(|id| p.channel(id));
+        match (self, ch) {
+            (AutoTarget::Volume(_), Some(c)) => c.volume / MAX_CHANNEL_VOLUME,
+            (AutoTarget::Pan(_), Some(c)) => (c.pan + 1.0) / 2.0,
+            (AutoTarget::Cutoff(_), Some(c)) => c.filter.cutoff,
+            (AutoTarget::MasterVolume, _) => p.master_volume / 1.5,
+            _ => 0.5,
+        }
+    }
+}
+
+/// One breakpoint of an automation clip: `tick` is relative to the clip start, `value` 0..1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutoPoint {
+    pub tick: u32,
+    pub value: f32,
+}
+
+/// An automation clip on the playlist: linear ramps between points; the value holds after the clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutomationClip {
+    pub target: AutoTarget,
+    pub track: u32,
+    pub start: u32,
+    pub length: u32,
+    pub points: Vec<AutoPoint>,
+}
+
+impl AutomationClip {
+    /// Value 0..1 at clip-relative tick `t` (first/last point beyond the ends).
+    pub fn value_at(&self, t: f64) -> f32 {
+        let pts = &self.points;
+        match pts.iter().position(|p| p.tick as f64 > t) {
+            None => pts.last().map_or(0.5, |p| p.value),
+            Some(0) => pts[0].value,
+            Some(i) => {
+                let (a, b) = (pts[i - 1], pts[i]);
+                let span = (b.tick - a.tick).max(1) as f64;
+                a.value + (b.value - a.value) * ((t - a.tick as f64) / span) as f32
+            }
+        }
+    }
+}
+
 /// A sample placed directly on the playlist (FL "Audio Clips - Playlist"). It plays its
 /// sampler channel's sample at native pitch from `start` for `length` ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -899,6 +987,9 @@ pub struct Playlist {
     /// Audio clips (samples placed on the playlist).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_clips: Vec<AudioClip>,
+    /// Automation clips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<AutomationClip>,
     /// Muted playlist tracks (0-based).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub muted_tracks: std::collections::BTreeSet<u32>,
@@ -941,7 +1032,7 @@ fn default_tracks() -> u32 {
 
 impl Default for Playlist {
     fn default() -> Self {
-        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default() }
+        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), automation: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default() }
     }
 }
 
@@ -1054,6 +1145,7 @@ impl Project {
     pub fn remove_channel(&mut self, id: ChannelId) {
         self.channels.retain(|c| c.id != id);
         self.playlist.audio_clips.retain(|a| a.channel != id);
+        self.playlist.automation.retain(|a| a.target.channel() != Some(id));
         for p in &mut self.patterns {
             p.steps.remove(&id);
             p.notes.retain(|n| n.channel != id);
@@ -1141,6 +1233,15 @@ impl Project {
         Some(slices.len())
     }
 
+    /// "Create automation clip": a flat clip at the parameter's current value. Returns its index.
+    pub fn add_automation_clip(&mut self, target: AutoTarget, track: u32, start: u32, length: u32) -> usize {
+        let v = target.current(self);
+        let length = length.max(1);
+        self.playlist.tracks = self.playlist.tracks.max(track + 1).min(64);
+        self.playlist.automation.push(AutomationClip { target, track, start, length, points: vec![AutoPoint { tick: 0, value: v }, AutoPoint { tick: length, value: v }] });
+        self.playlist.automation.len() - 1
+    }
+
     /// Place a sample on the playlist as an audio clip (FL: drag a sample onto the Playlist).
     /// Reuses a sampler channel already playing `path`, else creates one. Returns its id.
     pub fn add_audio_clip(&mut self, path: &str, name: &str, track: u32, start: u32, length: u32) -> ChannelId {
@@ -1209,6 +1310,7 @@ impl Project {
             .iter()
             .filter_map(|c| self.pattern(c.pattern).map(|p| (c.start_tick() + c.len_ticks(p.bars())).div_ceil(TICKS_PER_BAR)))
             .chain(self.playlist.audio_clips.iter().map(|a| (a.start + a.length).div_ceil(TICKS_PER_BAR)))
+            .chain(self.playlist.automation.iter().map(|a| (a.start + a.length).div_ceil(TICKS_PER_BAR)))
             .max()
             .unwrap_or(0)
     }
@@ -1236,6 +1338,15 @@ impl Project {
             p.notes.retain(|n| ids.contains(&n.channel));
         }
         self.playlist.audio_clips.retain(|a| ids.contains(&a.channel));
+        self.playlist.automation.retain(|a| a.target.channel().is_none_or(|c| ids.contains(&c)) && !a.points.is_empty());
+        for a in &mut self.playlist.automation {
+            a.length = a.length.clamp(1, 1000 * TICKS_PER_BAR);
+            for p in &mut a.points {
+                p.value = if p.value.is_finite() { p.value.clamp(0.0, 1.0) } else { 0.5 };
+                p.tick = p.tick.min(a.length);
+            }
+            a.points.sort_by_key(|p| p.tick);
+        }
         for a in &mut self.playlist.audio_clips {
             a.length = a.length.clamp(1, 1000 * TICKS_PER_BAR);
             a.start = a.start.min(10_000 * TICKS_PER_BAR);
@@ -1690,6 +1801,21 @@ mod tests {
         p.delete_notes(&[5, 0]);
         assert_eq!(p.notes.len(), before - 2);
         assert!(p.copy_notes(&[]).is_empty() && p.paste_notes(&[], 0, 1).is_empty());
+    }
+
+    /// gap-51: "Create automation clip" starts flat at the parameter's current value.
+    #[test]
+    fn create_automation_clip_at_current_value() {
+        let mut p = Project::starter();
+        let kick = p.channels[0].id;
+        p.channel_mut(kick).unwrap().volume = 1.0;
+        let i = p.add_automation_clip(AutoTarget::Volume(kick), 3, 384, 768);
+        let a = &p.playlist.automation[i];
+        assert_eq!((a.track, a.start, a.length), (3, 384, 768));
+        assert_eq!(a.points, vec![AutoPoint { tick: 0, value: 0.5 }, AutoPoint { tick: 768, value: 0.5 }]);
+        assert_eq!(a.value_at(400.0), 0.5);
+        assert!(p.playlist.tracks >= 4, "track count grows to fit");
+        assert_eq!(AutoTarget::MasterVolume.current(&p), 0.8 / 1.5);
     }
 
     #[test]

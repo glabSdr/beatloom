@@ -53,3 +53,7 @@
   - **Stretch mode** is a deterministic two-grain overlap-add: 60 ms Hann grains at 50 % overlap. The source moves at the time factor, and each grain reads at the pitch rate. FL's élastique modes (e3, Stretch pro) are proprietary and not reproduced.
   - **"Fit to beats"** gives tempo-synced loops: the compiler sets the time factor so the sample lasts N beats at the project BPM.
   - **Mode interactions:** Resample + fit changes the speed (and so the pitch); Stretch + fit keeps the pitch. Slice-mapped channels always resample, and ping-pong loops in Stretch mode wrap forward.
+- **Automation clips (gap 51, 2026-11-27).**
+  - **Targets:** channel volume (0–200 %), pan, filter cutoff, and main volume. Tempo automation is not included: changing the BPM mid-song would make ticks-to-samples non-linear across the engine, the exporter and the duration tests.
+  - **Shape:** clips are linear between points. A value holds after its clip ends, and before the first clip a target keeps its static setting.
+  - **Engine:** automation is evaluated every 16 frames, in live playback and in export alike.

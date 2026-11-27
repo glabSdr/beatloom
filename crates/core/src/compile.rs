@@ -54,6 +54,42 @@ pub struct ChannelRt {
     pub porta: bool,
     pub slide_secs: f32,
     pub filter: crate::model::FilterOpts,
+    /// Static volume / pan / audibility (automation recomputes the gains from these).
+    pub volume: f32,
+    pub pan: f32,
+    pub audible: bool,
+}
+
+/// A compiled automation target (channel index into `CompiledSong::channels`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LaneTarget {
+    Volume(u16),
+    Pan(u16),
+    Cutoff(u16),
+    Master,
+}
+
+/// Automation for one target: absolute (tick, parameter value) breakpoints, linear in between,
+/// holding the last value afterwards; nothing applies before the first point.
+#[derive(Clone, Debug)]
+pub struct AutoLane {
+    pub target: LaneTarget,
+    pub points: Vec<(f64, f32)>,
+}
+
+impl AutoLane {
+    pub fn value_at(&self, tick: f64) -> Option<f32> {
+        let p = &self.points;
+        let i = p.partition_point(|(t, _)| *t <= tick);
+        if i == 0 {
+            return None;
+        }
+        if i == p.len() {
+            return Some(p[i - 1].1);
+        }
+        let ((t0, v0), (t1, v1)) = (p[i - 1], p[i]);
+        Some(if t1 > t0 { v0 + (v1 - v0) * ((tick - t0) / (t1 - t0)) as f32 } else { v1 })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +105,8 @@ pub struct CompiledSong {
     pub looping: bool,
     /// Total length (end of arrangement / pattern) in ticks.
     pub length_ticks: f64,
+    /// Automation lanes (song mode only).
+    pub automation: Vec<AutoLane>,
 }
 
 impl CompiledSong {
@@ -83,6 +121,7 @@ impl CompiledSong {
             loop_end: TICKS_PER_BAR as f64,
             looping: true,
             length_ticks: TICKS_PER_BAR as f64,
+            automation: Vec::new(),
         }
     }
 }
@@ -130,6 +169,9 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                 porta: c.porta,
                 slide_secs: c.slide_time,
                 filter: c.filter,
+                volume: c.volume,
+                pan: c.pan,
+                audible,
             }
         })
         .collect()
@@ -199,6 +241,7 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
         }
         PlayMode::Song => {
             arrangement_events(project, &mut song.events);
+            song.automation = automation_lanes(project);
             let bars = project.song_bars().max(1);
             song.length_ticks = (bars * TICKS_PER_BAR) as f64;
             song.loop_end = song.length_ticks;
@@ -213,6 +256,39 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
     }
     sort_events(&mut song.events);
     song
+}
+
+/// Automation clips on audible tracks → one lane per target. Between clips of the same target
+/// the previous clip's last value holds until the next clip starts.
+fn automation_lanes(project: &Project) -> Vec<AutoLane> {
+    use crate::model::AutoTarget;
+    let index_of = |id| project.channels.iter().position(|c| c.id == id).map(|i| i as u16);
+    let mut lanes: Vec<AutoLane> = Vec::new();
+    let mut clips: Vec<&crate::model::AutomationClip> = project.playlist.automation.iter().filter(|a| project.playlist.track_audible(a.track)).collect();
+    clips.sort_by_key(|a| a.start);
+    for a in clips {
+        let target = match a.target {
+            AutoTarget::Volume(c) => index_of(c).map(LaneTarget::Volume),
+            AutoTarget::Pan(c) => index_of(c).map(LaneTarget::Pan),
+            AutoTarget::Cutoff(c) => index_of(c).map(LaneTarget::Cutoff),
+            AutoTarget::MasterVolume => Some(LaneTarget::Master),
+        };
+        let (Some(target), Some(first)) = (target, a.points.first()) else { continue };
+        let lane = match lanes.iter_mut().position(|l| l.target == target) {
+            Some(i) => &mut lanes[i],
+            None => {
+                lanes.push(AutoLane { target, points: Vec::new() });
+                lanes.last_mut().expect("just pushed")
+            }
+        };
+        let start = a.start as f64;
+        if let Some(&(_, held)) = lane.points.last() {
+            lane.points.push((start, held)); // hold until this clip starts
+        }
+        lane.points.push((start, a.target.map(first.value)));
+        lane.points.extend(a.points.iter().map(|p| (start + p.tick as f64, a.target.map(p.value))));
+    }
+    lanes
 }
 
 fn arrangement_events(project: &Project, out: &mut Vec<Event>) {

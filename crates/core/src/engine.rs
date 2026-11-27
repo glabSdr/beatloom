@@ -144,7 +144,12 @@ pub struct Engine {
     shared: Arc<Shared>,
     /// Last pitch played per channel (porta), -1 = none. Allocated once.
     last_pitch: Box<[i16]>,
+    /// Frames until automation is evaluated again.
+    auto_countdown: u32,
 }
+
+/// Automation is evaluated every this many frames.
+const AUTOMATION_INTERVAL: u32 = 16;
 
 /// Channels tracked for porta (indices beyond this never glide).
 const MAX_TRACKED_CHANNELS: usize = 1024;
@@ -181,6 +186,7 @@ impl Engine {
             garbage: None,
             shared: Arc::new(Shared::default()),
             last_pitch: vec![-1i16; MAX_TRACKED_CHANNELS].into_boxed_slice(),
+            auto_countdown: 0,
         }
     }
 
@@ -235,6 +241,7 @@ impl Engine {
         self.last_beat = -1;
         self.seed = 0x9E37_79B9;
         self.last_pitch.fill(-1);
+        self.auto_countdown = 0;
         self.playing = true;
     }
 
@@ -436,8 +443,39 @@ impl Engine {
         self.shared.active_voices.store(self.active_voices(), Ordering::Relaxed);
     }
 
+    /// Apply automation lanes at the current tick (no allocation).
+    fn apply_automation(&mut self) {
+        use crate::compile::{pan_gains, LaneTarget};
+        let tick = self.tick;
+        let song = &mut *self.song;
+        for lane in &song.automation {
+            let Some(v) = lane.value_at(tick) else { continue };
+            match lane.target {
+                LaneTarget::Master => song.master = v,
+                LaneTarget::Volume(i) | LaneTarget::Pan(i) | LaneTarget::Cutoff(i) => {
+                    let Some(c) = song.channels.get_mut(i as usize) else { continue };
+                    match lane.target {
+                        LaneTarget::Volume(_) => c.volume = v,
+                        LaneTarget::Pan(_) => c.pan = v,
+                        _ => c.filter.cutoff = v,
+                    }
+                    let (l, r) = if c.audible { pan_gains(c.volume, c.pan) } else { (0.0, 0.0) };
+                    c.gain_l = l;
+                    c.gain_r = r;
+                }
+            }
+        }
+    }
+
     #[inline]
     fn next_frame(&mut self, tpsample: f64) -> [f32; 2] {
+        if self.playing && !self.song.automation.is_empty() {
+            if self.auto_countdown == 0 {
+                self.apply_automation();
+                self.auto_countdown = AUTOMATION_INTERVAL;
+            }
+            self.auto_countdown -= 1;
+        }
         if self.playing {
             while let Some(&e) = self.song.events.get(self.cursor) {
                 if e.tick > self.tick {

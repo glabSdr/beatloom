@@ -760,3 +760,75 @@ fn export_song_with_only_audio_clips() {
     assert_eq!(s.length_ticks, 3.0 * 384.0, "song length covers the audio clip");
     assert_eq!(s.events.len(), 1);
 }
+
+/// gap-51: automation clips drive channel volume / pan / cutoff and master volume (FL Automation Clips).
+#[test]
+fn automation_clips_drive_parameters() {
+    let base = || {
+        let mut p = plain_sampler();
+        p.master_volume = 0.5;
+        p.channels[0].volume = 1.0;
+        p.bpm = 60.0; // bar = 4 s
+        p.playlist.clips = vec![Clip { pattern: 1, ..Clip::default() }];
+        p
+    };
+    let constant = || Arc::new(SampleData::mono(vec![0.4; SR as usize * 4], SR));
+    let render_song = |p: &Project, s: Arc<SampleData>| {
+        let mut e = Engine::offline(SR, compile(p, PlayMode::Song, &lib_with("s.wav", s)));
+        e.play();
+        render(&mut e, SR as usize * 4)
+    };
+    let id = |p: &Project| p.channels[0].id;
+    // Volume ramp 0 → 1 over the first 2 s (192 ticks at 60 BPM), then held at 1.
+    let mut p = base();
+    p.playlist.automation.push(AutomationClip {
+        target: AutoTarget::Volume(id(&p)),
+        track: 1,
+        start: 0,
+        length: 192,
+        points: vec![AutoPoint { tick: 0, value: 0.0 }, AutoPoint { tick: 192, value: 0.5 }],
+    });
+    let out = left(&render_song(&p, constant()));
+    let at = |t: f32| out[(t * SR as f32) as usize];
+    // value 0.5 maps to volume 1.0 (the automation range is the knob's 0–200 %).
+    assert!(at(0.01) < 0.01, "starts silent: {}", at(0.01));
+    assert!((at(1.0) - 0.4 * 0.5 * 0.5).abs() < 0.01, "half-way at 1 s: {}", at(1.0));
+    assert!((at(3.0) - 0.4 * 0.5).abs() < 0.005, "held after the clip ends: {}", at(3.0));
+    // Pan automation: hard left → hard right.
+    let mut p = base();
+    p.playlist.automation.push(AutomationClip {
+        target: AutoTarget::Pan(id(&p)),
+        track: 1,
+        start: 0,
+        length: 384,
+        points: vec![AutoPoint { tick: 0, value: 0.0 }, AutoPoint { tick: 384, value: 1.0 }],
+    });
+    let st = render_song(&p, constant());
+    let i0 = 2 * 1000;
+    assert!(st[i0 + 1].abs() < 0.01 && st[i0] > 0.15, "starts hard left");
+    let i1 = 2 * (SR as usize * 4 - 1000);
+    assert!(st[i1].abs() < 0.01 && st[i1 + 1] > 0.15, "ends hard right");
+    // Cutoff automation (filter on): closing the filter darkens noise.
+    let mut p = base();
+    p.channels[0].filter.enabled = true;
+    p.playlist.automation.push(AutomationClip {
+        target: AutoTarget::Cutoff(id(&p)),
+        track: 1,
+        start: 0,
+        length: 384,
+        points: vec![AutoPoint { tick: 0, value: 1.0 }, AutoPoint { tick: 384, value: 0.2 }],
+    });
+    let out = left(&render_song(&p, noise_sample()));
+    assert!(brightness(&out[1000..12_000]) > brightness(&out[60_000..71_000]) * 2.0, "cutoff sweeps down");
+    // Master volume automation, and the default (no automation) is untouched.
+    let mut p = base();
+    p.playlist.automation.push(AutomationClip { target: AutoTarget::MasterVolume, track: 1, start: 0, length: 384, points: vec![AutoPoint { tick: 0, value: 0.0 }, AutoPoint { tick: 384, value: 0.0 }] });
+    assert!(peak(&left(&render_song(&p, constant()))) < 1e-6, "master automated to 0");
+    // Deleting the channel drops its lanes; data survives save/load.
+    let mut p = base();
+    p.playlist.automation.push(AutomationClip { target: AutoTarget::Volume(id(&p)), track: 1, start: 0, length: 96, points: vec![AutoPoint { tick: 0, value: 0.3 }] });
+    assert_eq!(Project::from_json(&p.to_json()).unwrap().playlist.automation, p.playlist.automation);
+    let ch = id(&p);
+    p.remove_channel(ch);
+    assert!(p.playlist.automation.is_empty());
+}
