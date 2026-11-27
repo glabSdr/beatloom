@@ -93,6 +93,46 @@ pub fn ChannelSettings() -> Element {
                         },
                     }
                 }
+                {
+                    let n_slices = ch.sample.slices.len();
+                    let path3 = path.clone();
+                    let path4 = path.clone();
+                    rsx! {
+                        div { class: "flex items-center justify-between gap-1",
+                            Label { "Slices" }
+                            span { class: "font-mono text-[11px] text-muted-foreground", if n_slices == 0 { "none" } else { "{n_slices}" } }
+                        }
+                        div { class: "flex flex-wrap gap-1",
+                            Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Slice at transients (drum hits)",
+                                onclick: move |_| {
+                                    match s.library.peek().get(&path3) {
+                                        Some(data) => { let sl = data.detect_slices(0.5); edit(Box::new(move |c| c.sample.slices = sl)) }
+                                        None => s.notify("Load the sample first", true),
+                                    }
+                                }, "Auto" }
+                            for n in [4usize, 8, 16] {
+                                Button { key: "{n}", variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Slice into {n} equal parts",
+                                    onclick: move |_| edit(Box::new(move |c| c.sample.slices = beatloom_core::sample::SampleData::equal_slices(n))), "÷{n}" }
+                            }
+                            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, onclick: move |_| edit(Box::new(move |c| { c.sample.slices.clear(); c.sample.slice_map = false; })), "Clear" }
+                        }
+                        if n_slices > 0 {
+                            div { class: "flex items-center justify-between gap-2",
+                                Label { "Slice map" }
+                                Switch { checked: ch.sample.slice_map, title: "Root key plays slice 1, the next key slice 2, …",
+                                    onchange: move |v: bool| edit(Box::new(move |c| c.sample.slice_map = v)) }
+                            }
+                            Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Write one note per slice into the current pattern, at the slices' original timing",
+                                onclick: move |_| {
+                                    let Some(secs) = s.library.peek().get(&path4).map(|d| d.duration_secs()) else { s.notify("Load the sample first", true); return };
+                                    let pat = s.current_pattern();
+                                    let mut n = None;
+                                    s.edit(|p| n = p.chop_slices_to_pattern(pat, id, secs));
+                                    if let Some(n) = n { s.notify(format!("Chopped into {n} notes"), false) }
+                                }, "Chop → pattern" }
+                        }
+                    }
+                }
                 if ch.sample.loops() {
                     Param { label: "Loop start", value: (ch.sample.loop_start * 100.0) as f64, min: 0.0, max: 99.0, step: 0.1, unit: " %",
                         oninput: move |v: f64| edit(Box::new(move |c| { c.sample.loop_start = (v / 100.0) as f32; c.sample.loop_end = c.sample.loop_end.max(c.sample.loop_start + 0.01); })) }

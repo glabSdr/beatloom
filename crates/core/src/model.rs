@@ -159,11 +159,16 @@ pub struct SampleOpts {
     /// Loop points as fractions 0..1 of the sample, along the playback direction.
     pub loop_start: f32,
     pub loop_end: f32,
+    /// Slice start points as sorted fractions of the sample (first is 0); empty = not sliced.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slices: Vec<f32>,
+    /// Slice map: note `root + n` plays slice `n` at native speed (FL "Slice map").
+    pub slice_map: bool,
 }
 
 impl Default for SampleOpts {
     fn default() -> Self {
-        SampleOpts { reverse: false, start: 0.0, loop_mode: LoopMode::Off, loop_start: 0.0, loop_end: 1.0 }
+        SampleOpts { reverse: false, start: 0.0, loop_mode: LoopMode::Off, loop_start: 0.0, loop_end: 1.0, slices: Vec::new(), slice_map: false }
     }
 }
 
@@ -177,6 +182,18 @@ impl SampleOpts {
             self.loop_start = 0.0;
             self.loop_end = 1.0;
         }
+        self.slices.retain(|s| s.is_finite() && (0.0..1.0).contains(s));
+        self.slices.sort_by(f32::total_cmp);
+        self.slices.dedup();
+        if !self.slices.is_empty() && self.slices[0] != 0.0 {
+            self.slices.insert(0, 0.0);
+        }
+        self.slices.truncate(128);
+    }
+
+    /// True when notes pick slices instead of pitches.
+    pub fn slice_mapped(&self) -> bool {
+        self.slice_map && !self.slices.is_empty()
     }
 
     /// True when held notes should loop (a loop needs a release to end).
@@ -850,6 +867,30 @@ impl Project {
         let id = p.id;
         self.patterns.push(p);
         Some(id)
+    }
+
+    /// "Chop" a sliced sampler channel into `pattern`: one note per slice at the slice's original
+    /// position in time (at the project tempo), pitched `root + n`, and slice map switched on.
+    /// Replaces that channel's steps and notes in the pattern. Returns the number of notes.
+    pub fn chop_slices_to_pattern(&mut self, pattern: PatternId, channel: ChannelId, sample_secs: f64) -> Option<usize> {
+        let ticks_per_sec = self.bpm / 60.0 * crate::time::PPQ as f64;
+        let ch = self.channel_mut(channel)?;
+        if ch.sample.slices.is_empty() {
+            return None;
+        }
+        ch.sample.slice_map = true;
+        let (root, slices) = (ch.root_note, ch.sample.slices.clone());
+        let to_tick = |f: f32| (f as f64 * sample_secs * ticks_per_sec).round() as u32;
+        let pat = self.pattern_mut(pattern)?;
+        pat.steps.remove(&channel);
+        pat.notes.retain(|n| n.channel != channel);
+        for (i, s) in slices.iter().enumerate() {
+            let end = slices.get(i + 1).copied().unwrap_or(1.0);
+            let (start, stop) = (to_tick(*s), to_tick(end));
+            let pitch = (root as usize + i).min(PITCH_MAX as usize) as u8;
+            pat.notes.push(Note { channel, pitch, start, length: (stop - start).max(1), velocity: 1.0, ..Note::default() });
+        }
+        Some(slices.len())
     }
 
     /// Removes the pattern and its clips. Keeps at least one pattern.

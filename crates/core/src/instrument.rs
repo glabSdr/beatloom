@@ -31,6 +31,8 @@ pub struct VoiceState {
     pub vel: f32,
     /// Sampler read position (frames) and increment.
     pub pos: f64,
+    /// Sampler stop position (end of the sample or of the played slice).
+    pub end: f64,
     pub rate: f64,
     /// Oscillator phases 0..1.
     pub phase: [f32; 4],
@@ -70,19 +72,21 @@ pub struct Sampler {
     pub sample: Arc<SampleData>,
     pub declick: DeclickMode,
     pub opts: SampleOpts,
+    /// Channel root key (slice map: root plays slice 0).
+    pub root: u8,
 }
 
 impl Sampler {
     /// A sampler with default options (forward, whole sample).
     pub fn new(sample: Arc<SampleData>, declick: DeclickMode) -> Self {
-        Sampler { sample, declick, opts: SampleOpts::default() }
+        Sampler { sample, declick, opts: SampleOpts::default(), root: ROOT_PITCH }
     }
 
     /// Wrap or bounce the read position at the loop points (positive rate = forward).
     #[inline]
     fn apply_loop(&self, v: &mut VoiceState, prev: f64, frames: usize) {
         let o = &self.opts;
-        if !o.loops() {
+        if !o.loops() || o.slice_mapped() {
             return;
         }
         let (ls, le) = (o.loop_start as f64 * frames as f64, o.loop_end as f64 * frames as f64);
@@ -121,9 +125,27 @@ impl Sampler {
 
 impl Instrument for Sampler {
     fn start(&self, v: &mut VoiceState, ctx: &NoteCtx) {
-        let semis = ctx.pitch as f64 - ROOT_PITCH as f64 + ctx.transpose as f64;
-        v.pos = (self.opts.start.clamp(0.0, 1.0) as f64 * self.sample.frames() as f64).floor();
-        v.rate = semitone_ratio(semis) * self.sample.sample_rate as f64 / ctx.sample_rate.max(1.0) as f64;
+        let frames = self.sample.frames() as f64;
+        let file_rate = self.sample.sample_rate as f64 / ctx.sample_rate.max(1.0) as f64;
+        if self.opts.slice_mapped() {
+            // Slice map: the key picks the slice; only the channel pitch knob transposes it.
+            let knob = ctx.transpose as f64 - (ROOT_PITCH as f64 - self.root as f64);
+            let n = ctx.pitch as i64 - self.root as i64;
+            let sl = &self.opts.slices;
+            let (a, b) = match usize::try_from(n).ok().filter(|&n| n < sl.len()) {
+                Some(n) => (sl[n] as f64 * frames, sl.get(n + 1).map_or(frames, |e| *e as f64 * frames)),
+                None => (0.0, 0.0), // no slice on this key: silent
+            };
+            let (a, b) = if self.opts.reverse { (frames - b, frames - a) } else { (a, b) };
+            v.pos = a.floor();
+            v.end = b.floor();
+            v.rate = semitone_ratio(knob) * file_rate;
+        } else {
+            let semis = ctx.pitch as f64 - ROOT_PITCH as f64 + ctx.transpose as f64;
+            v.pos = (self.opts.start.clamp(0.0, 1.0) as f64 * frames).floor();
+            v.end = frames;
+            v.rate = semitone_ratio(semis) * file_rate;
+        }
         v.vel = ctx.velocity;
         v.sr = ctx.sample_rate;
         v.env.start(&ctx.adsr, ctx.sample_rate);
@@ -133,7 +155,7 @@ impl Instrument for Sampler {
     fn next(&self, v: &mut VoiceState, out: &mut [f32; 2]) -> bool {
         let frames = self.sample.frames();
         let i = v.pos as usize;
-        if i >= frames || v.env.is_done() {
+        if i >= frames || v.pos >= v.end || v.env.is_done() {
             return false;
         }
         let frac = (v.pos - i as f64) as f32;
@@ -144,7 +166,7 @@ impl Instrument for Sampler {
             // Fade window in output frames; positions measured in output frames too.
             let fade = (DECLICK_SECS * v.sr).max(1.0) as f64;
             let rate = v.rate.abs().max(1e-9);
-            let remaining = (frames as f64 - v.pos) / rate;
+            let remaining = (v.end - v.pos) / rate;
             g *= (remaining / fade).clamp(0.0, 1.0) as f32;
             if self.declick == DeclickMode::Generic {
                 g *= ((v.t as f64 + 1.0) / fade).min(1.0) as f32;

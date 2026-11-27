@@ -519,3 +519,70 @@ fn sampler_loop_forward_and_ping_pong() {
     let end = last_nonzero(&out);
     assert!(end + 2 >= step && end < step + 2000, "step gate ends the loop: {end}");
 }
+
+/// Four 0.25 s segments: a short burst at each segment start, then silence.
+fn four_hits() -> Arc<SampleData> {
+    let seg = SR as usize / 4;
+    Arc::new(SampleData::mono(
+        (0..SR as usize).map(|i| if i % seg < 2000 { (std::f32::consts::TAU * 441.0 * i as f32 / SR as f32).sin() * 0.8 } else { 0.0 }).collect(),
+        SR,
+    ))
+}
+
+/// gap-25: transient detection and equal division find the slice points.
+#[test]
+fn slice_detection_and_equal_division() {
+    let s = four_hits();
+    let found = s.detect_slices(0.5);
+    assert_eq!(found.len(), 4, "{found:?}");
+    for (f, want) in found.iter().zip([0.0, 0.25, 0.5, 0.75]) {
+        assert!((f - want).abs() < 0.01, "{found:?}");
+    }
+    assert_eq!(SampleData::equal_slices(4), vec![0.0, 0.25, 0.5, 0.75]);
+    // Silence has nothing to slice beyond the start.
+    assert_eq!(SampleData::mono(vec![0.0; 44_100], SR).detect_slices(0.5), vec![0.0]);
+}
+
+/// gap-25: slice map — note root + n plays slice n only, at native speed.
+#[test]
+fn slice_map_plays_one_slice_per_key() {
+    let seg = SR as usize / 4;
+    // Four flat segments 0.1 / 0.2 / 0.3 / 0.4.
+    let steps = Arc::new(SampleData::mono((0..SR as usize).map(|i| 0.1 * (1 + i / seg) as f32).collect(), SR));
+    let play = |pitch: u8| {
+        let mut p = plain_sampler();
+        p.master_volume = 1.0;
+        p.channels[0].volume = 1.0;
+        p.channels[0].root_note = 48;
+        p.channels[0].sample.slices = SampleData::equal_slices(4);
+        p.channels[0].sample.slice_map = true;
+        p.patterns[0].steps.clear();
+        let id = p.channels[0].id;
+        p.patterns[0].notes.push(Note { channel: id, pitch, start: 0, length: 384, velocity: 1.0, ..Note::default() });
+        render_sampler(&p, steps.clone(), SR as usize * 2)
+    };
+    let third = play(50); // root C3 + 2 → slice 3 (value 0.3)
+    assert!((third[100] - 0.3).abs() < 1e-3, "slice 3 value {}", third[100]);
+    assert!((last_nonzero(&third) as i64 - seg as i64).abs() <= 2, "plays one slice only: {}", last_nonzero(&third));
+    assert!((play(48)[100] - 0.1).abs() < 1e-3, "root plays slice 1");
+    assert!(play(60).iter().all(|v| *v == 0.0), "keys beyond the last slice are silent");
+}
+
+/// gap-25: chop to pattern — one note per slice at its original position in time.
+#[test]
+fn chop_slices_into_pattern_notes() {
+    let mut p = Project::empty();
+    p.bpm = 120.0; // 1 s = 2 beats = 192 ticks
+    let id = p.add_channel(|id| {
+        let mut c = Channel::sampler(id, "break", "b.wav");
+        c.root_note = 48;
+        c.sample.slices = vec![0.0, 0.25, 0.5, 0.75];
+        c
+    });
+    let n = p.chop_slices_to_pattern(1, id, 1.0).unwrap();
+    assert_eq!(n, 4);
+    let notes: Vec<(u32, u8, u32)> = p.patterns[0].notes.iter().map(|n| (n.start, n.pitch, n.length)).collect();
+    assert_eq!(notes, vec![(0, 48, 48), (48, 49, 48), (96, 50, 48), (144, 51, 48)]);
+    assert!(p.channel(id).unwrap().sample.slice_map, "chopping turns slice map on");
+    assert!(p.chop_slices_to_pattern(1, 999, 1.0).is_none());
+}

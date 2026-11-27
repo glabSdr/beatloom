@@ -17,6 +17,44 @@ impl SampleData {
         SampleData { data, channels: 1, sample_rate }
     }
 
+    /// Slice points dividing a sample into `n` equal parts (fractions, first is 0).
+    pub fn equal_slices(n: usize) -> Vec<f32> {
+        let n = n.max(1);
+        (0..n).map(|i| i as f32 / n as f32).collect()
+    }
+
+    /// Transient detection for slicing (FL "Slice stretch / Slice map" chops at transients).
+    /// Energy is measured in 10 ms windows; a slice starts where the energy jumps by a factor
+    /// that shrinks as `sensitivity` (0..1) grows. Slices are at least 50 ms apart.
+    /// Returns sorted fractions of the sample length, always starting with 0.
+    pub fn detect_slices(&self, sensitivity: f32) -> Vec<f32> {
+        let frames = self.frames();
+        let win = (self.sample_rate as usize / 100).max(1);
+        let energy: Vec<f32> = (0..frames.div_ceil(win))
+            .map(|k| {
+                let (a, b) = (k * win, ((k + 1) * win).min(frames));
+                (a..b).map(|i| { let (l, r) = self.frame(i); let m = 0.5 * (l + r); m * m }).sum::<f32>() / (b - a).max(1) as f32
+            })
+            .collect();
+        let max_e = energy.iter().fold(0.0f32, |m, e| m.max(*e));
+        let mut out = vec![0.0f32];
+        if max_e <= 0.0 || frames == 0 {
+            return out;
+        }
+        let s = if sensitivity.is_finite() { sensitivity.clamp(0.0, 1.0) } else { 0.5 };
+        let ratio = 4.0 - 3.0 * s;
+        let floor = max_e * 0.02 * (1.0 - s).max(0.05);
+        let min_gap = 5; // windows = 50 ms
+        let mut last = 0usize;
+        for k in 1..energy.len() {
+            if energy[k] > floor && energy[k] > ratio * energy[k - 1].max(1e-12) && k - last >= min_gap {
+                out.push((k * win) as f32 / frames as f32);
+                last = k;
+            }
+        }
+        out
+    }
+
     pub fn frames(&self) -> usize {
         self.data.len() / self.channels.max(1)
     }
