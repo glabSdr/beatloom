@@ -152,7 +152,7 @@ fn InputPanel(onclose: EventHandler<()>) -> Element {
             div { class: "text-[10px] text-muted-foreground", style: "line-height: 1.35;",
                 "Takes are saved as 32-bit float WAV at the project rate ({project_rate} Hz) in the project's assets folder"
                 if input_rate > 0 && input_rate != project_rate { ", converted from {input_rate} Hz after you stop" }
-                ". Recording starts at the edit cursor (Ctrl+click the playlist ruler)."
+                ". Recording starts at the edit cursor (click the playlist ruler to place it)."
                 if out_rate.is_none() { " No audio output: recording starts immediately, without count-in or playback." }
             }
         }

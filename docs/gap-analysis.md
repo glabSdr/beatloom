@@ -545,7 +545,7 @@ Manual checks (run each on Windows, macOS and Linux):
 - N-M4. Middle-drag on the lanes, on a track header and on the ruler: the view pans in both directions. Press Space during and after: playback starts and stops.
 - N-M5. Ctrl+= and Ctrl+− zoom around the centre; Ctrl+0 restores the default; Ctrl+1 fits the whole song; Home jumps to bar 1; End shows the last bar at the right edge; PageDown repeatedly stops at the end.
 - N-M6. Start playback and zoom or pan: the view does not jump, and the playhead keeps moving across it.
-- N-M7. Select items on tracks 1 and 3 (click, then Shift+click). Ctrl+C, Ctrl+click the ruler at bar 8, Ctrl+V: copies appear on tracks 1 and 3 at bar 8 with the same spacing. Ctrl+Z once removes both.
+- N-M7. Select items on tracks 1 and 3 (click, then Shift+click). Ctrl+C, click the ruler at bar 8, Ctrl+V: copies appear on tracks 1 and 3 at bar 8 with the same spacing. Ctrl+Z once removes both.
 - N-M8. Ctrl+X on an item, change something else, Ctrl+V elsewhere: the item appears; Ctrl+Z twice undoes the paste, then the edit (and a third Ctrl+Z restores the cut item).
 - N-M9. Select a 2-bar group of clips and items, then press Ctrl+D: the copies start exactly at the group's end on the same tracks.
 - N-M10. Click in the Browser search box, type text, select it, Ctrl+C, then Ctrl+V into a sample tag field: the text pastes. Nothing was copied in the playlist (a later Ctrl+V on the canvas pastes the previous clipboard or does nothing).
