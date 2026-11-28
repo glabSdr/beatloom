@@ -7,6 +7,7 @@
 pub mod assets;
 pub mod clipboard;
 pub mod compile;
+pub mod cursor;
 pub mod engine;
 pub mod envelope;
 pub mod fx;

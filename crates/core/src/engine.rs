@@ -42,6 +42,9 @@ pub enum Command {
     /// Start recording at the current playhead: count in `count_in_bars` bars of metronome (0 = none),
     /// then play the song and open [`Shared::capture_gate`]. Looping is suspended until `Stop`.
     Record { count_in_bars: u8 },
+    /// Edit cursor in ticks (song mode): Play starts here and Stop returns here. `None` = the
+    /// song's own start (pattern mode, or the loop start).
+    SetCursor(Option<f64>),
     /// Input monitoring: interleaved input samples (`channels` = 1 or 2) mixed into the output.
     /// `None` switches monitoring off.
     SetMonitor(Option<(SampleConsumer, u8)>),
@@ -213,6 +216,8 @@ pub struct Engine {
     buses: [[f32; 2]; BUSES],
     /// Track of the event being fired (voices inherit it).
     event_track: u16,
+    /// Edit cursor (ticks): where Play starts and Stop returns.
+    edit_cursor: Option<f64>,
 }
 
 /// Most audio items that can sound at the same instant (further overlapping items are skipped).
@@ -268,6 +273,7 @@ impl Engine {
             monitor: None,
             buses: [[0.0; 2]; BUSES],
             event_track: crate::compile::NO_TRACK,
+            edit_cursor: None,
         };
         e.prepare_all_fx();
         e
@@ -348,7 +354,7 @@ impl Engine {
                 v.active = false;
             }
         }
-        if self.song.looping && !self.recording && (self.tick >= self.song.loop_end || self.tick < 0.0) {
+        if self.playing && self.song.looping && !self.recording && (self.tick >= self.song.loop_end || self.tick < 0.0) {
             self.tick = self.song.loop_start;
         }
         self.reseek_cursor();
@@ -444,8 +450,23 @@ impl Engine {
         }
     }
 
+    /// Where Play starts and Stop returns: the edit cursor, else the song's start.
+    fn start_position(&self) -> f64 {
+        self.edit_cursor.filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(self.song.start_tick)
+    }
+
+    /// Set the edit cursor (ticks). While stopped, the playhead moves with it.
+    pub fn set_cursor(&mut self, tick: Option<f64>) {
+        self.edit_cursor = tick;
+        if !self.playing && !self.recording {
+            self.tick = self.start_position();
+            self.reseek_cursor_inclusive();
+            self.sync_frame_pos();
+        }
+    }
+
     pub fn play(&mut self) {
-        self.tick = self.song.start_tick;
+        self.tick = self.start_position();
         self.reseek_cursor_inclusive();
         self.sync_frame_pos();
         self.last_beat = -1;
@@ -461,7 +482,8 @@ impl Engine {
         self.shared.counting_in.store(false, Ordering::Relaxed);
         self.recording = false;
         self.countin_left = 0;
-        self.tick = self.song.start_tick;
+        // Stop returns the playhead to the edit cursor (REAPER §12.15).
+        self.tick = self.start_position();
         self.release_all(true);
         self.sync_frame_pos();
     }
@@ -518,6 +540,7 @@ impl Engine {
                 self.preview.active = false;
             }
             Command::Record { count_in_bars } => self.record(count_in_bars),
+            Command::SetCursor(t) => self.set_cursor(t),
             Command::SetMonitor(m) => {
                 if let Some((old, _)) = std::mem::replace(&mut self.monitor, m) {
                     self.dispose(Garbage::Monitor(old));

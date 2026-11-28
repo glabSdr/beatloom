@@ -989,3 +989,40 @@ fn event_editor_lanes() {
     let out = left(&render(&mut e, SR as usize * 4));
     assert!(brightness(&out[1000..12_000]) > brightness(&out[150_000..161_000]) * 2.0, "cutoff lane closes the filter");
 }
+
+/// Two-cursor model: Play starts at the edit cursor, Stop returns to it, a seek while playing
+/// moves the playhead (the UI also moves the edit cursor), and the cursor never moves by itself.
+#[test]
+fn play_from_edit_cursor_and_stop_returns_there() {
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    p.playlist.clips.push(Clip { pattern: 1, repeat: 8, ..Clip::default() });
+    let (mut e, mut ctrl) = Engine::new(SR);
+    ctrl.send(Command::SetSong(Box::new(compile(&p, PlayMode::Song, &SampleLibrary::default()))));
+    ctrl.send(Command::SetCursor(Some(384.0))); // bar 2
+    let mut buf = vec![0.0f32; 1024];
+    e.render(&mut buf, 2);
+    assert_eq!(e.tick(), 384.0, "stopped: the playhead sits on the cursor");
+    ctrl.send(Command::Play);
+    for _ in 0..(SR as usize * 11 / 512) {
+        e.render(&mut buf, 2); // ~11 s = 5.5 bars later: past bar 7
+    }
+    assert!(e.tick() > 6.0 * 384.0, "played on to bar 7+: {}", e.tick());
+    ctrl.send(Command::Stop);
+    e.render(&mut buf, 2);
+    assert_eq!(e.tick(), 384.0, "Stop returns to the edit cursor (bar 2)");
+    // Seek during playback: playback jumps to bar 3.
+    ctrl.send(Command::Play);
+    e.render(&mut buf, 2);
+    ctrl.send(Command::Seek(768.0));
+    ctrl.send(Command::SetCursor(Some(768.0)));
+    e.render(&mut buf, 2);
+    assert!(e.tick() >= 768.0 && e.tick() < 768.0 + 10.0, "seeked to bar 3: {}", e.tick());
+    ctrl.send(Command::Stop);
+    e.render(&mut buf, 2);
+    assert_eq!(e.tick(), 768.0);
+    // Pattern mode / no cursor: the song's own start, as before.
+    ctrl.send(Command::SetCursor(None));
+    e.render(&mut buf, 2);
+    assert_eq!(e.tick(), 0.0);
+}
