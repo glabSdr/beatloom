@@ -18,6 +18,7 @@ pub mod mixer;
 pub mod model;
 pub mod nav;
 pub mod peaks;
+pub mod polysynth;
 pub mod record;
 pub mod resample;
 pub mod render;

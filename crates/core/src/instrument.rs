@@ -55,6 +55,8 @@ pub struct VoiceState {
     pub rng: u32,
     pub t: u32,
     pub params: SynthParams,
+    /// Poly-synth voice state (unused by the other instruments).
+    pub ps: crate::polysynth::dsp::PolyVoice,
 }
 
 /// A sound source. Implementations must be real-time safe.
@@ -63,6 +65,9 @@ pub trait Instrument: Send + Sync {
     fn start(&self, v: &mut VoiceState, ctx: &NoteCtx);
     /// Render one stereo frame into `out`. Returns `false` once the voice is finished.
     fn next(&self, v: &mut VoiceState, out: &mut [f32; 2]) -> bool;
+    /// Mono legato: a new note on a sounding voice changes its pitch without retriggering.
+    /// Only instruments with a legato mode implement it.
+    fn legato(&self, _v: &mut VoiceState, _pitch: u8, _transpose: f32) {}
 }
 
 /// Equal-tempered ratio for a semitone offset.
@@ -270,6 +275,8 @@ impl Instrument for Sampler {
 pub enum InstrumentSlot {
     Sampler(Sampler),
     Synth(SynthInstrument),
+    /// Programmable subtractive synth (poly-synth channels).
+    Poly(crate::polysynth::dsp::PolySynth),
     /// Missing sample or unloadable: produces nothing.
     Silent,
 }
@@ -286,6 +293,7 @@ impl Instrument for InstrumentSlot {
         match self {
             InstrumentSlot::Sampler(s) => s.start(v, ctx),
             InstrumentSlot::Synth(s) => s.start(v, ctx),
+            InstrumentSlot::Poly(s) => s.start(v, ctx),
             InstrumentSlot::Silent => {}
         }
     }
@@ -295,7 +303,15 @@ impl Instrument for InstrumentSlot {
         match self {
             InstrumentSlot::Sampler(s) => s.next(v, out),
             InstrumentSlot::Synth(s) => s.next(v, out),
+            InstrumentSlot::Poly(s) => s.next(v, out),
             InstrumentSlot::Silent => false,
+        }
+    }
+
+    #[inline]
+    fn legato(&self, v: &mut VoiceState, pitch: u8, transpose: f32) {
+        if let InstrumentSlot::Poly(s) = self {
+            s.legato(v, pitch, transpose);
         }
     }
 }

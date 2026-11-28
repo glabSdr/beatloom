@@ -101,6 +101,17 @@ impl Biquad {
         self.a2 = a2 / a0;
     }
 
+    /// One mono sample through the first channel's state (poly-synth voice filter).
+    #[inline]
+    pub fn process_mono(&mut self, x: f32) -> f32 {
+        let x = x as f64;
+        let z = &mut self.z[0];
+        let y = self.b0 * x + z[0];
+        z[0] = ftz64(self.b1 * x - self.a1 * y + z[1]);
+        z[1] = ftz64(self.b2 * x - self.a2 * y);
+        y as f32
+    }
+
     #[inline]
     pub fn process(&mut self, io: &mut [f32; 2]) {
         for (c, v) in io.iter_mut().enumerate() {
