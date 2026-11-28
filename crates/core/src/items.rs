@@ -181,6 +181,31 @@ impl AudioItem {
         if self.loop_source { (self.offset, self.span) } else { (self.offset, self.src_dt(self.length)) }
     }
 
+    /// The two halves of a split at timeline position `at` (the right half gets `right_id`), or
+    /// `None` when `at` is not at least [`MIN_ITEM_LEN`] inside the item. Left keeps the fade-in
+    /// (clamped to its length) and loses the fade-out; right loses the fade-in and keeps the
+    /// fade-out (clamped). A looped item's right half keeps the same window and continues at the
+    /// matching phase, so left + right render bit-identically to the unsplit item.
+    pub fn split_parts(&self, at: u64, right_id: ItemId) -> Option<(AudioItem, AudioItem)> {
+        if at < self.start_time.saturating_add(MIN_ITEM_LEN) || at.saturating_add(MIN_ITEM_LEN) > self.end_time() {
+            return None;
+        }
+        let d = at - self.start_time;
+        let sd = self.src_dt(d);
+        let mut left = AudioItem { length: d, fade_out: 0, ..*self };
+        let mut right = AudioItem { id: right_id, start_time: at, length: self.length - d, fade_in: 0, ..*self };
+        if self.loop_source {
+            right.loop_phase = (self.loop_phase + sd) % self.span.max(1);
+        } else {
+            left.span = sd.max(1);
+            right.offset = self.offset + sd;
+            right.span = self.span.saturating_sub(sd).max(1);
+        }
+        left.fade_in = left.fade_in.min(left.length);
+        right.fade_out = right.fade_out.min(right.length);
+        Some((left, right))
+    }
+
     /// Fades scaled down together so they fit the item (REAPER limits fades to the item).
     pub fn effective_fades(&self) -> (u64, u64) {
         let (fi, fo) = (self.fade_in.min(self.length), self.fade_out.min(self.length));
@@ -280,28 +305,73 @@ impl Project {
     /// right part continues exactly where the left stops. Returns the right part's id.
     pub fn split_item(&mut self, id: ItemId, at: u64) -> Option<ItemId> {
         let it = *self.item(id)?;
-        if at <= it.start_time || at >= it.end_time() {
-            return None;
-        }
-        let d = at - it.start_time;
-        let mut right = AudioItem { id: self.next_item_id(), start_time: at, length: it.length - d, fade_in: 0, ..it };
-        let sd = it.src_dt(d);
-        if it.loop_source {
-            right.loop_phase = (it.loop_phase + sd) % it.span.max(1);
-        } else {
-            right.offset = it.offset + sd;
-            right.span = right.span.saturating_sub(sd).max(1);
-        }
-        let left = self.item_mut(id)?;
-        left.length = d;
-        left.fade_out = 0;
-        if !left.loop_source {
-            left.span = sd.max(1);
-        }
+        let (left, right) = it.split_parts(at, self.next_item_id())?;
         let rid = right.id;
+        *self.item_mut(id)? = left;
         self.playlist.items.push(right);
-        self.drop_tiny_items();
         Some(rid)
+    }
+
+    /// What S would split at the edit cursor: (item indices, clip indices). With a selection, only
+    /// selected items / clips crossing the cursor; without one, everything crossing it (REAPER
+    /// §7.2.1: "To split all items, make sure no item is selected, press S"). Parts shorter than
+    /// 1 ms (items) or one pattern step (clips) are never created: the cursor counts as on the edge.
+    pub fn split_targets(&self, at: u64, at_tick: u32, sel_items: &[ItemId], sel_clips: &[usize]) -> (Vec<usize>, Vec<usize>) {
+        let any_sel = !sel_items.is_empty() || !sel_clips.is_empty();
+        let set = id_set(sel_items);
+        let items = self
+            .playlist
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !any_sel || set.contains(&it.id))
+            .filter(|(_, it)| it.split_parts(at, 0).is_some())
+            .map(|(i, _)| i)
+            .collect();
+        let clips = self
+            .playlist
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !any_sel || sel_clips.contains(i))
+            .filter(|(_, c)| {
+                let Some(pat) = self.pattern(c.pattern) else { return false };
+                let (start, len, step) = (c.start_tick(), c.len_ticks(pat.bars()), pat.step_ticks().max(1));
+                at_tick >= start + step && at_tick + step <= start + len
+            })
+            .map(|(i, _)| i)
+            .collect();
+        (items, clips)
+    }
+
+    /// S: split at the edit cursor (`at` in flicks for items, `at_tick` for pattern clips) — see
+    /// [`Self::split_targets`]. One pass; callers wrap it in ONE undo step (and skip the step when
+    /// [`Self::split_targets`] finds nothing). Returns the ids of both halves of every split item
+    /// and the indices of both halves of every split clip.
+    pub fn split_at_cursor(&mut self, at: u64, at_tick: u32, sel_items: &[ItemId], sel_clips: &[usize]) -> (Vec<ItemId>, Vec<usize>) {
+        let (items, clips) = self.split_targets(at, at_tick, sel_items, sel_clips);
+        let mut next = self.next_item_id();
+        let mut out_items = Vec::with_capacity(items.len() * 2);
+        let mut rights = Vec::with_capacity(items.len());
+        for i in items {
+            let it = self.playlist.items[i];
+            if let Some((left, right)) = it.split_parts(at, next) {
+                next += 1;
+                out_items.push(left.id);
+                out_items.push(right.id);
+                self.playlist.items[i] = left;
+                rights.push(right);
+            }
+        }
+        self.playlist.items.extend(rights);
+        let mut out_clips = Vec::new();
+        for ci in clips {
+            if let Some(r) = self.playlist_slice_clip(ci, at_tick) {
+                out_clips.push(ci);
+                out_clips.push(r);
+            }
+        }
+        (out_items, out_clips)
     }
 
     /// Split every item in `ids` at every position in `at` that falls inside it (split at grid
