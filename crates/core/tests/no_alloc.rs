@@ -118,9 +118,27 @@ fn input_callback_and_render_never_allocate() {
             p.toggle_item_loop(id);
         }
     }
+    // Effect chains: track and master. Successive songs keep, re-order and add effects, so the
+    // engine's state adoption and the preparation of fresh instances run inside the watch.
+    use beatloom_core::fx::{lookup, EffectInstance, TrackFx};
+    let fx = |ids: &[&str]| TrackFx { enabled: true, chain: ids.iter().map(|id| EffectInstance::new(lookup(id).unwrap())).collect() };
+    let variants = [
+        (fx(&["eq3", "delay", "reverb"]), fx(&["compressor"])),
+        (fx(&["delay", "eq3", "reverb", "chorus"]), fx(&["compressor", "gain_pan"])),
+        (TrackFx { enabled: false, ..fx(&["delay", "eq3", "reverb", "chorus"]) }, fx(&["gain_pan"])),
+    ];
     let (mut engine, mut ctrl) = Engine::new(sr);
     // Commands are built (allocated) on the UI side, before the watch.
-    let songs: Vec<Box<_>> = (0..3).map(|_| Box::new(compile(&p, PlayMode::Song, &lib))).collect();
+    let songs: Vec<Box<_>> = variants
+        .iter()
+        .map(|(t, m)| {
+            let mut q = p.clone();
+            q.playlist.fx.insert(0, t.clone());
+            q.playlist.fx.insert(3, fx(&["distortion", "filter", "overdrive"]));
+            q.master_fx = m.clone();
+            Box::new(compile(&q, PlayMode::Song, &lib))
+        })
+        .collect();
     let mut buf = vec![0.0f32; 256 * 2];
     let mut cmds = vec![Command::Play, Command::Seek(100.0), Command::SetMonitor(Some((mon_rx, 2)))];
     cmds.extend(songs.into_iter().map(Command::SetSong));

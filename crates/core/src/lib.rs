@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod compile;
 pub mod engine;
 pub mod envelope;
+pub mod fx;
 pub mod instrument;
 pub mod items;
 pub mod library;

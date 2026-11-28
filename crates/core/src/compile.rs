@@ -36,12 +36,18 @@ pub struct Event {
     pub slide: bool,
     /// Porta note: glide from the channel's previous pitch.
     pub porta: bool,
+    /// Playlist track the event's clip sits on ([`NO_TRACK`] in pattern mode): its voice is
+    /// mixed into that track's bus and through the track's effect chain.
+    pub track: u16,
 }
+
+/// Events and voices that belong to no playlist track (pattern mode, previews).
+pub const NO_TRACK: u16 = u16::MAX;
 
 impl Event {
     /// A plain note event with neutral pan, pitch and release.
     pub fn note(tick: f64, channel: u16, pitch: u8, velocity: f32, gate: f32) -> Self {
-        Event { tick, channel, pitch, velocity, gate, pan: 0.0, detune: 0.0, release: crate::model::NEUTRAL_RELEASE, slide: false, porta: false }
+        Event { tick, channel, pitch, velocity, gate, pan: 0.0, detune: 0.0, release: crate::model::NEUTRAL_RELEASE, slide: false, porta: false, track: NO_TRACK }
     }
 }
 
@@ -118,6 +124,10 @@ pub struct CompiledSong {
     pub automation: Vec<AutoLane>,
     /// Audio items on audible tracks, sorted by start (song mode only).
     pub items: Vec<crate::items::ItemRt>,
+    /// Effect chain per playlist track (index = track; song mode, audible tracks only).
+    pub track_fx: Vec<Option<crate::fx::ChainRt>>,
+    /// Master-bus chain (every mode).
+    pub master_fx: Option<crate::fx::ChainRt>,
 }
 
 impl CompiledSong {
@@ -134,6 +144,8 @@ impl CompiledSong {
             length_ticks: TICKS_PER_BAR as f64,
             automation: Vec::new(),
             items: Vec::new(),
+            track_fx: Vec::new(),
+            master_fx: None,
         }
     }
 }
@@ -220,6 +232,7 @@ fn pattern_events(project: &Project, pat: &Pattern, out: &mut Vec<Event>) {
                             release: s.release,
                             slide: false,
                             porta: false,
+                            track: NO_TRACK,
                         });
                     }
                 }
@@ -294,7 +307,7 @@ fn sort_events(ev: &mut [Event]) {
 /// Compile for live playback.
 pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> CompiledSong {
     let channels = channel_runtime(project, lib);
-    let mut song = CompiledSong { channels, master: project.master_volume, ..CompiledSong::silent(project.bpm) };
+    let mut song = CompiledSong { channels, master: project.master_volume, master_fx: project.master_fx.compile(), ..CompiledSong::silent(project.bpm) };
     match mode {
         PlayMode::Pattern(id) => {
             let Some(pat) = project.pattern(id).or(project.patterns.first()) else { return song };
@@ -308,6 +321,10 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
         PlayMode::Song => {
             arrangement_events(project, &mut song.events);
             song.items = item_runtime(project, lib);
+            // Track chains: only audible tracks are processed (a muted track's chain never runs).
+            song.track_fx = (0..project.playlist.tracks.min(crate::engine::MAX_TRACKS as u32))
+                .map(|t| project.playlist.fx.get(&t).filter(|_| project.playlist.track_audible(t)).and_then(|fx| fx.compile()))
+                .collect();
             song.automation = automation_lanes(project);
             // Event-editor controller lanes of every audible clip, placed like its notes.
             let placements: Vec<(&Pattern, f64, f64, f64)> = project
@@ -487,7 +504,7 @@ fn arrangement_events(project: &Project, out: &mut Vec<Event>) {
             for e in &scratch {
                 let c = k as f64 * plen + e.tick;
                 if c >= slip && c < slip + len {
-                    out.push(Event { tick: start + c - slip, ..*e });
+                    out.push(Event { tick: start + c - slip, track: clip.track.min(NO_TRACK as u32 - 1) as u16, ..*e });
                 }
             }
         }

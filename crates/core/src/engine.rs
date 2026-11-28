@@ -17,6 +17,12 @@ use crate::synth::sin01;
 use crate::time::{samples_per_tick, PPQ, TICKS_PER_BAR};
 
 pub const MAX_VOICES: usize = 128;
+/// Playlist tracks with their own bus and effect chain.
+pub const MAX_TRACKS: usize = 64;
+/// Track buses plus one for audio that belongs to no track (pattern mode, previews).
+const BUSES: usize = MAX_TRACKS + 1;
+/// Meter slots published per bus (track buses, then the master).
+pub const METER_BUSES: usize = MAX_TRACKS + 1;
 const KILL_FADE: u16 = 64;
 const COMMAND_CAPACITY: usize = 256;
 
@@ -49,7 +55,6 @@ pub enum Garbage {
 }
 
 /// Lock-free telemetry readable from any thread.
-#[derive(Default)]
 pub struct Shared {
     playhead_bits: AtomicU64,
     pub playing: AtomicBool,
@@ -61,9 +66,31 @@ pub struct Shared {
     pub capture_gate: Arc<AtomicBool>,
     /// A recording count-in is running.
     pub counting_in: AtomicBool,
+    /// Effect meters (f32 bits, e.g. compressor gain reduction in dB): index
+    /// `bus * fx::MAX_SLOTS + slot`, bus `MAX_TRACKS` = master.
+    pub fx_meters: Box<[std::sync::atomic::AtomicU32]>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Shared {
+            playhead_bits: AtomicU64::new(0),
+            playing: AtomicBool::new(false),
+            active_voices: AtomicUsize::new(0),
+            dropped_commands: AtomicUsize::new(0),
+            capture_gate: Arc::new(AtomicBool::new(false)),
+            counting_in: AtomicBool::new(false),
+            fx_meters: (0..METER_BUSES * crate::fx::MAX_SLOTS).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
+        }
+    }
 }
 
 impl Shared {
+    /// Meter value of effect `slot` on `bus` (`MAX_TRACKS` = master).
+    pub fn fx_meter(&self, bus: usize, slot: usize) -> f32 {
+        self.fx_meters.get(bus * crate::fx::MAX_SLOTS + slot).map_or(0.0, |a| f32::from_bits(a.load(Ordering::Relaxed)))
+    }
+
     pub fn playhead(&self) -> f64 {
         f64::from_bits(self.playhead_bits.load(Ordering::Relaxed))
     }
@@ -129,6 +156,8 @@ struct Voice {
     bend: f32,
     bend_target: f32,
     bend_step: f32,
+    /// Bus index (playlist track, or `MAX_TRACKS` for none).
+    bus: u16,
     state: VoiceState,
 }
 
@@ -180,6 +209,10 @@ pub struct Engine {
     recording: bool,
     /// Input monitoring ring and its channel count.
     monitor: Option<(SampleConsumer, u8)>,
+    /// Per-track mix buses for the current frame (fixed size, no allocation).
+    buses: [[f32; 2]; BUSES],
+    /// Track of the event being fired (voices inherit it).
+    event_track: u16,
 }
 
 /// Most audio items that can sound at the same instant (further overlapping items are skipped).
@@ -206,7 +239,7 @@ impl Engine {
 
     /// Queue-less engine for offline rendering and tests.
     pub fn offline(sample_rate: u32, song: CompiledSong) -> Engine {
-        Engine {
+        let mut e = Engine {
             sr: sample_rate.max(1) as f32,
             song: Box::new(song),
             voices: vec![Voice::default(); MAX_VOICES].into_boxed_slice(),
@@ -233,6 +266,45 @@ impl Engine {
             countin_total: 0,
             recording: false,
             monitor: None,
+            buses: [[0.0; 2]; BUSES],
+            event_track: crate::compile::NO_TRACK,
+        };
+        e.prepare_all_fx();
+        e
+    }
+
+    /// Prepare every effect chain of the current song (offline start; no fades).
+    fn prepare_all_fx(&mut self) {
+        let (sr, bpm) = (self.sr as u32, self.song.bpm);
+        for c in self.song.track_fx.iter_mut().flatten() {
+            c.prepare(sr, bpm);
+        }
+        if let Some(c) = self.song.master_fx.as_mut() {
+            c.prepare(sr, bpm);
+        }
+    }
+
+    /// Carry running effect state from the current song into `new` (no allocation), prepare the
+    /// instances that are new, and fade in chains that did not exist before.
+    fn adopt_fx(&mut self, new: &mut CompiledSong) {
+        let (sr, bpm) = (self.sr as u32, new.bpm);
+        let adopt = |nc: &mut crate::fx::ChainRt, old: Option<&mut crate::fx::ChainRt>| match old {
+            Some(oc) => {
+                let fresh = nc.adopt(oc);
+                nc.prepare_slots(fresh, sr, bpm);
+            }
+            None => {
+                nc.prepare(sr, bpm);
+                nc.fade_in();
+            }
+        };
+        for (t, slot) in new.track_fx.iter_mut().enumerate() {
+            if let Some(nc) = slot.as_mut() {
+                adopt(nc, self.song.track_fx.get_mut(t).and_then(|c| c.as_mut()));
+            }
+        }
+        if let Some(nc) = new.master_fx.as_mut() {
+            adopt(nc, self.song.master_fx.as_mut());
         }
     }
 
@@ -266,7 +338,8 @@ impl Engine {
 
     // ---------- control (also callable directly in offline mode) ----------
 
-    pub fn set_song(&mut self, song: Box<CompiledSong>) {
+    pub fn set_song(&mut self, mut song: Box<CompiledSong>) {
+        self.adopt_fx(&mut song);
         let old = std::mem::replace(&mut self.song, song);
         self.dispose(Garbage::Song(old));
         let n = self.song.channels.len();
@@ -308,9 +381,9 @@ impl Engine {
         }
     }
 
-    /// Mix every audio item sounding at the current frame.
+    /// Mix every audio item sounding at the current frame into its track's bus.
     #[inline]
-    fn mix_items(&mut self, acc: &mut [f32; 2]) {
+    fn mix_items(&mut self) {
         let t = self.time_now();
         let items = &self.song.items;
         while let Some(it) = items.get(self.item_cursor) {
@@ -336,8 +409,9 @@ impl Engine {
                 continue;
             }
             let [l, r] = it.sample_at(t);
-            acc[0] += l;
-            acc[1] += r;
+            let b = &mut self.buses[(it.track as usize).min(MAX_TRACKS)];
+            b[0] += l;
+            b[1] += r;
             i += 1;
         }
     }
@@ -547,7 +621,8 @@ impl Engine {
             fenv.start(&filter.env, self.sr);
         }
         let pan = if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 };
-        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, glide, glide_step, fenv, svf: [0.0; 4], pan, lfo_phase: 0.0, pitch, bend: 0.0, bend_target: 0.0, bend_step: 0.0, state: VoiceState::default() };
+        let bus = if (self.event_track as usize) < MAX_TRACKS { self.event_track } else { MAX_TRACKS as u16 };
+        *v = Voice { active: true, channel, age: self.age, gate, kill: 0, pan_l, pan_r, glide, glide_step, fenv, svf: [0.0; 4], pan, lfo_phase: 0.0, pitch, bend: 0.0, bend_target: 0.0, bend_step: 0.0, bus, state: VoiceState::default() };
         self.song.channels[channel as usize].instrument.start(&mut v.state, &ctx);
     }
 
@@ -570,7 +645,9 @@ impl Engine {
             return self.slide_to(e.channel, e.pitch, gate);
         }
         self.porta_note = e.porta;
+        self.event_track = e.track;
         self.trigger_with(e.channel, e.pitch, e.velocity, gate, e.pan, e.detune, e.release);
+        self.event_track = crate::compile::NO_TRACK;
         self.porta_note = false;
     }
 
@@ -601,9 +678,24 @@ impl Engine {
                 }
             }
         }
+        self.publish_meters();
         self.shared.set_playhead(self.tick);
         self.shared.playing.store(self.playing, Ordering::Relaxed);
         self.shared.active_voices.store(self.active_voices(), Ordering::Relaxed);
+    }
+
+    /// Publish effect meters (gain reduction …) once per block.
+    fn publish_meters(&self) {
+        let slots = crate::fx::MAX_SLOTS;
+        let chains = self.song.track_fx.iter().enumerate().take(MAX_TRACKS).map(|(t, c)| (t, c.as_ref())).chain(std::iter::once((MAX_TRACKS, self.song.master_fx.as_ref())));
+        for (bus, chain) in chains {
+            let Some(c) = chain else { continue };
+            for i in 0..c.slots.len().min(slots) {
+                if let Some(m) = c.meter(i) {
+                    self.shared.fx_meters[bus * slots + i].store(m.to_bits(), Ordering::Relaxed);
+                }
+            }
+        }
     }
 
     /// Apply automation lanes at the current tick (no allocation).
@@ -678,10 +770,10 @@ impl Engine {
                 }
             }
         }
-        let mut acc = [0.0f32; 2];
+        self.buses = [[0.0; 2]; BUSES];
         if self.playing {
             if !self.song.items.is_empty() {
-                self.mix_items(&mut acc);
+                self.mix_items();
             }
             self.tick += tpsample;
             self.frame_pos += 1;
@@ -760,8 +852,23 @@ impl Engine {
                     (pl, pr) = crate::compile::pan_gains(1.0, (v.pan + c.lfo.pan * lfo).clamp(-1.0, 1.0));
                 }
             }
-            acc[0] += f[0] * c.gain_l * pl * g;
-            acc[1] += f[1] * c.gain_r * pr * g;
+            let b = &mut self.buses[v.bus as usize];
+            b[0] += f[0] * c.gain_l * pl * g;
+            b[1] += f[1] * c.gain_r * pr * g;
+        }
+        // Track chains (pre-fader; tracks have no fader of their own), then sum the buses.
+        for (t, chain) in self.song.track_fx.iter_mut().enumerate().take(MAX_TRACKS) {
+            if let Some(c) = chain {
+                c.process(&mut self.buses[t]);
+            }
+        }
+        let mut acc = [0.0f32; 2];
+        for b in &self.buses {
+            acc[0] += b[0];
+            acc[1] += b[1];
+        }
+        if let Some(c) = self.song.master_fx.as_mut() {
+            c.process(&mut acc);
         }
         let m = self.song.master;
         acc[0] = soft_clip(acc[0] * m);

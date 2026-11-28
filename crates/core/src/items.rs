@@ -549,6 +549,8 @@ pub fn window_peak(src: &SampleData, it: &AudioItem) -> f32 {
 #[derive(Clone, Debug)]
 pub struct ItemRt {
     pub source: Arc<SampleData>,
+    /// Playlist track (its bus and effect chain).
+    pub track: u32,
     pub start: u64,
     pub end: u64,
     pub offset: u64,
@@ -568,6 +570,7 @@ impl ItemRt {
         let (fade_in, fade_out) = it.effective_fades();
         ItemRt {
             source,
+            track: it.track,
             start: it.start_time,
             end: it.end_time(),
             offset: it.offset,

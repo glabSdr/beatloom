@@ -1381,6 +1381,9 @@ pub struct Playlist {
     /// Soloed playlist tracks; when any is soloed, only those play.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub solo_tracks: std::collections::BTreeSet<u32>,
+    /// Per-track effect chains (track index → chain), pre-fader.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fx: std::collections::BTreeMap<u32, crate::fx::TrackFx>,
 }
 
 impl Playlist {
@@ -1437,7 +1440,7 @@ fn default_tracks() -> u32 {
 
 impl Default for Playlist {
     fn default() -> Self {
-        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), items: Vec::new(), automation: Vec::new(), markers: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default() }
+        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), items: Vec::new(), automation: Vec::new(), markers: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default(), fx: Default::default() }
     }
 }
 
@@ -1467,6 +1470,9 @@ pub struct Project {
     /// Audio files referenced by audio items (relative to the project folder).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<crate::items::Asset>,
+    /// Master-bus effect chain (after every track, before the main volume).
+    #[serde(default, skip_serializing_if = "crate::fx::TrackFx::is_default")]
+    pub master_fx: crate::fx::TrackFx,
 }
 
 fn default_project_rate() -> u32 {
@@ -1524,6 +1530,7 @@ impl Project {
             browser_folder: None,
             sample_rate: default_project_rate(),
             assets: Vec::new(),
+            master_fx: Default::default(),
         }
     }
 
@@ -1873,6 +1880,11 @@ impl Project {
             self.sample_rate = default_project_rate();
         }
         self.sanitize_items();
+        for fx in self.playlist.fx.values_mut() {
+            fx.sanitize();
+        }
+        self.playlist.fx.retain(|t, fx| *t < 64 && !fx.is_default());
+        self.master_fx.sanitize();
     }
 
     pub fn to_json(&self) -> String {
