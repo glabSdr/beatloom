@@ -66,6 +66,8 @@ pub struct UiState {
     pub selected_items: Vec<beatloom_core::ItemId>,
     /// Playlist clipboard: deep copies of audio items and pattern clips.
     pub item_clipboard: beatloom_core::clipboard::ItemClipboard,
+    /// The mixer panel is shown (F9 / top-bar "Mixer").
+    pub mixer_open: bool,
 }
 
 impl Default for UiState {
@@ -90,6 +92,7 @@ impl Default for UiState {
             dirty: false,
             selected_items: Vec::new(),
             item_clipboard: Default::default(),
+            mixer_open: false,
         }
     }
 }
@@ -161,6 +164,11 @@ impl AudioBridge {
     /// Output device sample rate.
     pub fn sample_rate(&self) -> Option<u32> {
         self.output.as_ref().map(|o| o.sample_rate)
+    }
+
+    /// The engine's telemetry and meters, when a device is open.
+    pub fn shared(&self) -> Option<std::sync::Arc<beatloom_core::engine::Shared>> {
+        self.output.as_ref().map(|o| o.controller.shared.clone())
     }
 
     /// Effect meter (e.g. compressor gain reduction, dB) of `slot` on `bus`.
@@ -267,6 +275,21 @@ impl Studio {
         let before = self.project.peek().clone();
         self.history.write().push(&format!("{label} ({n})"), before, now_ms());
         f(&mut self.project.write());
+        if !self.ui.peek().dirty {
+            self.ui.write().dirty = true;
+        }
+    }
+
+    /// One step of a continuous gesture (mixer fader / pan drag): the first change of the
+    /// gesture records an undo point, the rest are silent, so a whole drag is ONE undo step.
+    pub fn edit_gesture(mut self, g: &mut crate::mixer::Gesture, label: &str, f: impl FnOnce(&mut Project)) {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let label = if g.recorded { String::new() } else { format!("{label} ({})", SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) };
+        {
+            let mut h = self.history.write();
+            let mut p = self.project.write();
+            g.apply(&mut h, &mut p, &label, now_ms(), f);
+        }
         if !self.ui.peek().dirty {
             self.ui.write().dirty = true;
         }

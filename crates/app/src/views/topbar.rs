@@ -68,6 +68,8 @@ pub fn TopBar() -> Element {
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Save the project with all its samples as one .zip (open it with Open)", onclick: move |_| files::save_zip(s), "Save .zip" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Undo (Ctrl+Z)", disabled: !s.history.read().can_undo(), onclick: move |_| s.undo(), "↶" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, title: "Redo (Ctrl+Shift+Z / Ctrl+Y)", disabled: !s.history.read().can_redo(), onclick: move |_| s.redo(), "↷" }
+                Button { variant: if ui.read().mixer_open { ButtonVariant::Active } else { ButtonVariant::Ghost }, size: ButtonSize::Sm, title: "Mixer (F9)",
+                    onclick: move |_| { let o = ui.peek().mixer_open; ui.write().mixer_open = !o; }, "Mixer" }
                 {
                     let labels: Vec<String> = s.history.read().labels().iter().map(|l| l.to_string()).collect();
                     let n = labels.len();

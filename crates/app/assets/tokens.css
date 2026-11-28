@@ -187,3 +187,20 @@ input[type="range"][data-name="Slider"]:active::-moz-range-thumb { background: v
 
 /* Status bar. */
 .bl-status { color: var(--bl-text-muted); font-size: 11px; }
+
+/* Mixer. The meter is the ONE sanctioned place where signal green, accent amber and record red
+   meet (below −18 dBFS / −18…−6 / above −6), and active Mute / Solo are the only filled-accent
+   toggles besides Play. `design_audit` keeps these classes inside views/mixer.rs. */
+.bl-meter { background: var(--bl-bg-raised); border: 1px solid var(--bl-border-subtle); border-radius: var(--bl-radius-sm); }
+.bl-meter-signal { background: var(--bl-signal); }
+.bl-meter-accent { background: var(--bl-accent); }
+.bl-meter-record { background: var(--bl-record); }
+.bl-meter-hold { background: var(--bl-text-primary); }
+.bl-meter-clip { width: 8px; height: 8px; border-radius: var(--bl-radius-round); background: var(--bl-record); border: 1px solid var(--bl-record); }
+.bl-btn-ms-on, .bl-btn-ms-on:hover:not(:disabled) { background: var(--bl-accent); border: 1px solid var(--bl-accent); border-radius: var(--bl-radius-sm); color: var(--bl-bg-base); }
+.bl-fader { background: var(--bl-bg-base); border: 1px solid var(--bl-border); border-radius: var(--bl-radius-sm); }
+.bl-fader:focus-visible { outline: none; border-color: var(--bl-accent-dim); }
+.bl-fader-cap { background: var(--bl-text-secondary); border: 1px solid var(--bl-border); border-radius: var(--bl-radius-sm); }
+.bl-fader:focus-visible .bl-fader-cap, .bl-fader-cap.dragging { background: var(--bl-text-primary); }
+.bl-knob { background: var(--bl-bg-raised); border: 1px solid var(--bl-border); border-radius: var(--bl-radius-round); }
+.bl-knob:focus-visible { outline: none; border-color: var(--bl-accent-dim); }

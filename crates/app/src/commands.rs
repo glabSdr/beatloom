@@ -61,6 +61,10 @@ pub fn dispatch(s: Studio, a: Action) -> bool {
             ui.write().metronome = m;
         }
         Action::Help => ui.write().modal = Modal::Help,
+        Action::ToggleMixer => {
+            let open = ui.peek().mixer_open;
+            ui.write().mixer_open = !open;
+        }
         Action::ZoomIn | Action::ZoomOut | Action::ZoomReset | Action::ZoomFit | Action::Home | Action::End | Action::PageBack | Action::PageForward => {
             return nav_key(s, a);
         }

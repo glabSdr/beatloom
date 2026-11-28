@@ -499,6 +499,19 @@ mod tests {
     }
 
     #[test]
+    fn new_channels_and_tracks_arrive_at_unity_centre_unmuted() {
+        let mut p = Project::starter();
+        let id = p.add_user_channel(|id| crate::model::Channel::synth(id, "New", crate::model::SynthPreset::Keys));
+        let s = Strip::Channel(id);
+        assert_eq!((s.gain(&p), s.pan(&p), s.muted(&p), s.soloed(&p)), (1.0, Some(0.0), false, false));
+        let id = p.assign_sample(None, "/x/a.wav", "a");
+        assert_eq!(Strip::Channel(id).gain(&p), 1.0, "a browser-created sampler too");
+        p.playlist.tracks += 1;
+        let t = Strip::Track(p.playlist.tracks - 1);
+        assert_eq!((t.gain(&p), t.pan(&p), t.muted(&p), t.soloed(&p)), (1.0, Some(0.0), false, false));
+    }
+
+    #[test]
     fn strip_order_is_channels_tracks_master() {
         let mut p = Project::starter();
         p.playlist.tracks = 2;

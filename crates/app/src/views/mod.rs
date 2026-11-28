@@ -5,6 +5,7 @@ pub mod file_dialogs;
 pub mod fx;
 pub mod help;
 pub mod items;
+pub mod mixer;
 pub mod piano_roll;
 pub mod playlist;
 pub mod rack;

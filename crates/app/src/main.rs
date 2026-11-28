@@ -11,6 +11,7 @@ mod design_audit;
 mod site_audit;
 mod files;
 mod keys;
+mod mixer;
 mod peaks;
 mod recording;
 mod settings;
@@ -179,6 +180,7 @@ fn App() -> Element {
                 }
                 views::channel_settings::ChannelSettings {}
             }
+            if ui.read().mixer_open { views::mixer::Mixer {} }
             views::statusbar::StatusBar {}
             DragGhost {}
             match modal {

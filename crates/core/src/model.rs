@@ -1597,6 +1597,20 @@ impl Project {
         id
     }
 
+    /// A channel the user adds (rack menu, browser): it arrives at the mixer's defaults —
+    /// 0 dB, pan centre, not muted or soloed. (The `Channel` constructors keep their own level,
+    /// which the starter song and the golden renders rely on.)
+    pub fn add_user_channel(&mut self, make: impl FnOnce(ChannelId) -> Channel) -> ChannelId {
+        let id = self.add_channel(make);
+        if let Some(c) = self.channel_mut(id) {
+            c.volume = 1.0;
+            c.pan = 0.0;
+            c.mute = false;
+            c.solo = false;
+        }
+        id
+    }
+
     pub fn remove_channel(&mut self, id: ChannelId) {
         self.channels.retain(|c| c.id != id);
         self.playlist.audio_clips.retain(|a| a.channel != id);
@@ -1626,7 +1640,7 @@ impl Project {
             return c.id;
         }
         let n = self.unique_channel_name(name);
-        self.add_channel(|id| Channel::sampler(id, n, path))
+        self.add_user_channel(|id| Channel::sampler(id, n, path))
     }
 
     /// Named channel groups, sorted, without duplicates.

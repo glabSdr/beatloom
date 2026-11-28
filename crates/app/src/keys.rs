@@ -37,6 +37,7 @@ pub enum KeyName {
     ArrowLeft,
     ArrowRight,
     F1,
+    F9,
     Other,
 }
 
@@ -69,6 +70,8 @@ pub enum Action {
     ToggleSongMode,
     Metronome,
     Help,
+    /// Show / hide the mixer panel (F9, FL Studio convention).
+    ToggleMixer,
     // Editor scope (playlist, piano roll)
     Copy,
     Cut,
@@ -112,6 +115,7 @@ pub fn route(editor: Editor, focus: Focus, k: &KeyPress) -> Option<Action> {
         KeyName::Space if !c && !a => Some(PlayStop),
         KeyName::Escape => Some(Escape),
         KeyName::F1 => Some(Help),
+        KeyName::F9 => Some(ToggleMixer),
         _ if c && k.ch("s") => Some(if s { SaveAs } else { Save }),
         _ if c && k.ch("z") => Some(if s { Redo } else { Undo }),
         _ if c && k.ch("y") => Some(Redo),
@@ -180,6 +184,7 @@ pub fn key_press(e: &dioxus::prelude::KeyboardEvent) -> KeyPress {
         Key::ArrowLeft => KeyName::ArrowLeft,
         Key::ArrowRight => KeyName::ArrowRight,
         Key::F1 => KeyName::F1,
+        Key::F9 => KeyName::F9,
         _ => KeyName::Other,
     };
     KeyPress { key, ctrl: m.ctrl() || m.meta(), shift: m.shift(), alt: m.alt() }
@@ -202,6 +207,7 @@ mod tests {
             "PgDn" => KeyName::PageDown,
             "Left" => KeyName::ArrowLeft,
             "Right" => KeyName::ArrowRight,
+            "F9" => KeyName::F9,
             c => KeyName::Char(c.to_string()),
         };
         KeyPress { key, ctrl, shift, alt: false }
@@ -262,6 +268,10 @@ mod tests {
             (Playlist, "Left", true, false, Some(CursorBarBack)),
             (Playlist, "Right", true, false, Some(CursorBarForward)),
             (PianoRoll, "Left", false, false, None),
+            // F9 toggles the mixer from every editor (no other F9 binding exists).
+            (Rack, "F9", false, false, Some(ToggleMixer)),
+            (Playlist, "F9", false, false, Some(ToggleMixer)),
+            (PianoRoll, "F9", false, false, Some(ToggleMixer)),
             (Rack, "Right", false, false, None),
         ];
         for (ed, key, ctrl, shift, want) in rows {

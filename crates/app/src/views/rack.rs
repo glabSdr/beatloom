@@ -75,7 +75,7 @@ pub fn Rack() -> Element {
                                 let mut id = 0;
                                 s.edit(|p| {
                                     let name = p.unique_channel_name(preset.label());
-                                    id = p.add_channel(|id| Channel::synth(id, name, preset));
+                                    id = p.add_user_channel(|id| Channel::synth(id, name, preset));
                                 });
                                 let mut ui = s.ui;
                                 ui.write().channel = Some(id);
@@ -85,7 +85,7 @@ pub fn Rack() -> Element {
                     Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, title: "Add an empty sampler channel (assign a file from the browser)",
                         onclick: move |_| {
                             let mut id = 0;
-                            s.edit(|p| { let n = p.unique_channel_name("Sampler"); id = p.add_channel(|id| Channel::sampler(id, n, "")); });
+                            s.edit(|p| { let n = p.unique_channel_name("Sampler"); id = p.add_user_channel(|id| Channel::sampler(id, n, "")); });
                             let mut ui = s.ui;
                             ui.write().channel = Some(id);
                         },
@@ -94,7 +94,7 @@ pub fn Rack() -> Element {
                     Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, title: "Add a layer channel: it plays its steps/notes on the child channels you pick in its settings",
                         onclick: move |_| {
                             let mut id = 0;
-                            s.edit(|p| { let n = p.unique_channel_name("Layer"); id = p.add_channel(|id| Channel::layer(id, n, Vec::new(), Default::default())); });
+                            s.edit(|p| { let n = p.unique_channel_name("Layer"); id = p.add_user_channel(|id| Channel::layer(id, n, Vec::new(), Default::default())); });
                             let mut ui = s.ui;
                             ui.write().channel = Some(id);
                         },

@@ -275,8 +275,34 @@ fn green_only_as_led_dots_and_red_only_in_record_ui() {
     let uses: Vec<usize> = css.match_indices("var(--bl-signal)").map(|(i, _)| line_of(&css, i)).collect();
     let led_line = css.lines().position(|l| l.starts_with(".bl-led-signal")).unwrap() + 1;
     let success_line = css.lines().position(|l| l.trim_start().starts_with("--success:")).unwrap() + 1;
-    assert!(uses.iter().all(|&l| l == led_line || l == success_line), "--bl-signal used outside .bl-led-signal: lines {uses:?}");
+    // The mixer meter is the one sanctioned place where green, amber and red meet.
+    let meter_line = css.lines().position(|l| l.starts_with(".bl-meter-signal")).unwrap() + 1;
+    assert!(uses.iter().all(|&l| l == led_line || l == success_line || l == meter_line), "--bl-signal used outside .bl-led-signal / .bl-meter-signal: lines {uses:?}");
     assert!(css.contains(".bl-led { width: 8px; height: 8px;"), "LED dots are 8 px");
+}
+
+/// The meter colours and the filled Mute/Solo state are mixer-only exceptions: their classes
+/// exist in tokens.css and are used by views/mixer.rs and nowhere else.
+#[test]
+fn meter_colours_and_filled_mute_solo_stay_in_the_mixer() {
+    let css = std::fs::read_to_string(root().join("assets/tokens.css")).unwrap();
+    let classes = ["bl-meter-signal", "bl-meter-accent", "bl-meter-record", "bl-meter-clip", "bl-btn-ms-on"];
+    for cls in classes {
+        assert!(css.contains(&format!(".{cls}")), "{cls} defined in tokens.css");
+    }
+    for (p, s) in rust_sources() {
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        if name == "mixer.rs" && p.parent().is_some_and(|d| d.ends_with("views")) || name == "design_audit.rs" {
+            continue;
+        }
+        for cls in classes {
+            assert!(!s.contains(cls), "{name}: {cls} is reserved for the mixer panel");
+        }
+    }
+    // Meter bands use exactly the three role tokens.
+    assert!(css.contains(".bl-meter-signal { background: var(--bl-signal); }"));
+    assert!(css.contains(".bl-meter-accent { background: var(--bl-accent); }"));
+    assert!(css.contains(".bl-meter-record { background: var(--bl-record); }"));
 }
 
 #[test]
