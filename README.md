@@ -162,23 +162,58 @@ export match exactly.
 
 ## Keyboard & mouse
 
+Shortcuts act on the active editor (Playlist or Piano Roll). While a text field has focus, Ctrl+C, Ctrl+V and Ctrl+A edit
+the text instead, and no DAW shortcut fires. Space is always play / stop.
+
+**Global**
+
 | Input | Action |
 |---|---|
-| Space / Esc | Play-stop / stop |
-| L | Pattern ↔ song mode |
-| M | Metronome |
+| Space | Play / stop (also stops a recording) |
+| Esc | Deselect / cancel a drag; with nothing selected, stop |
+| L / M | Pattern ↔ song mode / metronome |
 | 1 / 2 / 3 | Channel rack / piano roll / playlist |
 | Ctrl+N / Ctrl+O | New / open project |
 | Ctrl+S / Ctrl+Shift+S | Save / save as |
-| Ctrl+E | Export WAV |
-| F1 or ? | Help |
-| Step: click / Shift+click / wheel / right-click | Toggle / cycle velocity / fine velocity / clear |
-| Piano roll: click / drag / drag edge / right-click | Add / move / resize / delete (Alt: no snap) |
-| Playlist: click / drag / right-click / double-click | Place pattern / move / delete / edit |
-| Playlist ruler: click / Shift+click / Ctrl+click | Loop start / loop end / edit cursor |
+| Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) | Undo / redo |
 | Ctrl+R | Record at the edit cursor / stop |
-| S / G (playlist) | Split items at the cursor / at grid lines |
-| Ctrl+D / Ctrl+C / Ctrl+V / Del / Ctrl+A (playlist) | Duplicate / copy / paste / delete / select all items |
+| Ctrl+E | Export audio |
+| F1 or ? | Help |
+
+**Navigation (Playlist and Piano Roll)**
+
+| Input | Action |
+|---|---|
+| Wheel | Scroll tracks (piano roll: pitches) |
+| Shift+wheel, horizontal swipe | Scroll time |
+| Ctrl+wheel, trackpad pinch | Zoom at the pointer |
+| Middle-button drag | Pan in both directions |
+| Ctrl+= / Ctrl+− | Zoom in / out at the view centre |
+| Ctrl+0 / Ctrl+1 | Default zoom / fit the whole project (pattern) |
+| Home / End | Jump to the start / the end |
+| PageUp / PageDown | One screen earlier / later |
+
+**Selection and clipboard (Playlist: audio items and pattern clips; Piano Roll: notes)**
+
+| Input | Action |
+|---|---|
+| Click / Shift+click / Ctrl+click | Select / add or remove / toggle |
+| Right-drag on empty space (playlist), Ctrl+drag (piano roll) | Rubber-band select (piano roll: time × pitch box) |
+| Ctrl+A | Select all in the editor |
+| Ctrl+C / Ctrl+X | Copy / cut (cut is one undo step) |
+| Ctrl+V | Paste at the playhead (stopped: at the edit cursor), same tracks, same spacing |
+| Ctrl+D | Duplicate right after the selection |
+| Del / Backspace | Delete the selection |
+| S / G (playlist) | Split items and selected clips at the edit cursor / split items at grid lines |
+
+**Mouse**
+
+| Input | Action |
+|---|---|
+| Step: click / Shift+click / wheel / right-click | Toggle / cycle velocity / fine velocity / clear |
+| Piano roll: click / drag / drag edge / right-click | Add / move / resize / delete (Alt: no snap); Shift+drag copies |
+| Playlist: click / drag / right-click / double-click | Place pattern / move / delete / edit |
+| Playlist ruler: click / Shift+click / Ctrl+click / Alt+click | Loop start / loop end / edit cursor / marker |
 | Browser: click / double-click | Audition / assign to selected channel |
 | Browser: drag a file onto a playlist lane / the channel rack | Add an audio item at the snapped position / load a sampler channel (Esc cancels) |
 
@@ -217,6 +252,9 @@ Validation rejects the whole response if it has an unknown instrument, a step or
   (the 60-minute one is `#[ignore]`d: `cargo test -p beatloom-core --test recording -- --ignored`)
 - audio items: split renders bit-identical, trims leave the source checksum unchanged, fades, −6 dB gain, a 1 s loop ×4,
   exact undo/redo of every item edit, tape rate, normalize, overlap, 1,000-item render and a 10,000-item drag
+- timeline navigation: the zoom anchor law (property test), zoom limits, wheel and pinch mapping, adaptive grid,
+  culling and a 1,000-item frame-budget test; the keyboard routing table and text-focus contract; the typed
+  clipboard (paste at bar 8 on the same tracks, cut + paste undo steps, duplicate after the selection)
 - a counting global allocator that proves the input callback and `Engine::render` (with items, count-in and monitoring) never allocate
 
 To update the goldens after an intended change to the sound, run `BEATLOOM_BLESS=1 cargo test -p beatloom-core --test render`.
