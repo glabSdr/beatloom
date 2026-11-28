@@ -1,0 +1,548 @@
+{
+  "format_version": 1,
+  "name": "Untitled",
+  "bpm": 124.0,
+  "swing": 0.0,
+  "master_volume": 0.8,
+  "channels": [
+    {
+      "id": 1,
+      "name": "Kick",
+      "kind": {
+        "type": "synth",
+        "preset": "kick",
+        "params": {
+          "tune": 0.0,
+          "decay": 0.5,
+          "tone": 0.5
+        }
+      },
+      "volume": 0.7,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "adsr": {
+        "attack": 0.001,
+        "decay": 0.0,
+        "sustain": 1.0,
+        "release": 0.03
+      },
+      "pitch": 0.0,
+      "choke_group": 0,
+      "polyphony": 8,
+      "declick": "out_only",
+      "root_note": 60
+    },
+    {
+      "id": 2,
+      "name": "Clap",
+      "kind": {
+        "type": "synth",
+        "preset": "clap",
+        "params": {
+          "tune": 0.0,
+          "decay": 0.5,
+          "tone": 0.5
+        }
+      },
+      "volume": 0.7,
+      "pan": -0.6,
+      "mute": false,
+      "solo": false,
+      "adsr": {
+        "attack": 0.001,
+        "decay": 0.0,
+        "sustain": 1.0,
+        "release": 0.03
+      },
+      "pitch": 0.0,
+      "choke_group": 0,
+      "polyphony": 8,
+      "declick": "out_only",
+      "root_note": 60
+    },
+    {
+      "id": 3,
+      "name": "Closed Hat",
+      "kind": {
+        "type": "synth",
+        "preset": "closed_hat",
+        "params": {
+          "tune": 0.0,
+          "decay": 0.5,
+          "tone": 0.5
+        }
+      },
+      "volume": 1.4,
+      "pan": 0.8,
+      "mute": false,
+      "solo": false,
+      "adsr": {
+        "attack": 0.001,
+        "decay": 0.0,
+        "sustain": 1.0,
+        "release": 0.03
+      },
+      "pitch": 0.0,
+      "choke_group": 0,
+      "polyphony": 8,
+      "declick": "out_only",
+      "root_note": 60
+    },
+    {
+      "id": 4,
+      "name": "Bass",
+      "kind": {
+        "type": "synth",
+        "preset": "bass",
+        "params": {
+          "tune": 0.0,
+          "decay": 0.5,
+          "tone": 0.5
+        }
+      },
+      "volume": 0.7,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "adsr": {
+        "attack": 0.003,
+        "decay": 0.2,
+        "sustain": 0.7,
+        "release": 0.08
+      },
+      "pitch": 0.0,
+      "choke_group": 0,
+      "polyphony": 8,
+      "declick": "out_only",
+      "root_note": 60
+    },
+    {
+      "id": 5,
+      "name": "Keys",
+      "kind": {
+        "type": "synth",
+        "preset": "keys",
+        "params": {
+          "tune": 0.0,
+          "decay": 0.5,
+          "tone": 0.5
+        }
+      },
+      "volume": 0.7,
+      "pan": 0.0,
+      "mute": true,
+      "solo": false,
+      "adsr": {
+        "attack": 0.002,
+        "decay": 0.0,
+        "sustain": 1.0,
+        "release": 0.25
+      },
+      "pitch": 0.0,
+      "choke_group": 0,
+      "polyphony": 8,
+      "declick": "out_only",
+      "root_note": 60
+    }
+  ],
+  "patterns": [
+    {
+      "id": 1,
+      "name": "Pattern 1",
+      "steps_per_bar": 16,
+      "length_steps": 16,
+      "steps": {
+        "1": [
+          {
+            "on": true,
+            "velocity": 1.0
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": true,
+            "velocity": 1.0
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": true,
+            "velocity": 1.0
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": true,
+            "velocity": 1.0
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          }
+        ],
+        "2": [
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": true,
+            "velocity": 0.9
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": true,
+            "velocity": 0.9
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          }
+        ],
+        "3": [
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": true,
+            "velocity": 0.7
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": true,
+            "velocity": 0.7
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": true,
+            "velocity": 0.7
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          },
+          {
+            "on": true,
+            "velocity": 0.7
+          },
+          {
+            "on": false,
+            "velocity": 0.8
+          }
+        ]
+      },
+      "notes": [
+        {
+          "channel": 4,
+          "pitch": 36,
+          "start": 0,
+          "length": 36,
+          "velocity": 0.9
+        },
+        {
+          "channel": 4,
+          "pitch": 36,
+          "start": 144,
+          "length": 36,
+          "velocity": 0.9
+        },
+        {
+          "channel": 4,
+          "pitch": 39,
+          "start": 240,
+          "length": 36,
+          "velocity": 0.9
+        },
+        {
+          "channel": 4,
+          "pitch": 41,
+          "start": 336,
+          "length": 36,
+          "velocity": 0.9
+        }
+      ]
+    }
+  ],
+  "playlist": {
+    "clips": [
+      {
+        "pattern": 1,
+        "track": 0,
+        "start_bar": 0,
+        "offset": 0,
+        "repeat": 4
+      },
+      {
+        "pattern": 1,
+        "track": 2,
+        "start_bar": 1,
+        "offset": 0,
+        "repeat": 2
+      },
+      {
+        "pattern": 1,
+        "track": 3,
+        "start_bar": 2,
+        "offset": 0,
+        "repeat": 1
+      }
+    ],
+    "loop_region": null,
+    "tracks": 6,
+    "items": [
+      {
+        "id": 1,
+        "source_id": 1,
+        "track": 4,
+        "start_time": 0,
+        "offset": 0,
+        "length": 1411200000,
+        "span": 1411200000,
+        "gain_db": 0.0,
+        "fade_in": 0,
+        "fade_out": 0,
+        "loop_source": false
+      }
+    ],
+    "automation": [
+      {
+        "target": {
+          "param": "volume",
+          "channel": 1
+        },
+        "track": 5,
+        "start": 0,
+        "length": 1536,
+        "points": [
+          {
+            "tick": 0,
+            "value": 0.2
+          },
+          {
+            "tick": 1536,
+            "value": 0.6
+          }
+        ]
+      },
+      {
+        "target": {
+          "param": "master_volume"
+        },
+        "track": 5,
+        "start": 0,
+        "length": 1536,
+        "points": [
+          {
+            "tick": 0,
+            "value": 0.5
+          },
+          {
+            "tick": 768,
+            "value": 0.9
+          }
+        ]
+      }
+    ],
+    "fx": {
+      "0": {
+        "enabled": true,
+        "chain": [
+          {
+            "effect_id": "eq3",
+            "enabled": true,
+            "params": [
+              100.0,
+              0.0,
+              1000.0,
+              1.0,
+              6.0,
+              8000.0,
+              0.0
+            ]
+          },
+          {
+            "effect_id": "chorus",
+            "enabled": true,
+            "params": [
+              0.8,
+              0.5,
+              0.5
+            ]
+          }
+        ]
+      },
+      "2": {
+        "enabled": true,
+        "chain": [
+          {
+            "effect_id": "delay",
+            "enabled": true,
+            "params": [
+              0.0,
+              250.0,
+              8.0,
+              0.35,
+              0.35
+            ]
+          },
+          {
+            "effect_id": "reverb",
+            "enabled": true,
+            "params": [
+              0.5,
+              2.0,
+              0.25
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "browser_folder": null,
+  "sample_rate": 44100,
+  "assets": [
+    {
+      "id": 1,
+      "path": "assets/n.wav",
+      "name": "n",
+      "length": 1411200000
+    }
+  ],
+  "master_fx": {
+    "enabled": true,
+    "chain": [
+      {
+        "effect_id": "compressor",
+        "enabled": true,
+        "params": [
+          -18.0,
+          4.0,
+          10.0,
+          100.0,
+          0.0
+        ]
+      }
+    ]
+  }
+}
