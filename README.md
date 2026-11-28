@@ -176,6 +176,48 @@ plug-ins (see `docs/decisions.md`). A chain saved with an effect this version do
 | Delay | sync (time or note), time (1 … 2000 ms), note (1/32 … 1/1, dotted, triplet), feedback (≤ 0.99), mix |
 | Reverb | size, decay (0.2 … 20 s RT60), mix |
 
+## Poly synth
+
+Besides the nine fixed drum and synth presets, Beatloom has a programmable subtractive synthesizer, modelled on the
+classic Minimoog signal path. Add one with **+ Synth… → Poly synth (programmable)** in the Channel Rack. The patch
+editor opens; reopen it later with the channel's **Edit** button or **Edit patch…** in Channel settings. Play it
+from the piano roll like any other channel.
+
+```
+OSC 1 + OSC 2 + OSC 3 + NOISE → mixer → filter (12 dB/oct LP / HP) → amp → channel volume / pan → track
+                                          ↑ filter env, key track, LFO     ↑ amp env, velocity, LFO
+```
+
+| Section | Controls |
+|---|---|
+| Osc 1–3 | wave (sine, triangle, saw, square), octave −2…+2, semitone ±12, fine ±100 cents, level |
+| Noise | level (white noise) |
+| Filter | low-pass / high-pass, cutoff 20 Hz…20 kHz, resonance, filter-env amount ±8 octaves, key track 0…100 % |
+| Filter env / Amp env | attack, decay, sustain, release |
+| LFO | wave, rate 0.01…20 Hz, depth, target: pitch (±100 cents), cutoff (±2 octaves) or amp (tremolo) |
+| Voice | voices 1…16, mono, legato, glide (ms), velocity sensitivity |
+
+- **Envelopes.** The attack is a straight line. Decay and release are exponential: each takes its set time to fall
+  60 dB. A note released mid-attack fades from wherever it is, without a click. Times are at least 1 ms.
+- **Clean high notes.** Saw and square use polyBLEP, a band-limited correction at their edges, so high notes don't
+  produce inharmonic aliasing. Sine and triangle are exact.
+- **Voices.** When all voices are busy, the oldest note is faded out over 64 samples to make room. In **mono**,
+  glide slides between notes. With **legato**, a note played while another is held changes pitch without
+  restarting the envelopes.
+- **Presets.**
+  - The **preset bar** loads presets. The eight factory presets (Init, Deep Bass, Sub Bass, Pluck, Saw Lead,
+    Detuned Pad, Soft Keys, Brass Stab) are read-only: change one and use **Save As…**.
+  - **User presets** are files in `presets/` inside Beatloom's settings folder (`~/.config/beatloom` on Linux,
+    `~/Library/Application Support/beatloom` on macOS, `%APPDATA%\beatloom` on Windows).
+  - Loading a preset copies its sound into the channel. Editing the channel never changes the preset or other
+    channels that use it.
+- **Moving projects between computers.** A project stores every poly-synth channel's full patch, so it sounds the
+  same on another computer. **User presets don't travel with the project:** copy the `presets/` folder yourself
+  if you want them on the other machine. A channel that names a preset Beatloom can't find shows **missing** and
+  plays the INIT sound. The project still opens.
+- Projects made before the poly synth sound exactly as they did: the old presets are a separate code path,
+  checked bit for bit by `tests/polysynth.rs`.
+
 ## Mixer
 
 Press **F9** (or **Mixer** in the top bar) to show the mixer under the editors. It has one strip per channel (rack

@@ -115,3 +115,18 @@ crates/core/tests/mixer.rs  bit-identity with the pre-mixer engine, gain nodes, 
 Milestones: M1 core (fader maths, track gain node, smoothing, solo/mute, save/load) · M2 meters ·
 M3 panel · M4 polish and docs (README "Mixer", gap-analysis MIX-M1…M10, decisions).
 
+## Poly synth
+
+```
+crates/core/src/polysynth/mod.rs      SynthPatch model (INIT pinned), PatchField (lenient inline patch),
+                                      parameter registry (sections → ParamSpec + accessors)
+crates/core/src/polysynth/dsp.rs      sine, four-point polyBLEP, ExpEnv, the voice (PolySynth instrument)
+crates/core/src/polysynth/presets.rs  factory bank (compiled-in JSON), user presets, copy-on-assign, resolve
+crates/core/presets/factory/*.json    the eight factory presets
+crates/app/src/views/synth.rs         editor dialog from the registry, preset bar, audition strip
+crates/core/tests/polysynth.rs        Goertzel spectra, envelopes, filter, voices, legacy golden, presets
+```
+
+Milestones: S1 oscillators + polyBLEP + envelopes · S2 filter, LFO, mono/legato/glide, stealing ·
+S3 patch model, presets, project integration, legacy golden · S4 editor · S5 docs.
+

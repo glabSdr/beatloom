@@ -30,3 +30,5 @@ counting `#[global_allocator]` from `std` only.
 
 **Mixer: no new dependencies.** Fader maths, meters (std atomics) and the panel (Dioxus, existing tokens) use only what the workspace already has.
 
+**Poly synth: no new dependencies.** PolyBLEP, the sine polynomial, the envelopes and the Goertzel test helper are hand-written. The filter is the existing FX biquad, and presets use the existing serde/serde_json.
+

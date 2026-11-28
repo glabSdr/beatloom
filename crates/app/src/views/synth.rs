@@ -49,9 +49,7 @@ pub fn set_param(p: &mut Project, id: ChannelId, param: &PatchParam, v: f32) {
 }
 
 fn format_value(v: f32, step: f32) -> String {
-    if step >= 1.0 {
-        format!("{v:.0}")
-    } else if v.abs() >= 100.0 {
+    if step >= 1.0 || v.abs() >= 100.0 {
         format!("{v:.0}")
     } else if v.abs() >= 10.0 {
         format!("{v:.1}")

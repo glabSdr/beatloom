@@ -194,7 +194,7 @@ Caveat: parts of CR, PL and TB were longer than the fetch limit, and their tail 
 | 7 | Channel → Mixer track routing (CR overview) | Choose which mixer track a channel feeds | NOT-IN-SCOPE | `research.md` "no mixer insert or effect routing" | No routing at all | P2 | L |
 | 8 | Cut / Cut-by groups (MISC "Cut Groups") | Cut sends note-off to channels whose Cut-by matches | IMPLEMENTED | `engine.rs:302-310`; `choke_group_stops_first_channel_instantly` | One symmetric group number instead of separate Cut and Cut-by. A channel always chokes itself (like FL's "cut itself"). | P0 | — |
 | 9 | Polyphony MAX (MISC "Polyphony") | Limits voices | IMPLEMENTED | `engine.rs:311-330`; `polyphony_limit_respected` | — | P0 | — |
-| 10 | Mono / Slide / Porta (MISC "Polyphony") | Mono playback and portamento between notes | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-10)` on `missing-closure`.** `model.rs` `Channel.mono/porta/slide_time`; `engine.rs` `trigger_with` (mono fades the channel's other voices; porta glide from the last pitch per channel, reset on Play) and per-frame `VoiceState.pitch_mod`; the sampler and synth apply `pitch_mod`; `channel_settings.rs` Mono / Porta switches and Slide time slider. Test: `mono_and_porta_glide` (poly keeps 2 voices, mono 1; with porta the C5 note starts near 441 Hz and reaches 882 Hz; without porta it is immediate). | None in logic. The porta glide retriggers the note rather than bending legato (`decisions.md`). UI: §9 M10. | P1 | M |
+| 10 | Mono / Slide / Porta (MISC "Polyphony") | Mono playback and portamento between notes | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-10)` on `missing-closure`.** `model.rs` `Channel.mono/porta/slide_time`; `engine.rs` `trigger_with` (mono fades the channel's other voices; porta glide from the last pitch per channel, reset on Play) and per-frame `VoiceState.pitch_mod`; the sampler and synth apply `pitch_mod`; `channel_settings.rs` Mono / Porta switches and Slide time slider. Test: `mono_and_porta_glide` (poly keeps 2 voices, mono 1; with porta the C5 note starts near 441 Hz and reaches 882 Hz; without porta it is immediate). | None in logic. On legacy channels the porta glide retriggers the note rather than bending legato (`decisions.md`). **Poly-synth channels (2026-11-28) add true mono legato** (`legato_keeps_the_envelope_running_and_retrigger_restarts_from_zero`). UI: §9 M10. | P1 | M |
 | 11 | Root note & pitch (MISC "Preview Keyboard (Root note)") | Set the channel root key | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-11)` on `gap-closure`.** `model.rs` `Channel.root_note` (serde default C4, clamped C0–B8); `compile.rs` `channel_runtime` transposes by `ROOT_PITCH − root_note`; `channel_settings.rs` Root note picker and Pitch slider ±48. Tests: `root_note_maps_sample_native_pitch` (root plays native; root C3 → C4 is 2× speed; root C5 → C4 is ½ speed; steps follow the root; old files default to C4; clamp), `pitch_plus_12_is_octave_up_and_twice_as_fast`. | None in logic. Picker UI: §9 C6. | P1 | S |
 | 12 | Pattern length (CR "Pattern Length") | Auto or 1–512 steps | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-12)` on `gap-closure`.** `tabs.rs` Steps field (1–512) and Auto button; `model.rs` `Pattern::auto_length`; `compile.rs` pattern mode loops at `length_ticks()`; `length_ticks` fixed to match its doc. Tests: `compile::tests::odd_pattern_length_loops_exactly` (12 steps @1/16 → 288 ticks; 7 @1/32; a note past the steps extends to whole bars), `model::tests::auto_length_fits_content`, `model::tests::pattern_lengths_and_resolution_change`. | None in logic. Auto is a one-shot action, not FL's persistent mode (`decisions.md`). UI: §9 R6. | P1 | S |
 | 13 | Fill each N steps (CR channel menu) | Fill every 2, 4 or 8 steps | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK | **Closed 2026-11-27, `fix(gap-13)` on `missing-closure`.** `model.rs` `Pattern::fill_each` (every n-th step on, the rest off, kept values preserved, odd lengths respected); `rack.rs` "Fill each 2 / 4 / 8" buttons for the selected channel. Test: `model::tests::fill_each_n_steps` (mutation-checked). | None in logic. "Advanced fill" (the FL fill tool) is not part of this row. UI: §9 M13. | P1 | S |
@@ -635,4 +635,43 @@ Manual checks for fader feel, meter ballistics and layout:
 - MIX-M8. Solo the Clap, then solo Track 2 where only Track 1 has clips: silence (solo multiplies). Mute the soloed Clap: silence (mute wins). Click S twice quickly: two undo steps.
 - MIX-M9. Add 100 channels (or open a large project) and play with the mixer open: playback does not stutter, scrolling the strip area stays smooth, and the master stays pinned on the right. Check at 125 % and 200 % display scaling: strips stay 72 px, the readouts and M/S fit.
 - MIX-M10. Open a different project while the mixer is open: the strips switch to the new project. Rename a channel in Channel settings: its strip name updates. Delete a soloed channel while playing: the other channels come back without a click.
+
+## Poly synth (2026-11-28)
+
+No row tracked a programmable synthesizer; the procedural bank (B13, B14) is unchanged. Evidence by acceptance criterion (tests in `crates/core/tests/polysynth.rs` unless noted):
+
+| Criterion | Status | Test |
+|---|---|---|
+| A4 sine dominates; semitone neighbours ≥ 40 dB down | IMPLEMENTED | `sine_a4_dominates_and_neighbour_semitones_are_40db_down` |
+| Saw harmonics 1–10 at −6 dB/oct ± 1.5 dB | IMPLEMENTED | `saw_harmonics_fall_6db_per_octave` |
+| C7 saw aliases < −40 dBFS (polyBLEP) | IMPLEMENTED (worst −47.6 dBFS) | `saw_at_c7_aliases_stay_below_minus_40dbfs`, `polysynth::dsp::tests::four_point_residual_is_a_smooth_step` |
+| Square: odd harmonics only, −6 dB/oct | IMPLEMENTED | `square_has_odd_harmonics_only_falling_6db_per_octave` |
+| Attack 100 ms on time; release ≤ −60 dBFS after 250 ms | IMPLEMENTED | `attack_reaches_full_level_on_time_and_release_reaches_minus_60db`, `polysynth::dsp::tests::envelope_is_exactly_as_documented` |
+| Note-off during attack: release from the current value, no click | IMPLEMENTED | `note_off_during_attack_releases_from_the_current_value_without_a_click` |
+| LP 500 Hz on a 440 Hz saw: 12 dB/oct | IMPLEMENTED (first partial above 1 kHz, see `decisions.md`) | `lp_500hz_on_a_440hz_saw_is_12db_per_octave` |
+| Maximum resonance bounded, no NaN, no self-oscillation | IMPLEMENTED | `maximum_resonance_stays_bounded_and_never_self_oscillates` |
+| Velocity 1.0 vs 0.25 = 4:1 ± 0.5 dB | IMPLEMENTED | `velocity_quarter_is_12db_down_at_full_sensitivity` |
+| 8-note chord = 8 voices; 9th steals the oldest, ramped | IMPLEMENTED | `eight_note_chord_sounds_eight_voices_and_a_ninth_steals_the_oldest_smoothly` |
+| Mono glide 200 ms between a fifth | IMPLEMENTED | `mono_glide_200ms_ramps_between_two_notes_a_fifth_apart` |
+| Same project → bit-identical WAVs | IMPLEMENTED | `the_same_poly_synth_project_renders_bit_identical_wavs` |
+| Pre-phase legacy project → bit-identical | IMPLEMENTED | `legacy_synth_projects_render_bit_identical_to_the_pre_phase_engine`, `mixer::unity_mixer_renders_bit_identical_to_the_pre_mixer_engine` |
+| Preset saved and reloaded = identical patch | IMPLEMENTED | `a_saved_user_preset_reloads_exactly_with_unicode_names` |
+| 16 voices × 3 osc + filter, 60 s < 4× realtime | IMPLEMENTED | `sixteen_voices_three_oscillators_and_filter_render_60s_under_4x_realtime` |
+| 100 parameter changes / s ramp ~5 ms | IMPLEMENTED | `rapid_parameter_changes_ramp_without_steps` |
+| Deleted user preset → missing, INIT, project opens | IMPLEMENTED | `missing_presets_and_unknown_waves_load_as_missing_and_play_init` |
+| Two channels on one preset stay independent | IMPLEMENTED | `two_channels_on_one_preset_never_share_state` |
+| Key track, filter env (±), LFO depth, legato, flood of notes, edge settings | IMPLEMENTED | `key_track_and_filter_envelope_move_the_cutoff`, `lfo_pitch_vibrato_moves_the_frequency_by_its_depth`, `legato_keeps_the_envelope_running_and_retrigger_restarts_from_zero`, `polyphony_limits_hold_under_a_flood_of_notes`, `edge_settings_are_bounded_and_silent_where_they_should_be` |
+| Editor rendered from the registry; one undo step per drag | IMPLEMENTED (logic) / NEEDS-MANUAL-CHECK (feel) | `views::synth::tests::*`, `polysynth::tests::registry_covers_every_section_with_unique_keys` |
+
+Manual checks for sound character and editor feel:
+- SYN-M1. In the Channel Rack, choose **+ Synth… → Poly synth (programmable)**: the editor opens on Init. Click the audition keys: a clean sine, no click at the start or end.
+- SYN-M2. Set Osc 1 to Saw and play C7 (the top audition key, then higher in the piano roll): bright but without inharmonic whistling or "birdies" when you play a slow scale up to the top.
+- SYN-M3. Lower Cutoff to about 400 Hz and raise Resonance to the maximum: a strong peak that whistles but never runs away or screams after the note ends. Sweep the cutoff while holding a note: smooth, no zipper noise.
+- SYN-M4. Filter env: Env amount +4 octaves, decay 300 ms, sustain 0: each note has a "pew" opening. Set the amount to −4: the note opens slowly instead.
+- SYN-M5. Amp env: attack 1 s, release 2 s: notes swell in and ring out. Release a note half-way through its attack: it fades from where it was, without a click.
+- SYN-M6. Voices 8, then play a 9-note chord in the piano roll: the oldest note drops out without a click. Mono + Glide 200 ms: two overlapping notes slide. Legato on: the second note does not re-attack.
+- SYN-M7. LFO on Pitch at 5 Hz, depth 0.2: gentle vibrato. Target Cutoff: wah. Target Amp: tremolo. Rate 20 Hz at full depth: a buzzy growl, never silence or noise bursts.
+- SYN-M8. Load each factory preset and play a phrase: Deep Bass and Sub Bass are mono basses; Pluck is short; Saw Lead glides; Detuned Pad swells; Soft Keys follow velocity; Brass Stab has a short filter bite.
+- SYN-M9. Change a factory preset: "(modified)" appears and **Save** stays disabled. **Save As…** "Мой бас": it appears under User in the list. Change it again and press **Save**. Restart Beatloom: the user preset is still there.
+- SYN-M10. Save the project, delete the user preset file from `<config>/beatloom/presets`, reopen: the channel still plays its saved sound (inline patch). Edit the JSON to remove the channel's `patch` and keep only `"preset": "user:…"`: it opens with a "preset not found" warning, a **missing** badge, and plays Init.
 
