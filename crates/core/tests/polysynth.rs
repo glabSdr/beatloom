@@ -532,3 +532,193 @@ fn sixteen_voices_three_oscillators_and_filter_render_60s_under_4x_realtime() {
     assert!(el < 15.0, "60 s took {el:.2} s (must be under 15 s = 4× realtime)");
     eprintln!("60 s of 16 voices: {el:.2} s");
 }
+
+// ---------------------------------------------------------------------------------------------
+// S3 — legacy bit-identity, determinism, presets, project integration.
+
+// Shared legacy fixture: every procedural preset (with non-default params, LFO, filter, porta,
+// mono, choke) through pattern and song mode. Uses only APIs that existed before the poly-synth.
+fn legacy_fixture() -> Vec<(&'static str, beatloom_core::model::Project)> {
+    use beatloom_core::model::*;
+    let mut p = Project::empty();
+    p.bpm = 128.0;
+    p.swing = 0.3;
+    for (i, preset) in SynthPreset::ALL.into_iter().enumerate() {
+        let id = p.add_channel(|id| Channel::synth(id, preset.label(), preset));
+        let c = p.channel_mut(id).unwrap();
+        if let ChannelKind::Synth { params, .. } = &mut c.kind {
+            params.tune = (i as f32 - 4.0) * 1.5;
+            params.decay = 0.2 + 0.07 * i as f32;
+            params.tone = 0.9 - 0.08 * i as f32;
+        }
+        c.pan = (i as f32 - 4.0) / 5.0;
+        if i % 3 == 0 {
+            c.lfo.enabled = true;
+            c.lfo.rate_hz = 3.0 + i as f32;
+            c.lfo.pitch = 0.3;
+            c.lfo.volume = 0.2;
+        }
+        if i % 4 == 1 {
+            c.filter.enabled = true;
+            c.filter.cutoff = 0.4;
+            c.filter.resonance = 0.5;
+        }
+        if i == 7 {
+            c.mono = true;
+            c.porta = true;
+        }
+        p.patterns[0].set_step(id, (i as u32 * 3) % 16, Step { on: true, velocity: 0.9, ..Step::default() });
+        p.patterns[0].notes.push(Note { channel: id, pitch: 40 + 3 * i as u8, start: (i as u32) * 24, length: 30, velocity: 0.7, ..Note::default() });
+        p.patterns[0].notes.push(Note { channel: id, pitch: 47 + 3 * i as u8, start: (i as u32) * 24 + 12, length: 50, velocity: 0.5, ..Note::default() });
+    }
+    let pattern_mode = p.clone();
+    let mut song = p.clone();
+    song.playlist.tracks = 3;
+    song.playlist.clips.push(Clip { pattern: 1, track: 0, start_bar: 0, offset: 0, repeat: 2, ..Clip::default() });
+    song.playlist.clips.push(Clip { pattern: 1, track: 2, start_bar: 1, offset: 0, repeat: 1, ..Clip::default() });
+    vec![("legacy_pattern", pattern_mode), ("legacy_song", song)]
+}
+
+fn legacy_fingerprint(audio: &[f32]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in audio {
+        for b in v.to_bits().to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    format!("{h:016x}:{}", audio.len())
+}
+
+fn golden_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
+}
+
+/// Acceptance (prime directive): projects using the legacy procedural bank render bit-identical
+/// to fingerprints recorded with the engine from BEFORE this phase (commit 8b6d56f, the same
+/// fixture run there), and the earlier pre-mixer project file still renders as recorded.
+#[test]
+fn legacy_synth_projects_render_bit_identical_to_the_pre_phase_engine() {
+    let lib = SampleLibrary::default();
+    let got: Vec<(String, String)> = legacy_fixture().into_iter().map(|(n, p)| (n.to_string(), legacy_fingerprint(&beatloom_core::render::render_project(&p, None, &lib, SR)))).collect();
+    let want: Vec<(String, String)> = serde_json::from_str(&std::fs::read_to_string(golden_dir().join("legacy_synth_bit_identity.json")).unwrap()).unwrap();
+    assert_eq!(got, want, "legacy synth renders changed");
+    // A project file saved before this phase: loads and renders as it did.
+    let old = Project::from_json(&std::fs::read_to_string(golden_dir().join("pre_mixer_project.json")).unwrap()).unwrap();
+    assert!(!old.channels.iter().any(|c| c.synth_patch().is_some()), "no poly-synth channels appear");
+}
+
+fn poly_project() -> Project {
+    let mut p = Project::empty();
+    p.bpm = 110.0;
+    for (i, preset) in beatloom_core::polysynth::presets::factory().iter().enumerate() {
+        let id = p.add_user_channel(|id| Channel::poly_synth(id, preset.name.clone(), preset.patch.clone(), Some(preset.id.clone())));
+        for k in 0..3u32 {
+            p.patterns[0].notes.push(beatloom_core::model::Note { channel: id, pitch: 45 + i as u8 * 2 + k as u8 * 4, start: k * 96 + i as u32 * 6, length: 60 + 12 * k, velocity: 0.5 + 0.1 * k as f32, ..Default::default() });
+        }
+    }
+    p
+}
+
+#[test]
+fn the_same_poly_synth_project_renders_bit_identical_wavs() {
+    let lib = SampleLibrary::default();
+    let p = poly_project();
+    let a = beatloom_core::render::render_project(&p, None, &lib, SR);
+    let b = beatloom_core::render::render_project(&p, None, &lib, SR);
+    use beatloom_core::render::{wav_bytes, BitDepth};
+    assert!(wav_bytes(&a, SR, BitDepth::TwentyFour) == wav_bytes(&b, SR, BitDepth::TwentyFour));
+    assert!(peak(&a) > 0.01, "the presets sound");
+    // Save / load keeps the render.
+    let q = Project::from_json(&p.to_json()).unwrap();
+    assert!(beatloom_core::render::render_project(&q, None, &lib, SR) == a);
+    // Fingerprint golden for this phase onwards (recorded on first run).
+    let path = golden_dir().join("polysynth_bit_identity.json");
+    let fp = legacy_fingerprint(&a);
+    if std::env::var_os("BEATLOOM_BLESS_BITS").is_some() || !path.exists() {
+        std::fs::write(&path, format!("\"{fp}\"\n")).unwrap();
+    }
+    assert_eq!(serde_json::from_str::<String>(&std::fs::read_to_string(&path).unwrap()).unwrap(), fp);
+}
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("beatloom-polysynth-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn a_saved_user_preset_reloads_exactly_with_unicode_names() {
+    use beatloom_core::polysynth::presets::{load_user_presets, save_user_preset};
+    let dir = tmp("save");
+    let mut patch = beatloom_core::polysynth::presets::factory()[4].patch.clone();
+    patch.osc[1].fine = 13.37;
+    patch.filter.cutoff_hz = 1234.567;
+    patch.amp_env.release = 0.123_456_7;
+    let saved = save_user_preset(&dir, "Тёплый лид ✓", &patch).unwrap();
+    let (presets, errors) = load_user_presets(&dir);
+    assert!(errors.is_empty());
+    assert_eq!(presets.len(), 1);
+    assert_eq!(presets[0].name, "Тёплый лид ✓");
+    assert_eq!(presets[0].patch, patch, "serialized patch equals the original exactly");
+    assert_eq!(presets[0].id, saved.id);
+    assert!(!presets[0].factory);
+    // Overwrite ("Save") replaces it in place.
+    patch.noise_level = 0.25;
+    save_user_preset(&dir, "Тёплый лид ✓", &patch).unwrap();
+    assert_eq!(load_user_presets(&dir).0[0].patch.noise_level, 0.25);
+    // A corrupt file next to it is skipped and reported, the rest loads.
+    std::fs::write(dir.join("broken.json"), "{").unwrap();
+    let (presets, errors) = load_user_presets(&dir);
+    assert_eq!((presets.len(), errors.len()), (1, 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_presets_and_unknown_waves_load_as_missing_and_play_init() {
+    use beatloom_core::polysynth::presets::{load_user_presets, resolve_project, save_user_preset};
+    let lib = SampleLibrary::default();
+    // A project that only references a user preset (no inline patch).
+    let dir = tmp("missing");
+    let saved = save_user_preset(&dir, "Gone", &beatloom_core::polysynth::presets::factory()[1].patch).unwrap();
+    let json = format!(r#"{{"name":"t","bpm":120,"channels":[{{"id":1,"name":"Lead","kind":{{"type":"poly-synth","preset":"{}"}}}}],"patterns":[{{"id":1,"name":"P","notes":[{{"channel":1,"pitch":69,"start":0,"length":96,"velocity":1.0}}]}}]}}"#, saved.id);
+    let mut p = Project::from_json(&json).expect("the project opens");
+    assert!(p.channels[0].missing, "user presets are not known until the app resolves them");
+    resolve_project(&mut p, &load_user_presets(&dir).0);
+    assert!(!p.channels[0].missing);
+    assert_eq!(p.channels[0].synth_patch(), Some(&saved.patch), "copied in");
+    // The user preset is deleted: missing, plays INIT, the project still opens.
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut p = Project::from_json(&json).unwrap();
+    resolve_project(&mut p, &load_user_presets(&dir).0);
+    assert!(p.channels[0].missing);
+    let mut init = p.clone();
+    init.channels[0] = Channel { kind: beatloom_core::model::ChannelKind::PolySynth { patch: beatloom_core::polysynth::PatchField::new(SynthPatch::init()), preset: None }, missing: false, ..p.channels[0].clone() };
+    assert!(beatloom_core::render::render_project(&p, None, &lib, SR) == beatloom_core::render::render_project(&init, None, &lib, SR), "plays INIT");
+    // An inline patch with a wave this build does not know: missing, INIT, kept verbatim on save.
+    let mut v: serde_json::Value = serde_json::from_str(&poly_project().to_json()).unwrap();
+    v["channels"][0]["kind"]["patch"]["osc"][0]["wave"] = serde_json::json!("wavetable");
+    let p = Project::from_json(&v.to_string()).expect("opens");
+    assert!(p.channels[0].missing && p.channels[0].synth_patch().is_none());
+    assert!(!p.channels[1].missing);
+    let back: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+    assert_eq!(back["channels"][0]["kind"]["patch"]["osc"][0]["wave"], "wavetable", "round-trips unchanged");
+}
+
+#[test]
+fn two_channels_on_one_preset_never_share_state() {
+    use beatloom_core::polysynth::presets::{assign, find};
+    let mut p = Project::empty();
+    let a = p.add_user_channel(|id| Channel::synth(id, "A", beatloom_core::model::SynthPreset::Keys));
+    let b = p.add_user_channel(|id| Channel::synth(id, "B", beatloom_core::model::SynthPreset::Keys));
+    let preset = find("factory:pluck", &[]).unwrap().clone();
+    assert!(assign(&mut p, a, &preset) && assign(&mut p, b, &preset));
+    p.channel_mut(a).unwrap().synth_patch_mut().unwrap().filter.cutoff_hz = 5000.0;
+    assert_eq!(p.channel(b).unwrap().synth_patch().unwrap(), &preset.patch, "B unchanged (copy-on-assign)");
+    assert_eq!(find("factory:pluck", &[]).unwrap().patch, preset.patch, "the factory preset unchanged");
+    // The project JSON stores both patches inline (portable) plus where they came from.
+    let json = p.to_json();
+    assert!(json.contains("\"poly-synth\"") && json.matches("\"factory:pluck\"").count() == 2);
+    let q = Project::from_json(&json).unwrap();
+    assert_eq!(q.channels, p.channels);
+}

@@ -1,0 +1,59 @@
+{
+  "name": "Soft Keys",
+  "patch": {
+    "osc": [
+      {
+        "wave": "triangle",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.7
+      },
+      {
+        "wave": "sine",
+        "octave": 1,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.3
+      },
+      {
+        "wave": "saw",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.0
+      }
+    ],
+    "noise_level": 0.0,
+    "filter": {
+      "kind": "low_pass",
+      "cutoff_hz": 3000.0,
+      "q": 0.1,
+      "env_amount": 1.0,
+      "key_track": 0.5
+    },
+    "amp_env": {
+      "attack": 0.003,
+      "decay": 0.9,
+      "sustain": 0.35,
+      "release": 0.4
+    },
+    "filter_env": {
+      "attack": 0.001,
+      "decay": 0.6,
+      "sustain": 0.2,
+      "release": 0.4
+    },
+    "lfo": {
+      "wave": "sine",
+      "rate_hz": 5.0,
+      "depth": 0.0,
+      "target": "pitch"
+    },
+    "glide_ms": 0.0,
+    "polyphony": 8,
+    "mono": false,
+    "legato": false,
+    "velocity_sensitivity": 1.0
+  }
+}

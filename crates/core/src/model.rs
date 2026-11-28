@@ -1962,6 +1962,9 @@ impl Project {
     pub fn from_json(s: &str) -> Result<Project, ProjectError> {
         let mut p: Project = serde_json::from_str(s).map_err(|e| ProjectError::Parse(e.to_string()))?;
         p.sanitize();
+        // Poly-synth patches: inline patches play as saved; preset references resolve against the
+        // factory bank here (the app re-resolves with the user's presets after loading).
+        crate::polysynth::presets::resolve_project(&mut p, &[]);
         Ok(p)
     }
 

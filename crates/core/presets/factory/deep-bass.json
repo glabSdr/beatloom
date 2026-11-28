@@ -1,0 +1,59 @@
+{
+  "name": "Deep Bass",
+  "patch": {
+    "osc": [
+      {
+        "wave": "saw",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.7
+      },
+      {
+        "wave": "square",
+        "octave": -1,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.5
+      },
+      {
+        "wave": "saw",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.0
+      }
+    ],
+    "noise_level": 0.0,
+    "filter": {
+      "kind": "low_pass",
+      "cutoff_hz": 380.0,
+      "q": 0.35,
+      "env_amount": 3.0,
+      "key_track": 0.3
+    },
+    "amp_env": {
+      "attack": 0.002,
+      "decay": 0.3,
+      "sustain": 0.8,
+      "release": 0.12
+    },
+    "filter_env": {
+      "attack": 0.001,
+      "decay": 0.25,
+      "sustain": 0.2,
+      "release": 0.12
+    },
+    "lfo": {
+      "wave": "sine",
+      "rate_hz": 5.0,
+      "depth": 0.0,
+      "target": "pitch"
+    },
+    "glide_ms": 40.0,
+    "polyphony": 1,
+    "mono": true,
+    "legato": true,
+    "velocity_sensitivity": 1.0
+  }
+}
