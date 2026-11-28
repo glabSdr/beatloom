@@ -106,7 +106,7 @@ Unsaved projects keep their assets in a temporary session folder, and the first 
 | Drag a top-corner handle | Fade in / out; Ctrl+click the handle switches linear ↔ equal power |
 | Drag the gain label (top right) | Item gain (Shift = fine). Type an exact value in the toolbar |
 | S / G | Split at the edit cursor / at every grid line in the selection |
-| Ctrl+D / Ctrl+C / Ctrl+V / Del | Duplicate to the next grid slot / copy / paste at the cursor / delete |
+| Ctrl+D / Ctrl+C / Ctrl+X / Ctrl+V / Del | Duplicate right after the selection / copy / cut / paste at the playhead or edit cursor / delete |
 | Right-click an item | Delete |
 
 The toolbar for the selected items also has numeric fade lengths and shapes, the tape-style **Rate**
