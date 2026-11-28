@@ -78,7 +78,7 @@
 ::-webkit-scrollbar-thumb { border-radius: var(--bl-radius-sm); }
 select { padding-right: var(--bl-space-6); }
 
-body {
+html, body {
   background: var(--bl-bg-base);
   color: var(--bl-text-primary);
   font-family: var(--font-sans);

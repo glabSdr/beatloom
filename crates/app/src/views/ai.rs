@@ -149,7 +149,7 @@ pub fn AiDialog() -> Element {
             div { class: "flex flex-col gap-1",
                 Label { "Describe the song" }
                 textarea {
-                    class: "min-h-28 w-full rounded-md border border-input bg-background px-2.5 py-2 text-sm outline-none focus-visible:border-ring select-text",
+                    class: "min-h-28 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:border-ring select-text",
                     value: "{prompt}",
                     onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
                     oninput: move |e: FormEvent| prompt.set(e.value()),
@@ -159,7 +159,7 @@ pub fn AiDialog() -> Element {
                 "The model returns structured patterns only (no audio). The result is validated in full and added as new channels, patterns and playlist clips; if anything is invalid, nothing changes."
             }
             if let Some(e) = error() {
-                div { class: "max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border border-destructive/60 bg-destructive/10 p-2 text-xs text-destructive select-text", "{e}" }
+                div { class: "max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border border-primary/60 bg-card p-2 text-xs text-warning select-text", "{e}" }
             }
             div { class: "flex justify-end gap-2",
                 Button { variant: ButtonVariant::Ghost, onclick: move |_| { persist(); ui.write().modal = Modal::None }, "Close" }

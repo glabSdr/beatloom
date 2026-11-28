@@ -203,18 +203,18 @@ fn DragGhost() -> Element {
     let (x, y) = d.pointer;
     let dur = d.duration.map(|t| if t < 60.0 { format!("{t:.2} s") } else { format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0) });
     let style = if ok {
-        "background: oklch(0.28 0.05 230); border: 1px solid oklch(0.72 0.12 195); color: oklch(0.95 0.005 265);"
+        "background: var(--bl-bg-raised); border: 1px solid var(--bl-accent); color: var(--bl-text-primary);"
     } else {
-        "background: oklch(0.25 0.012 265); border: 1px dashed oklch(0.63 0.21 25); color: oklch(0.68 0.015 265); opacity: 0.85;"
+        "background: var(--bl-bg-raised); border: 1px dashed var(--bl-text-muted); color: var(--bl-text-secondary); opacity: 0.85;"
     };
     rsx! {
-        div { class: "pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md px-2 py-1 text-xs shadow-lg",
+        div { class: "pointer-events-none fixed z-50 flex items-center gap-2 rounded-md px-2 py-1 text-xs shadow-lg",
             style: "left: {x + 14.0}px; top: {y + 10.0}px; {style}",
             span { class: "text-accent", "♪" }
             span { class: "truncate", style: "max-width: 16rem;", "{name}" }
             if let Some(t) = dur { span { class: "font-mono text-muted-foreground", "{t}" } }
-            if !audio { span { class: "text-destructive", "not an audio file" } }
-            else if !ok { span { class: "text-destructive", "drop on a track lane" } }
+            if !audio { span { class: "text-warning", "not an audio file" } }
+            else if !ok { span { class: "text-warning", "drop on a track lane" } }
         }
     }
 }

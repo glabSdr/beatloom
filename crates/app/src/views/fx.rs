@@ -90,21 +90,22 @@ fn format_value(v: f32) -> String {
 pub fn header_buttons(s: Studio, t: FxTarget, fx: &TrackFx) -> Element {
     let has = !fx.chain.is_empty();
     let on = fx.enabled;
-    let fx_style = if has { "background: oklch(0.72 0.12 195); color: oklch(0.18 0.03 195);" } else { "background: oklch(0.25 0.012 265); color: oklch(0.68 0.015 265);" };
+    // Lit = active style (accent-dim outline + accent text), never a filled block.
+    let fx_class = if has { "bl-btn-active px-1 text-[9px] font-medium" } else { "bl-btn px-1 text-[9px] font-medium" };
     let pw_style = if !has {
-        "color: oklch(0.45 0.015 265);"
+        "color: var(--bl-text-muted);"
     } else if on {
-        "color: oklch(0.72 0.17 150);"
+        "color: var(--bl-accent);"
     } else {
-        "color: oklch(0.63 0.21 25);"
+        "color: var(--bl-text-muted);"
     };
     rsx! {
-        button { class: "rounded px-1 text-[9px] font-bold", style: "{fx_style} height: 16px;",
+        button { class: "{fx_class}", style: "height: 16px;",
             title: if has { "Open the FX chain ({fx.chain.len()} effect(s))" } else { "Open the FX chain (empty)" },
             onclick: move |e: MouseEvent| { e.stop_propagation(); let mut ui = s.ui; ui.write().modal = Modal::Fx(t); },
             "FX"
         }
-        button { class: "rounded", style: "{pw_style} width: 16px; height: 16px; font-size: 11px; line-height: 1;",
+        button { class: "bl-btn-ghost", style: "{pw_style} width: 16px; height: 16px; font-size: 11px; line-height: 1;",
             title: if on { "FX chain on — click to bypass the whole chain" } else { "FX chain bypassed — click to apply it" },
             onclick: move |e: MouseEvent| { e.stop_propagation(); s.edit_step("FX chain power", |p| { let c = chain_mut(p, t); c.enabled = !c.enabled; }); },
             "⏻"
@@ -134,16 +135,16 @@ pub fn FxDialog(target: FxTarget) -> Element {
                 span { class: "text-muted-foreground", "Chain" }
                 Switch { checked: fx.enabled, title: "Apply the whole chain (same as ⏻ on the track header)",
                     onchange: move |v: bool| s.edit_step("FX chain power", |p| chain_mut(p, target).enabled = v) }
-                span { class: if fx.enabled { "text-foreground" } else { "text-destructive" }, if fx.enabled { "on" } else { "bypassed" } }
+                span { class: if fx.enabled { "text-foreground" } else { "text-warning" }, if fx.enabled { "on" } else { "bypassed" } }
                 div { class: "flex-1" }
                 span { class: "text-muted-foreground", "Built-in effects · signal flows top to bottom, before the track output" }
             }
             div { class: "flex gap-3", style: "height: 62vh;",
                 // Library
-                div { class: "flex shrink-0 flex-col gap-1 overflow-y-auto rounded-md border bg-card p-2", style: "width: 190px;",
+                div { class: "flex shrink-0 flex-col gap-1 overflow-y-auto rounded-lg border bg-card p-3", style: "width: 190px;",
                     span { class: "px-1 text-xs text-muted-foreground", style: "padding-bottom: 4px;", "Add effect" }
                     for def in registry() {
-                        button { key: "{def.id}", class: "rounded px-2 text-left text-sm hover:bg-secondary", style: "padding-top: 3px; padding-bottom: 3px;",
+                        button { key: "{def.id}", class: "rounded px-2 text-left text-sm hover:bg-secondary", style: "padding-top: 4px; padding-bottom: 4px;",
                             disabled: full,
                             title: if full { "A chain holds at most 16 effects".to_string() } else { format!("Add {} to the end of the chain", def.name) },
                             onclick: move |_| s.edit_step("Add effect", |p| { let c = chain_mut(p, target); if c.chain.len() < MAX_SLOTS { c.chain.push(EffectInstance::new(def)); } }),
@@ -154,7 +155,7 @@ pub fn FxDialog(target: FxTarget) -> Element {
                 // Chain
                 div { class: "flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto pr-1",
                     if fx.chain.is_empty() {
-                        div { class: "rounded-md border p-3 text-sm text-muted-foreground", "The chain is empty. Pick an effect on the left to add it." }
+                        div { class: "rounded-lg border p-3 text-sm text-muted-foreground", "The chain is empty. Pick an effect on the left to add it." }
                     }
                     for (i, e) in fx.chain.iter().cloned().enumerate() {
                         {
@@ -162,7 +163,7 @@ pub fn FxDialog(target: FxTarget) -> Element {
                             let n = fx.chain.len();
                             let gr = (e.effect_id == "compressor").then(|| s.audio.read().fx_meter(bus(target), i));
                             rsx! {
-                                div { key: "{i}-{e.effect_id}", class: "rounded-md border bg-card p-2",
+                                div { key: "{i}-{e.effect_id}", class: "rounded-lg border bg-card p-3",
                                     style: if e.enabled && !e.missing && fx.enabled { "" } else { "opacity: 0.6;" },
                                     div { class: "flex items-center gap-2",
                                         span { class: "font-mono text-xs text-muted-foreground", "{i + 1}." }
@@ -185,7 +186,7 @@ pub fn FxDialog(target: FxTarget) -> Element {
                                         div { class: "flex items-center gap-2 pt-1 text-xs text-muted-foreground",
                                             span { "GR" }
                                             div { class: "relative h-2 flex-1 overflow-hidden rounded bg-black/40",
-                                                div { class: "absolute right-0 top-0 h-full", style: "width: {(g / 24.0 * 100.0).clamp(0.0, 100.0)}%; background: oklch(0.8 0.15 85);" }
+                                                div { class: "absolute right-0 top-0 h-full", style: "width: {(g / 24.0 * 100.0).clamp(0.0, 100.0)}%; background: var(--bl-accent);" }
                                             }
                                             span { class: "font-mono", style: "width: 4rem; text-align: right;", "−{g:.1} dB" }
                                         }

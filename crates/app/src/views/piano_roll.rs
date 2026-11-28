@@ -66,11 +66,11 @@ fn grid_background(_px_per_tick: f64, _snap: u32, y_off: f64) -> String {
     let mut stops = Vec::new();
     for r in 0..12u8 {
         let pitch = 11 - r; // B..C
-        let c = if is_black_key(pitch) { "rgba(0,0,0,0.28)" } else { "rgba(255,255,255,0.025)" };
+        let c = if is_black_key(pitch) { "color-mix(in srgb, var(--bl-bg-base) 28%, transparent)" } else { "color-mix(in srgb, var(--bl-text-primary) 2.5%, transparent)" };
         stops.push(format!("{c} {}px {}px", r as f64 * ROW_H, (r + 1) as f64 * ROW_H));
     }
     format!(
-        "background-image: repeating-linear-gradient(to bottom, rgba(0,0,0,0.35) 0 1px, transparent 1px {ROW_H}px), linear-gradient(to bottom, {}); \
+        "background-image: repeating-linear-gradient(to bottom, color-mix(in srgb, var(--bl-bg-base) 35%, transparent) 0 1px, transparent 1px {ROW_H}px), linear-gradient(to bottom, {}); \
          background-size: auto, 100% {oct}px; background-position: 0 {}px, 0 {}px;",
         stops.join(", "),
         -y_off,
@@ -83,7 +83,7 @@ pub fn PianoRoll() -> Element {
     let s = studio();
     let mut ui = s.ui;
     let Some(ch_id) = s.selected_channel() else {
-        return rsx! { div { class: "p-6 text-sm text-muted-foreground", "Add a channel in the Channel Rack first." } };
+        return rsx! { div { class: "p-3 text-sm text-muted-foreground", "Add a channel in the Channel Rack first." } };
     };
     let pat_id = s.current_pattern();
     let snap = ui.read().snap;
@@ -161,7 +161,7 @@ pub fn PianoRoll() -> Element {
     let grid = beatloom_core::nav::grid_lines(&nv.view, bpm, vw);
     let grid_cols: Vec<(u32, f64, &str)> = grid
         .iter()
-        .map(|g| (g.0, g.1, match g.2 { beatloom_core::nav::GridLevel::Bar => "rgba(255,255,255,0.22)", beatloom_core::nav::GridLevel::Beat => "rgba(255,255,255,0.10)", beatloom_core::nav::GridLevel::Sub => "rgba(255,255,255,0.04)" }))
+        .map(|g| (g.0, g.1, match g.2 { beatloom_core::nav::GridLevel::Bar => "color-mix(in srgb, var(--bl-text-primary) 22%, transparent)", beatloom_core::nav::GridLevel::Beat => "color-mix(in srgb, var(--bl-text-primary) 10%, transparent)", beatloom_core::nav::GridLevel::Sub => "color-mix(in srgb, var(--bl-text-primary) 4%, transparent)" }))
         .collect();
     let labels = beatloom_core::nav::ruler_labels(&nv.view, bpm, vw);
     let content = move || crate::commands::piano_content(s);
@@ -240,7 +240,7 @@ pub fn PianoRoll() -> Element {
     rsx! {
         div { class: "flex h-full flex-col outline-none", tabindex: 0, onkeydown: on_key,
             // Toolbar
-            div { class: "flex items-center gap-3 whitespace-nowrap border-b bg-card/40 px-3 py-1.5 text-sm",
+            div { class: "flex items-center gap-3 whitespace-nowrap border-b bg-card/40 px-3 py-1 text-sm",
                 Label { "Channel" }
                 Select { class: "h-7 w-40", value: ch_id.to_string(), options: channels,
                     onchange: move |v: String| if let Ok(id) = v.parse::<ChannelId>() { ui.write().channel = Some(id); selected.set(None); } }
@@ -248,7 +248,7 @@ pub fn PianoRoll() -> Element {
                 Select { class: "h-7 w-20", value: snap.to_string(),
                     options: SNAPS.iter().map(|(t, l)| (t.to_string(), l.to_string())).collect::<Vec<_>>(),
                     onchange: move |v: String| if let Ok(t) = v.parse() { ui.write().snap = t } }
-                div { class: "flex items-center gap-0.5",
+                div { class: "flex items-center gap-1",
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Zoom out (Ctrl+− / Ctrl+wheel / pinch)", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::ZoomOut); }, "−" }
                     span { class: "w-12 text-center font-mono text-xs text-muted-foreground", title: "Zoom (Ctrl+0: reset, Ctrl+1: fit the pattern)", "×{nv.view.zoom_x / beatloom_core::nav::ZOOM_DEFAULT_PIANO:.2}" }
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Zoom in (Ctrl+= / Ctrl+wheel / pinch)", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::ZoomIn); }, "+" }
@@ -306,7 +306,7 @@ pub fn PianoRoll() -> Element {
                 Label { "New velocity" }
                 div { class: "w-24 shrink-0", Slider { min: 0.05, max: 1.0, step: 0.05, value: new_vel as f64, oninput: move |v: f64| ui.write().new_note_velocity = v as f32 } }
                 if let (Some(n), Some(idx)) = (sel_note, selected()) {
-                    div { class: "flex items-center gap-2 rounded-md border px-2 py-0.5",
+                    div { class: "flex items-center gap-2 rounded-md border px-2 py-1",
                         span { class: "font-mono text-xs", "{note_name(n.pitch)} · start {n.start} · len {n.length}" }
                         Label { "Vel" }
                         div { class: "w-20 shrink-0", Slider { min: 0.05, max: 1.0, step: 0.05, value: n.velocity as f64,
@@ -377,7 +377,7 @@ pub fn PianoRoll() -> Element {
                         for (lt, lx, ltext) in labels.iter().cloned() {
                             div { key: "rl-{lt}", class: "pointer-events-none absolute top-0 pl-1 text-muted-foreground", style: "left: {lx}px", "{ltext}" }
                         }
-                        div { class: "pointer-events-none absolute top-0 h-full w-px bg-destructive", style: "left: {vx(cursor_tick() as f64)}px" }
+                        div { class: "pointer-events-none absolute top-0 h-full w-px", style: "left: {vx(cursor_tick() as f64)}px; background: var(--bl-text-secondary);" }
                         for (mi, m) in markers.iter().enumerate() {
                             {
                                 let t = m.tick;
@@ -386,7 +386,7 @@ pub fn PianoRoll() -> Element {
                                     if mx > -200.0 && mx < vw + 10.0 {
                                         span {
                                             key: "mk-{mi}",
-                                            class: "absolute bottom-0 cursor-pointer whitespace-nowrap border-l border-accent px-0.5 text-accent hover:bg-accent/20",
+                                            class: "absolute bottom-0 cursor-pointer whitespace-nowrap border-l border-accent px-1 text-accent hover:bg-accent/20",
                                             style: "left: {mx}px",
                                             title: "{m.name} (click: paste here · right-click: delete)",
                                             onmousedown: move |e: MouseEvent| {
@@ -579,9 +579,9 @@ pub fn PianoRoll() -> Element {
                                 let top = (PITCH_MAX - n.pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H - y_off;
                                 let is_sel = multi.read().contains(&idx) || selected() == Some(idx);
                                 let alpha = 0.35 + 0.65 * n.velocity;
-                                let hue_style = if n.color > 0 { format!(" background-color: oklch(0.72 0.15 {});", n.color as u32 * 22 + 20) } else { String::new() };
+                                let hue_style = if n.color > 0 { format!(" background-color: color-mix(in oklch, var(--bl-bg-hover) 60%, oklch(0.72 0.12 {}));", n.color as u32 * 22 + 20) } else { String::new() };
                                 let slide_style = if n.slide { " border-style: dashed; border-color: white;" } else { "" };
-                                let muted_style = if n.muted { " filter: grayscale(1); opacity: 0.3; background-image: repeating-linear-gradient(45deg, transparent 0 3px, rgba(0,0,0,0.4) 3px 5px);" } else { "" };
+                                let muted_style = if n.muted { " filter: grayscale(1); opacity: 0.3; background-image: repeating-linear-gradient(45deg, transparent 0 3px, color-mix(in srgb, var(--bl-bg-base) 40%, transparent) 3px 5px);" } else { "" };
                                 rsx! {
                                     div {
                                         key: "{idx}",
@@ -621,7 +621,7 @@ pub fn PianoRoll() -> Element {
                                             s.preview_note(ch_id, n.pitch);
                                         },
                                         oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
-                                        span { class: "pointer-events-none pl-0.5", if n.slide { "↗" } if n.porta { "⌒" } if w > 26.0 { "{note_name(n.pitch)}" } }
+                                        span { class: "pointer-events-none pl-1", if n.slide { "↗" } if n.porta { "⌒" } if w > 26.0 { "{note_name(n.pitch)}" } }
                                         div {
                                             class: "absolute right-0 top-0 h-full w-1.5 cursor-ew-resize bg-white/30",
                                             onmousedown: move |e: MouseEvent| {
@@ -718,7 +718,7 @@ pub fn PianoRoll() -> Element {
                                 }
                                 if let Lane::Ctrl(_) = l {
                                     svg { class: "pointer-events-none absolute inset-0", width: "{vw}", height: "{LANE_H}",
-                                        polyline { points: "{curve}", fill: "none", stroke: "rgb(250,204,21)", stroke_width: "1.5" }
+                                        polyline { points: "{curve}", fill: "none", stroke: "var(--bl-accent)", stroke_width: "1.5" }
                                         for (k, (_, t, v)) in ctrl_pts.iter().enumerate() {
                                             circle { key: "{k}", cx: "{vx(*t as f64)}", cy: "{(1.0 - *v as f64) * LANE_H}", r: "3", fill: "white" }
                                         }

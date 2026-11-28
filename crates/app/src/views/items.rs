@@ -210,8 +210,8 @@ pub fn item_block(it: AudioItem, name: String, missing: bool, peaks: Option<std:
         Vec::new()
     };
     let id = it.id;
-    let bg = if missing { "rgba(239,68,68,0.25)" } else { "rgba(56,189,248,0.22)" };
-    let border = if selected { "2px solid white" } else { "1px solid rgba(0,0,0,0.5)" };
+    let bg = if missing { "color-mix(in srgb, var(--bl-text-muted) 25%, transparent)" } else { "color-mix(in srgb, var(--bl-accent) 22%, transparent)" };
+    let border = if selected { "2px solid white" } else { "1px solid color-mix(in srgb, var(--bl-bg-base) 50%, transparent)" };
     let dim = if audible { "" } else { "opacity: 0.35;" };
     let title = format!(
         "{name}{} — drag: move · edges: trim · top corners: fades (Ctrl+click: shape) · gain label: drag up/down · right-click: delete",
@@ -257,15 +257,15 @@ pub fn item_block(it: AudioItem, name: String, missing: bool, peaks: Option<std:
                 start(DragKind::Move, &e);
             },
             svg { class: "pointer-events-none absolute left-0", style: "top: 10px;", width: "{vis_w}", height: "{wave_h}",
-                if !wave.is_empty() { path { d: "{wave}", fill: "rgba(186,230,253,0.85)" } }
-                line { x1: "0", y1: "{wave_h / 2.0}", x2: "{vis_w}", y2: "{wave_h / 2.0}", stroke: "rgba(255,255,255,0.15)", stroke_width: "1" }
+                if !wave.is_empty() { path { d: "{wave}", fill: "color-mix(in srgb, var(--bl-text-secondary) 85%, transparent)" } }
+                line { x1: "0", y1: "{wave_h / 2.0}", x2: "{vis_w}", y2: "{wave_h / 2.0}", stroke: "color-mix(in srgb, var(--bl-text-primary) 15%, transparent)", stroke_width: "1" }
             }
             svg { class: "pointer-events-none absolute left-0 top-0", width: "{vis_w}", height: "{h}",
                 g { transform: "translate({inner},0)",
-                    if !fin_path.is_empty() { path { d: "{fin_path}", fill: "rgba(0,0,0,0.45)" } }
-                    if !fout_path.is_empty() { path { d: "{fout_path}", fill: "rgba(0,0,0,0.45)" } }
+                    if !fin_path.is_empty() { path { d: "{fin_path}", fill: "color-mix(in srgb, var(--bl-bg-base) 45%, transparent)" } }
+                    if !fout_path.is_empty() { path { d: "{fout_path}", fill: "color-mix(in srgb, var(--bl-bg-base) 45%, transparent)" } }
                     for (k, x) in loop_marks.iter().enumerate() {
-                        line { key: "{k}", x1: "{x}", y1: "0", x2: "{x}", y2: "{h}", stroke: "rgba(255,255,255,0.35)", stroke_dasharray: "2 2" }
+                        line { key: "{k}", x1: "{x}", y1: "0", x2: "{x}", y2: "{h}", stroke: "color-mix(in srgb, var(--bl-text-primary) 35%, transparent)", stroke_dasharray: "2 2" }
                     }
                 }
             }
@@ -284,18 +284,18 @@ pub fn item_block(it: AudioItem, name: String, missing: bool, peaks: Option<std:
             }
             // Trim edges (below the fade handles).
             if show_left {
-                div { class: "absolute cursor-ew-resize", style: "background: rgba(255,255,255,0.12); left: {inner.max(0.0)}px; top: {FADE_HANDLE}px; bottom: 0; width: {EDGE_PX}px;",
+                div { class: "absolute cursor-ew-resize", style: "background: color-mix(in srgb, var(--bl-text-primary) 12%, transparent); left: {inner.max(0.0)}px; top: {FADE_HANDLE}px; bottom: 0; width: {EDGE_PX}px;",
                     title: "Trim the start (the audio stays in place)",
                     onmousedown: move |e: MouseEvent| { if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; } e.stop_propagation(); select_on_press(&e); start(DragKind::TrimLeft, &e); } }
             }
             if show_right {
-                div { class: "absolute right-0 cursor-ew-resize", style: "background: rgba(255,255,255,0.12); top: {FADE_HANDLE}px; bottom: 0; width: {EDGE_PX}px;",
+                div { class: "absolute right-0 cursor-ew-resize", style: "background: color-mix(in srgb, var(--bl-text-primary) 12%, transparent); top: {FADE_HANDLE}px; bottom: 0; width: {EDGE_PX}px;",
                     title: if it.loop_source { "Trim / extend the end (the loop repeats)" } else { "Trim the end" },
                     onmousedown: move |e: MouseEvent| { if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; } e.stop_propagation(); select_on_press(&e); start(DragKind::TrimRight, &e); } }
             }
             // Fade handles at the top corners (where the fade ends).
             div { class: "absolute top-0 rounded border border-black/40",
-                style: "background: rgba(255,255,255,0.7); cursor: pointer; left: {inner + (fi_px - FADE_HANDLE / 2.0).clamp(0.0, (w - FADE_HANDLE).max(0.0))}px; width: {FADE_HANDLE}px; height: {FADE_HANDLE}px;",
+                style: "background: color-mix(in srgb, var(--bl-text-primary) 70%, transparent); cursor: pointer; left: {inner + (fi_px - FADE_HANDLE / 2.0).clamp(0.0, (w - FADE_HANDLE).max(0.0))}px; width: {FADE_HANDLE}px; height: {FADE_HANDLE}px;",
                 title: "Fade in: drag · Ctrl+click: {it.fade_in_shape.label()} → other shape",
                 onmousedown: move |e: MouseEvent| {
                     e.stop_propagation();
@@ -307,7 +307,7 @@ pub fn item_block(it: AudioItem, name: String, missing: bool, peaks: Option<std:
                     start(DragKind::FadeIn, &e);
                 } }
             div { class: "absolute top-0 rounded border border-black/40",
-                style: "background: rgba(255,255,255,0.7); cursor: pointer; left: {inner + (w - fo_px - FADE_HANDLE / 2.0).clamp(0.0, (w - FADE_HANDLE).max(0.0))}px; width: {FADE_HANDLE}px; height: {FADE_HANDLE}px;",
+                style: "background: color-mix(in srgb, var(--bl-text-primary) 70%, transparent); cursor: pointer; left: {inner + (w - fo_px - FADE_HANDLE / 2.0).clamp(0.0, (w - FADE_HANDLE).max(0.0))}px; width: {FADE_HANDLE}px; height: {FADE_HANDLE}px;",
                 title: "Fade out: drag · Ctrl+click: {it.fade_out_shape.label()} → other shape",
                 onmousedown: move |e: MouseEvent| {
                     e.stop_propagation();
@@ -419,7 +419,7 @@ pub fn ItemToolbar() -> Element {
     let ids_g = ids.clone();
     let ids_l = ids.clone();
     rsx! {
-        div { class: "flex items-center gap-1.5 rounded-md border px-2 py-0.5",
+        div { class: "flex items-center gap-2 rounded-md border px-2 py-1",
             span { class: "truncate text-xs", style: "max-width: 8rem;", title: "{name}", if n == 1 { "♪ {name}" } else { "{n} items" } }
             Label { "Gain dB" }
             Input { class: "h-6 w-16 font-mono text-xs", value: gain_text,
@@ -451,7 +451,7 @@ pub fn ItemToolbar() -> Element {
                         _ => s.notify("Rate must be a number between 0.25 and 4", true),
                     } }
             }
-            Button { variant: if first.loop_source { ButtonVariant::Secondary } else { ButtonVariant::Ghost }, size: ButtonSize::Xs,
+            Button { variant: if first.loop_source { ButtonVariant::Active } else { ButtonVariant::Ghost }, size: ButtonSize::Xs,
                 title: "Loop source: repeat the item's source window when you extend it",
                 onclick: move |_| s.edit(|p| for id in &ids_l { p.toggle_item_loop(*id) }), "⟳ Loop" }
             Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Normalize the peak to −0.1 dBFS (sets the gain)", onclick: move |_| normalize_selected(s), "Normalize" }

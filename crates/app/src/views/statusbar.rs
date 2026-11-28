@@ -53,11 +53,11 @@ pub fn StatusBar() -> Element {
         format!("{} channels · {} patterns · {} notes · {} clips", p.channels.len(), p.patterns.len(), notes, p.playlist.clips.len())
     };
     rsx! {
-        footer { class: "flex items-center gap-3 border-t bg-card px-3 py-1 text-xs",
-            if ok {
-                Badge { variant: BadgeVariant::Success, "audio" }
-            } else {
-                Badge { variant: BadgeVariant::Destructive, "no audio device" }
+        footer { class: "bl-status flex items-center gap-3 border-t bg-card px-3 py-1",
+            // Activity LED (signal green) + label, instead of a coloured badge.
+            span { class: "flex items-center gap-1",
+                span { class: if ok { "bl-led bl-led-signal" } else { "bl-led" } }
+                span { if ok { "audio" } else { "no audio device" } }
             }
             Select {
                 class: "h-6 max-w-64 text-xs",
@@ -67,15 +67,15 @@ pub fn StatusBar() -> Element {
                 onchange: move |v: String| s.switch_output(if v.is_empty() { None } else { Some(v) }),
             }
             button { class: "text-muted-foreground hover:text-foreground", title: "Rescan audio devices", onclick: move |_| refresh += 1, "⟳" }
-            span { class: "text-muted-foreground truncate max-w-72", title: "{status}", "{status}" }
-            span { class: "text-muted-foreground", "{counts}" }
+            span { class: "truncate max-w-72", title: "{status}", "{status}" }
+            span { "{counts}" }
             if let Some(st) = s.ui.read().import_status.clone() {
                 span { class: "text-accent", "{st}" }
             }
             div { class: "flex-1" }
             if visible() && !toast.text.is_empty() {
                 span {
-                    class: if toast.error { "text-destructive font-medium truncate max-w-[60%] select-text" } else { "text-foreground truncate max-w-[60%]" },
+                    class: if toast.error { "text-warning font-medium truncate max-w-[60%] select-text" } else { "text-foreground truncate max-w-[60%]" },
                     title: "{toast.text}",
                     "{toast.text}"
                 }

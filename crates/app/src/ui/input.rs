@@ -20,7 +20,7 @@ pub fn Input(
     let custom_w = class.as_deref().is_some_and(|c| c.split_whitespace().any(|t| t.starts_with("w-")));
     let merged = cn(&[
         if custom_w { "" } else { "w-full" },
-        "h-8 min-w-0 rounded-md border border-input bg-background/60 px-2.5 py-1 text-sm shadow-xs outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 select-text",
+        "bl-value h-6 min-w-0 rounded-md border border-input bg-secondary px-2 outline-none placeholder:text-muted-foreground focus-visible:border-ring select-text",
         class.as_deref().unwrap_or(""),
     ]);
     rsx! {

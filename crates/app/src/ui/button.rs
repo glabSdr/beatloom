@@ -12,17 +12,21 @@ pub enum ButtonVariant {
     Secondary,
     Ghost,
     Accent,
+    /// Toggled-on state: accent-dim border + accent text (never a filled block).
+    Active,
+    /// The transport Play / Stop button: the only filled-accent control in the app.
+    Play,
 }
 
 impl ButtonVariant {
     fn class(self) -> &'static str {
         match self {
-            Self::Default => "bg-primary text-primary-foreground shadow-xs hover:bg-primary/90",
-            Self::Destructive => "bg-destructive text-white shadow-xs hover:bg-destructive/90",
-            Self::Outline => "border bg-background shadow-xs hover:bg-secondary hover:text-secondary-foreground",
-            Self::Secondary => "bg-secondary text-secondary-foreground shadow-xs hover:bg-secondary/80",
-            Self::Ghost => "hover:bg-secondary hover:text-secondary-foreground",
-            Self::Accent => "bg-accent text-accent-foreground shadow-xs hover:bg-accent/90",
+            // Flat raised + border (tokens.css `.bl-btn*`). Default / Destructive / Outline / Secondary
+            // share one look; destructive actions are not coloured (red is reserved for recording).
+            Self::Default | Self::Destructive | Self::Outline | Self::Secondary => "bl-btn",
+            Self::Ghost => "bl-btn-ghost",
+            Self::Accent | Self::Active => "bl-btn-active",
+            Self::Play => "bl-btn-play",
         }
     }
 }
@@ -39,10 +43,10 @@ pub enum ButtonSize {
 impl ButtonSize {
     fn class(self) -> &'static str {
         match self {
-            Self::Default => "h-8 px-3 py-1.5",
-            Self::Sm => "h-7 px-2.5 text-xs",
+            // One control height (24 px) for every button; sizes differ only in padding.
+            Self::Default | Self::Sm => "h-6 px-3 text-xs",
             Self::Xs => "h-6 px-2 text-xs",
-            Self::Icon => "size-7",
+            Self::Icon => "size-6",
         }
     }
 }
@@ -58,7 +62,7 @@ pub fn Button(
     children: Element,
 ) -> Element {
     let merged = cn(&[
-        "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md text-sm font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 cursor-default",
+        "inline-flex items-center justify-center gap-1 whitespace-nowrap text-xs font-medium disabled:pointer-events-none disabled:text-muted-foreground outline-none cursor-default",
         variant.class(),
         size.class(),
         class.as_deref().unwrap_or(""),

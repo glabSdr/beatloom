@@ -58,7 +58,7 @@ pub fn Rack() -> Element {
             }
             div { class: "flex flex-col gap-1 min-w-max",
                 if ids.is_empty() {
-                    div { class: "rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground",
+                    div { class: "rounded-lg border border-dashed p-3 text-center text-sm text-muted-foreground",
                         "No channels yet. Add a synth below, drag a sample here from the browser, or pick one and press “+ Channel”."
                     }
                 }
@@ -144,7 +144,7 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
 
     rsx! {
         div {
-            class: if selected { "flex items-center gap-2 rounded-md bg-secondary/70 px-2 py-1 ring-1 ring-primary/40" } else { "flex items-center gap-2 rounded-md bg-card px-2 py-1" },
+            class: if selected { "bl-row bl-row-selected flex items-center gap-2 px-2 py-1" } else { "bl-row flex items-center gap-2 px-2 py-1" },
             title: "Drop a sample from the browser here to load it into {ch.name}",
             onmouseup: move |e: MouseEvent| {
                 let mut d = s.dnd;
@@ -156,12 +156,14 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
                 }
             },
             button {
-                class: if ch.mute { "size-3.5 rounded-full bg-muted border" } else { "size-3.5 rounded-full bg-success shadow-[0_0_6px_var(--success)]" },
+                class: "flex size-4 items-center justify-center",
                 title: if ch.mute { "Unmute" } else { "Mute" },
                 onclick: move |_| s.edit(|p| if let Some(c) = p.channel_mut(id) { c.mute = !c.mute }),
+                // Activity LED (8 px): signal green while the channel plays.
+                span { class: if ch.mute { "bl-led" } else { "bl-led bl-led-signal" } }
             }
             button {
-                class: if ch.solo { "h-5 w-5 rounded text-[10px] font-bold bg-warning text-black" } else { "h-5 w-5 rounded text-[10px] font-bold bg-muted text-muted-foreground hover:text-foreground" },
+                class: if ch.solo { "bl-btn-active h-5 w-5 text-[10px] font-medium" } else { "bl-btn-ghost h-5 w-5 text-[10px] font-medium" },
                 title: "Solo",
                 onclick: move |_| s.edit(|p| if let Some(c) = p.channel_mut(id) { c.solo = !c.solo }),
                 "S"
@@ -181,7 +183,7 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
                     } }
             }
             button {
-                class: "w-36 truncate rounded-md border bg-background/60 px-2 py-1 text-left text-sm hover:border-primary",
+                class: "bl-btn w-36 truncate px-2 py-1 text-left text-sm",
                 title: "{ch.name} — {kind}. Click to select, double-click for piano roll",
                 onclick: move |_| { ui.write().channel = Some(id); },
                 ondoubleclick: move |_| { let mut u = ui.write(); u.channel = Some(id); u.view = View::PianoRoll; },
@@ -191,25 +193,27 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
                     if ch.choke_group > 0 { Badge { variant: BadgeVariant::Secondary, "C{ch.choke_group}" } }
                 }
             }
-            div { class: "flex gap-[3px] pl-1",
+            div { class: "flex gap-1 pl-1",
                 for i in 0..len {
                     {
                         let st = steps[i as usize];
                         let beat_alt = (i / beat_len) % 2 == 1;
                         let bar_start = i > 0 && i % res == 0;
                         let base = if st.on {
-                            "bg-primary border-primary"
+                            "bl-step-on"
                         } else if beat_alt {
-                            "bg-muted/60 hover:bg-muted"
+                            "bl-step-off-alt"
                         } else {
-                            "bg-secondary hover:bg-muted"
+                            "bl-step-off"
                         };
+                        // On steps: accent at 70–100 % opacity by velocity.
+                        let step_opacity = if st.on { 0.7 + 0.3 * st.velocity.clamp(0.0, 1.0) } else { 1.0 };
                         let fill = (st.velocity * 100.0).round();
                         rsx! {
                             button {
                                 key: "{i}",
-                                class: "relative h-7 w-5 overflow-hidden rounded-[3px] border border-transparent {base}",
-                                style: if bar_start { "margin-left: 8px" } else { "" },
+                                class: "relative h-7 w-5 overflow-hidden rounded-md {base}",
+                                style: if bar_start { "margin-left: 8px; opacity: {step_opacity};" } else { "opacity: {step_opacity};" },
                                 title: "Step {i + 1} · velocity {fill}%",
                                 onclick: move |e: MouseEvent| {
                                     if e.modifiers().shift() {
@@ -229,9 +233,6 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
                                         set(i, Step { on: true, velocity: v, ..st });
                                     }
                                 },
-                                if st.on {
-                                    span { class: "absolute bottom-0 left-0 right-0 bg-black/35", style: "height: {100.0 - fill}%; top: 0" }
-                                }
                             }
                         }
                     }
@@ -271,15 +272,15 @@ fn GraphEditor(channel: ChannelId, pattern: u32) -> Element {
         });
     };
     rsx! {
-        div { class: "mt-3 rounded-md border bg-card/60 p-2",
+        div { class: "mt-3 rounded-lg border bg-card p-3",
             div { class: "flex items-center gap-2 pb-2 text-xs",
                 Label { "Graph editor" }
                 span { class: "text-muted-foreground", "{name}" }
-                div { class: "flex rounded-md border overflow-hidden font-semibold",
+                div { class: "flex overflow-hidden font-medium",
                     for gp in GraphParam::ALL {
                         button {
                             key: "{gp.label()}",
-                            class: if gp == pm { "px-2 py-0.5 bg-primary text-primary-foreground" } else { "px-2 py-0.5 hover:bg-secondary" },
+                            class: if gp == pm { "px-2 py-1 bl-tab-active" } else { "px-2 py-1 bl-tab" },
                             onclick: move |_| param.set(gp),
                             "{gp.label()}"
                         }
@@ -287,8 +288,10 @@ fn GraphEditor(channel: ChannelId, pattern: u32) -> Element {
                 }
                 span { class: "text-muted-foreground", "Click or drag on the bars to draw values" }
             }
-            // Aligned with the step grid: row px-2 + mute/solo/volume/pan/name widths + gaps + pl-1, minus this panel's p-2.
-            div { class: "flex gap-[3px]", style: "padding-left: 22.375rem",
+            // Aligned with the step grid: a fixed-width spacer stands for the row's padding, the
+            // mute/solo/volume/pan/name columns and their gaps (minus this flex row's own gap).
+            div { class: "flex gap-1",
+                div { class: "shrink-0", style: "width: 22.125rem;" }
                 for i in 0..len {
                     {
                         let st = steps[i as usize];
@@ -299,7 +302,7 @@ fn GraphEditor(channel: ChannelId, pattern: u32) -> Element {
                             ((1.0 - v) * H, v * H)
                         };
                         let bar_start = i > 0 && i % res == 0;
-                        let shade = if st.on { "bg-primary" } else { "bg-muted-foreground/40" };
+                        let shade = if st.on { "bl-bar-on" } else { "bl-bar-off" };
                         rsx! {
                             div {
                                 key: "{i}",
@@ -315,7 +318,7 @@ fn GraphEditor(channel: ChannelId, pattern: u32) -> Element {
                                 if pm.bipolar() {
                                     div { class: "pointer-events-none absolute left-0 right-0 h-px bg-foreground/30", style: "top: {H / 2.0}px" }
                                 }
-                                div { class: "pointer-events-none absolute left-0 right-0 rounded-[2px] {shade}", style: "top: {top}px; height: {height.max(1.0)}px" }
+                                div { class: "pointer-events-none absolute left-0 right-0 rounded-md {shade}", style: "top: {top}px; height: {height.max(1.0)}px" }
                             }
                         }
                     }

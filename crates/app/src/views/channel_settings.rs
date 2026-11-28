@@ -11,7 +11,7 @@ use crate::ui::*;
 fn Param(label: String, value: f64, min: f64, max: f64, step: f64, unit: String, oninput: EventHandler<f64>) -> Element {
     let shown = if step < 1.0 { format!("{value:.2}") } else { format!("{value:.0}") };
     rsx! {
-        div { class: "flex flex-col gap-0.5",
+        div { class: "flex flex-col gap-1",
             div { class: "flex justify-between",
                 Label { "{label}" }
                 span { class: "font-mono text-[11px] text-muted-foreground", "{shown}{unit}" }
@@ -26,7 +26,7 @@ pub fn ChannelSettings() -> Element {
     let s = studio();
     let mut ui = s.ui;
     let Some(id) = s.selected_channel() else {
-        return rsx! { aside { class: "w-64 border-l bg-card/50 p-3 text-sm text-muted-foreground", "No channel selected." } };
+        return rsx! { aside { class: "w-64 border-l bg-card p-3 text-sm text-muted-foreground", "No channel selected." } };
     };
     let Some(ch) = s.project.read().channel(id).cloned() else { return rsx! {} };
     let edit = move |f: Box<dyn FnOnce(&mut beatloom_core::Channel)>| s.edit(move |p| if let Some(c) = p.channel_mut(id) { f(c) });
@@ -204,7 +204,7 @@ pub fn ChannelSettings() -> Element {
     };
 
     rsx! {
-        aside { class: "w-64 shrink-0 overflow-y-auto border-l bg-card/50 p-3 flex flex-col gap-3",
+        aside { class: "w-64 shrink-0 overflow-y-auto border-l bg-card p-3 flex flex-col gap-3",
             div { class: "flex flex-col gap-1",
                 Label { "Channel" }
                 Input { value: ch.name.clone(), onchange: move |v: String| { let v = v.trim().to_string(); if !v.is_empty() { edit(Box::new(move |c| c.name = v)) } } }
@@ -213,8 +213,8 @@ pub fn ChannelSettings() -> Element {
                 Label { "Group" }
                 Input { value: ch.group.clone(), placeholder: "e.g. Drums (empty = Unsorted)", onchange: move |v: String| { let v = v.trim().to_string(); edit(Box::new(move |c| c.group = v)) } }
             }
-            div { class: "flex flex-col gap-2 rounded-md border p-2", {kind_block} }
-            div { class: "flex flex-col gap-2 rounded-md border p-2",
+            div { class: "flex flex-col gap-2 rounded-lg border p-3", {kind_block} }
+            div { class: "flex flex-col gap-2 rounded-lg border p-3",
                 Param { label: "Pitch", value: ch.pitch as f64, min: -48.0, max: 48.0, step: 1.0, unit: " st",
                     oninput: move |v: f64| edit(Box::new(move |c| c.pitch = v as f32)) }
                 div { class: "flex items-center justify-between gap-2",
@@ -253,7 +253,7 @@ pub fn ChannelSettings() -> Element {
                     }
                 }
             }
-            div { class: "flex flex-col gap-2 rounded-md border p-2",
+            div { class: "flex flex-col gap-2 rounded-lg border p-3",
                 div { class: "flex items-center justify-between gap-2",
                     Label { "Filter" }
                     Switch { checked: ch.filter.enabled, title: "Low-pass filter with envelope", onchange: move |v: bool| edit(Box::new(move |c| c.filter.enabled = v)) }
@@ -275,7 +275,7 @@ pub fn ChannelSettings() -> Element {
                         oninput: move |v: f64| edit(Box::new(move |c| c.filter.env.release = v as f32)) }
                 }
             }
-            div { class: "flex flex-col gap-2 rounded-md border p-2",
+            div { class: "flex flex-col gap-2 rounded-lg border p-3",
                 div { class: "flex items-center justify-between gap-2",
                     Label { "Arpeggiator" }
                     Switch { checked: ch.arp.enabled, title: "Play held piano-roll notes as an arpeggio", onchange: move |v: bool| edit(Box::new(move |c| c.arp.enabled = v)) }
@@ -302,7 +302,7 @@ pub fn ChannelSettings() -> Element {
                         oninput: move |v: f64| edit(Box::new(move |c| c.arp.gate = (v / 100.0) as f32)) }
                 }
             }
-            div { class: "flex flex-col gap-2 rounded-md border p-2",
+            div { class: "flex flex-col gap-2 rounded-lg border p-3",
                 div { class: "flex items-center justify-between gap-2",
                     Label { "LFO" }
                     Switch { checked: ch.lfo.enabled, title: "Low-frequency oscillator", onchange: move |v: bool| edit(Box::new(move |c| c.lfo.enabled = v)) }
@@ -329,7 +329,7 @@ pub fn ChannelSettings() -> Element {
                         oninput: move |v: f64| edit(Box::new(move |c| c.lfo.pitch = v as f32)) }
                 }
             }
-            div { class: "flex flex-col gap-2 rounded-md border p-2",
+            div { class: "flex flex-col gap-2 rounded-lg border p-3",
                 div { class: "flex items-center justify-between gap-2",
                     Label { "Mono" }
                     Switch { checked: ch.mono, title: "One note at a time", onchange: move |v: bool| edit(Box::new(move |c| c.mono = v)) }

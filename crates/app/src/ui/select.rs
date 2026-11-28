@@ -13,7 +13,7 @@ pub fn Select(
     onchange: EventHandler<String>,
 ) -> Element {
     let merged = cn(&[
-        "h-8 shrink-0 rounded-md border border-input bg-background/60 px-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40",
+        "bl-value h-6 shrink-0 rounded-md border border-input bg-secondary px-2 outline-none focus-visible:border-ring",
         class.as_deref().unwrap_or(""),
     ]);
     rsx! {

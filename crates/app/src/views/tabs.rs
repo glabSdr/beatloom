@@ -26,7 +26,7 @@ pub fn Tabs() -> Element {
         let active = view == v;
         rsx! {
             button {
-                class: if active { "px-3 py-1.5 whitespace-nowrap text-sm font-medium border-b-2 border-primary text-foreground" } else { "px-3 py-1.5 whitespace-nowrap text-sm text-muted-foreground border-b-2 border-transparent hover:text-foreground" },
+                class: if active { "bl-tab-active px-3 py-2 whitespace-nowrap text-sm font-medium" } else { "bl-tab px-3 py-2 whitespace-nowrap text-sm text-muted-foreground border-b-2 border-transparent hover:text-foreground" },
                 title: "Shortcut: {key}",
                 onclick: move |_| ui.write().view = v,
                 "{label}"
@@ -34,7 +34,7 @@ pub fn Tabs() -> Element {
         }
     };
     rsx! {
-        div { class: "flex flex-wrap items-center gap-x-2 gap-y-1 border-b bg-card/60 px-2 py-0.5",
+        div { class: "flex flex-wrap items-center gap-x-2 gap-y-1 border-b bg-card/60 px-2 py-1",
             {tab(View::Rack, "Channel Rack", "1")}
             {tab(View::PianoRoll, "Piano Roll", "2")}
             {tab(View::Playlist, "Playlist", "3")}

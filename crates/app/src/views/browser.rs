@@ -134,8 +134,8 @@ pub fn Browser() -> Element {
     };
 
     rsx! {
-        aside { class: "w-64 shrink-0 flex flex-col border-r bg-card/50",
-            div { class: "flex flex-col gap-1.5 border-b p-2",
+        aside { class: "w-64 shrink-0 flex flex-col border-r bg-card",
+            div { class: "flex flex-col gap-2 border-b p-3",
                 div { class: "flex items-center justify-between",
                     Label { "Browser" }
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Refresh", onclick: move |_| refresh += 1, "⟳" }
@@ -164,7 +164,7 @@ pub fn Browser() -> Element {
                                 let on = tag_filter.read().iter().any(|x| x.eq_ignore_ascii_case(&t));
                                 let t2 = t.clone();
                                 rsx! {
-                                    button { key: "{t}", class: if on { "rounded-full bg-primary px-2 text-[10px] text-primary-foreground" } else { "rounded-full bg-secondary px-2 text-[10px] text-muted-foreground hover:text-foreground" },
+                                    button { key: "{t}", class: if on { "bl-btn-active px-2 text-[10px]" } else { "bl-btn-ghost px-2 text-[10px]" },
                                         onclick: move |_| {
                                             let mut v = tag_filter.peek().clone();
                                             if let Some(i) = v.iter().position(|x| x.eq_ignore_ascii_case(&t2)) { v.remove(i); } else { v.push(t2.clone()); }
@@ -194,7 +194,7 @@ pub fn Browser() -> Element {
                             rsx! {
                                 button {
                                     key: "{full}",
-                                    class: if is_sel { "flex w-full items-center gap-2 px-3 py-0.5 text-left bg-primary/20 text-foreground" } else { "flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-secondary" },
+                                    class: if is_sel { "flex w-full items-center gap-2 px-3 py-1 text-left bg-primary/20 text-foreground" } else { "flex w-full items-center gap-2 px-3 py-1 text-left hover:bg-secondary" },
                                     title: "{full}",
                                     onmousedown: move |e: MouseEvent| if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
                                         let cc = e.client_coordinates();
@@ -213,11 +213,11 @@ pub fn Browser() -> Element {
             } else {
             div { class: "flex-1 overflow-y-auto py-1 text-sm",
                 if let Some(par) = parent {
-                    button { class: "flex w-full items-center gap-2 px-3 py-0.5 text-left text-muted-foreground hover:bg-secondary",
+                    button { class: "flex w-full items-center gap-2 px-3 py-1 text-left text-muted-foreground hover:bg-secondary",
                         onclick: move |_| go(par.clone()), "↰ .." }
                 }
                 match &*entries.read() {
-                    Err(e) => rsx! { p { class: "px-3 py-2 text-xs text-destructive", "{e}" } },
+                    Err(e) => rsx! { p { class: "px-3 py-2 text-xs text-warning", "{e}" } },
                     Ok(list) if list.is_empty() => rsx! { p { class: "px-3 py-2 text-xs text-muted-foreground", "No folders or audio files (WAV, MP3, OGG, FLAC) here." } },
                     Ok(list) => rsx! {
                         for e in list.clone() {
@@ -229,7 +229,7 @@ pub fn Browser() -> Element {
                                 rsx! {
                                     button {
                                         key: "{e.path.display()}",
-                                        class: if is_sel { "flex w-full items-center gap-2 px-3 py-0.5 text-left bg-primary/20 text-foreground" } else { "flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-secondary" },
+                                        class: if is_sel { "flex w-full items-center gap-2 px-3 py-1 text-left bg-primary/20 text-foreground" } else { "flex w-full items-center gap-2 px-3 py-1 text-left hover:bg-secondary" },
                                         title: "{e.name}",
                                         onmousedown: move |ev: MouseEvent| if !e.dir && ev.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
                                             let cc = ev.client_coordinates();
@@ -274,7 +274,7 @@ pub fn Browser() -> Element {
                         } }
                 }
             }
-            div { class: "flex gap-1 border-t p-2",
+            div { class: "flex gap-1 border-t p-3",
                 Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, class: "flex-1", disabled: selected.read().is_none(),
                     title: "Load the selected file into the selected channel (double-click a file does the same)",
                     onclick: move |_| if let Some(p) = selected.peek().clone() { assign(s, p, s.selected_channel()) }, "→ Selected" }

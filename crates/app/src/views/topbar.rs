@@ -56,7 +56,7 @@ pub fn TopBar() -> Element {
     rsx! {
         header { class: "flex items-center gap-3 border-b bg-card px-3 py-2",
             div { class: "flex items-center gap-2 pr-2",
-                div { class: "size-6 rounded-md bg-gradient-to-br from-primary to-accent" }
+                div { class: "size-6 rounded-md border border-primary/60" }
                 span { class: "font-semibold tracking-tight", "Beatloom" }
                 span { class: "text-xs text-muted-foreground max-w-48 truncate", title: "{title}", "{title}" }
             }
@@ -93,20 +93,20 @@ pub fn TopBar() -> Element {
                 super::recording::RecordControls {}
                 div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
                     button {
-                        class: if !song_mode { "px-2 py-1 bg-primary text-primary-foreground" } else { "px-2 py-1 hover:bg-secondary" },
+                        class: if !song_mode { "px-2 py-1 bl-tab-active" } else { "px-2 py-1 bl-tab" },
                         title: "Pattern mode: loop the current pattern (L)",
                         onclick: move |_| ui.write().song_mode = false,
                         "PAT"
                     }
                     button {
-                        class: if song_mode { "px-2 py-1 bg-primary text-primary-foreground" } else { "px-2 py-1 hover:bg-secondary" },
+                        class: if song_mode { "px-2 py-1 bl-tab-active" } else { "px-2 py-1 bl-tab" },
                         title: "Song mode: play the playlist (L)",
                         onclick: move |_| ui.write().song_mode = true,
                         "SONG"
                     }
                 }
                 Position {}
-                div { class: "flex items-center gap-1.5",
+                div { class: "flex items-center gap-2",
                     Label { "BPM" }
                     Input {
                         class: "w-20 h-7 font-mono",
@@ -119,15 +119,15 @@ pub fn TopBar() -> Element {
                         onchange: commit_bpm,
                     }
                 }
-                div { class: "flex items-center gap-1.5 w-36",
+                div { class: "flex items-center gap-2 w-36",
                     Label { "Swing" }
                     Slider { min: 0.0, max: 100.0, step: 1.0, value: (swing * 100.0).round() as f64, title: "Swing {(swing * 100.0).round()}%",
                         oninput: move |v: f64| s.edit(|p| p.swing = (v / 100.0) as f32) }
                     span { class: "w-8 text-right font-mono text-xs text-muted-foreground", "{(swing * 100.0).round()}%" }
                 }
-                div { class: "flex items-center gap-1.5",
+                div { class: "flex items-center gap-2",
                     button {
-                        class: if ui.read().rec_automation { "rounded px-1.5 py-0.5 text-xs font-bold bg-destructive text-white" } else { "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground" },
+                        class: if ui.read().rec_automation { "bl-btn-recording h-6 px-2 text-xs" } else { "bl-btn-ghost h-6 px-2 text-xs" },
                         title: "Record automation: while playing in SONG mode, moving volume / pan / main sliders writes automation clips",
                         onclick: move |_| { let v = !ui.peek().rec_automation; ui.write().rec_automation = v; },
                         "● Auto"
@@ -135,7 +135,7 @@ pub fn TopBar() -> Element {
                     Label { "Click" }
                     Switch { checked: metronome, title: "Metronome (M)", onchange: move |v| ui.write().metronome = v }
                 }
-                div { class: "flex items-center gap-1.5 w-28",
+                div { class: "flex items-center gap-2 w-28",
                     Label { "Main" }
                     Slider { min: 0.0, max: 150.0, step: 1.0, value: (master * 100.0).round() as f64, title: "Main volume",
                         oninput: move |v: f64| {
@@ -155,7 +155,7 @@ fn PlayButton() -> Element {
     let playing = s.transport.read().1;
     rsx! {
         Button {
-            variant: if playing { ButtonVariant::Destructive } else { ButtonVariant::Default },
+            variant: ButtonVariant::Play,
             size: ButtonSize::Sm,
             class: "w-16 font-semibold",
             title: "Play / stop (Space)",
@@ -188,7 +188,7 @@ fn Position() -> Element {
     rsx! {
         if let Some(text) = editing() {
             input {
-                class: "w-20 rounded bg-black/40 px-2 py-0.5 font-mono text-sm text-primary outline-none",
+                class: "w-20 rounded bg-black/40 px-2 py-1 font-mono text-sm text-primary outline-none",
                 value: "{text}",
                 autofocus: true,
                 title: "Bar, bar.beat, bar:beat:step or seconds (e.g. 12.5s) — Enter: go · Esc: cancel",
@@ -205,7 +205,7 @@ fn Position() -> Element {
                 onblur: move |_| editing.set(None),
             }
         } else {
-            div { class: "font-mono text-sm tabular-nums rounded bg-black/40 px-2 py-0.5 text-primary", style: "cursor: text;",
+            div { class: "font-mono text-sm tabular-nums rounded bg-black/40 px-2 py-1 text-primary", style: "cursor: text;",
                 title: "bar : beat : step — click to type a position for the edit cursor",
                 onclick: move |_| editing.set(Some(format!("{bar}.{beat}"))),
                 "{bar:>3}:{beat}:{six:02}"

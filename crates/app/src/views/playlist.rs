@@ -123,8 +123,8 @@ pub fn Playlist() -> Element {
         let d = s.dnd.read();
         (d.dragging().is_some(), d.target, d.can_drop())
     };
-    let lane_tint = if dnd_ok { "rgba(56,189,248,0.14)" } else { "rgba(239,68,68,0.10)" };
-    let line_color = if dnd_ok { "oklch(0.72 0.12 195)" } else { "oklch(0.63 0.21 25)" };
+    let lane_tint = if dnd_ok { "color-mix(in srgb, var(--bl-accent) 14%, transparent)" } else { "color-mix(in srgb, var(--bl-text-muted) 10%, transparent)" };
+    let line_color = if dnd_ok { "var(--bl-accent)" } else { "var(--bl-text-muted)" };
     let item_ctx = super::items::DragCtx { px_per_tick: ppt, snap, track_h: TRACK_H, x_off, y_off, vw };
     let selected_items = ui.read().selected_items.clone();
     let selected_clips = ui.read().selected_clips.clone();
@@ -193,11 +193,11 @@ pub fn Playlist() -> Element {
     let ruler_ticks: Vec<(u32, f64, u32)> = grid.iter().filter(|g| g.2 != GridLevel::Sub).map(|g| (g.0, g.1, if g.2 == GridLevel::Bar { 8 } else { 4 })).collect();
     let grid_cols: Vec<(u32, f64, &str)> = grid
         .iter()
-        .map(|g| (g.0, g.1, match g.2 { GridLevel::Bar => "rgba(255,255,255,0.16)", GridLevel::Beat => "rgba(255,255,255,0.07)", GridLevel::Sub => "rgba(255,255,255,0.035)" }))
+        .map(|g| (g.0, g.1, match g.2 { GridLevel::Bar => "color-mix(in srgb, var(--bl-text-primary) 16%, transparent)", GridLevel::Beat => "color-mix(in srgb, var(--bl-text-primary) 7%, transparent)", GridLevel::Sub => "color-mix(in srgb, var(--bl-text-primary) 3.5%, transparent)" }))
         .collect();
     let zoom_rel = nv.view.zoom_x / beatloom_core::nav::ZOOM_DEFAULT_PLAYLIST;
     let lanes_h = tracks as f64 * TRACK_H;
-    let bg = format!("background-image: repeating-linear-gradient(to bottom, rgba(0,0,0,0.35) 0 1px, transparent 1px {TRACK_H}px); background-position: 0 {}px;", -y_off);
+    let bg = format!("background-image: repeating-linear-gradient(to bottom, color-mix(in srgb, var(--bl-bg-base) 35%, transparent) 0 1px, transparent 1px {TRACK_H}px); background-position: 0 {}px;", -y_off);
     let content = move || crate::commands::playlist_content(s);
 
     rsx! {
@@ -210,10 +210,10 @@ pub fn Playlist() -> Element {
                     picker.set(v);
                 }
             },
-            div { class: "flex items-center gap-3 whitespace-nowrap border-b bg-card/40 px-3 py-1.5 text-sm",
+            div { class: "flex items-center gap-3 whitespace-nowrap border-b bg-card/40 px-3 py-1 text-sm",
                 span { class: "text-xs text-muted-foreground", "Painting:" }
                 Badge { variant: BadgeVariant::Default, "{cur_name}" }
-                div { class: "flex items-center gap-0.5",
+                div { class: "flex items-center gap-1",
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Zoom out (Ctrl+− / Ctrl+wheel / pinch)", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::ZoomOut); }, "−" }
                     span { class: "w-12 text-center font-mono text-xs text-muted-foreground", title: "Zoom (Ctrl+0: reset)", "×{zoom_rel:.2}" }
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Zoom in (Ctrl+= / Ctrl+wheel / pinch)", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::ZoomIn); }, "+" }
@@ -224,7 +224,7 @@ pub fn Playlist() -> Element {
                     options: SNAPS.iter().map(|(t, l)| (t.to_string(), l.to_string())).collect::<Vec<_>>(),
                     onchange: move |v: String| if let Ok(t) = v.parse() { ui.write().playlist_snap = t } }
                 if let Some((idx, clip, name, _)) = sel.clone() {
-                    div { class: "flex items-center gap-1.5 rounded-md border px-2 py-0.5",
+                    div { class: "flex items-center gap-2 rounded-md border px-2 py-1",
                         span { class: "text-xs", {let (b, bt, st) = bar_beat(clip.start_tick() as f64); format!("{name} @ {b}:{bt}:{st:02}")} }
                         if selected_clips.len() > 1 { Badge { variant: BadgeVariant::Secondary, "{selected_clips.len()} clips" } }
                         Label { "Repeat" }
@@ -278,9 +278,9 @@ pub fn Playlist() -> Element {
                         }
                     },
                 }
-                Button { variant: if picker() { ButtonVariant::Secondary } else { ButtonVariant::Ghost }, size: ButtonSize::Xs, title: "Picker panel: patterns, audio and automation clips (Alt+P)",
+                Button { variant: if picker() { ButtonVariant::Active } else { ButtonVariant::Ghost }, size: ButtonSize::Xs, title: "Picker panel: patterns, audio and automation clips (Alt+P)",
                     onclick: move |_| { let v = !picker(); picker.set(v) }, "Picker" }
-                div { class: "flex items-center gap-1 rounded-md border px-1.5", style: "height: 24px;",
+                div { class: "flex items-center gap-1 rounded-md border px-2", style: "height: 24px;",
                     span { class: "text-xs text-muted-foreground", "Master" }
                     {super::fx::header_buttons(s, crate::state::FxTarget::Master, &master_fx)}
                 }
@@ -371,7 +371,7 @@ pub fn Playlist() -> Element {
                         },
                         for (gt, gx, tick_h) in ruler_ticks.iter().copied() {
                             div { key: "rt-{gt}", class: "pointer-events-none absolute bottom-0 w-px",
-                                style: "left: {gx}px; height: {tick_h}px; background: rgba(255,255,255,0.3);" }
+                                style: "left: {gx}px; height: {tick_h}px; background: color-mix(in srgb, var(--bl-text-primary) 30%, transparent);" }
                         }
                         for (lt, lx, ltext) in labels.iter().cloned() {
                             div { key: "rl-{lt}", class: "pointer-events-none absolute top-0 pl-1 text-[10px] text-muted-foreground", style: "left: {lx}px", "{ltext}" }
@@ -390,7 +390,7 @@ pub fn Playlist() -> Element {
                                     if mx > -200.0 && mx < vw + 10.0 {
                                         span {
                                             key: "pm-{mi}",
-                                            class: "absolute top-0 z-10 cursor-pointer whitespace-nowrap rounded-sm bg-accent/80 px-1 text-[9px] text-black",
+                                            class: "absolute top-0 z-10 cursor-pointer whitespace-nowrap rounded-md border border-primary/60 bg-card px-1 text-[9px] text-primary",
                                             style: "left: {mx}px",
                                             title: "{m.name} — click: jump here · double-click: loop to the next marker · right-click: delete",
                                             onmousedown: move |e: MouseEvent| {
@@ -412,8 +412,8 @@ pub fn Playlist() -> Element {
                             }
                         }
                         // Edit cursor: thin, light, with a handle; playhead: transport accent.
-                        div { class: "pointer-events-none absolute top-0 h-full", style: "left: {cursor_x}px; width: 1px; background: rgba(255,255,255,0.85);" }
-                        div { class: "pointer-events-none absolute top-0", style: "left: {cursor_x - 5.0}px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 7px solid rgba(255,255,255,0.9);" }
+                        div { class: "pointer-events-none absolute top-0 h-full", style: "left: {cursor_x}px; width: 1px; background: color-mix(in srgb, var(--bl-text-primary) 85%, transparent);" }
+                        div { class: "pointer-events-none absolute top-0", style: "left: {cursor_x - 5.0}px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 7px solid color-mix(in srgb, var(--bl-text-primary) 90%, transparent);" }
                         if let Some(x) = playhead {
                             div { class: "pointer-events-none absolute top-0 h-full bg-accent", style: "left: {x - 0.5}px; width: 2px;" }
                         }
@@ -430,9 +430,9 @@ pub fn Playlist() -> Element {
                                     rsx! {
                                         div { key: "{t}", class: "flex items-center gap-1 px-2 text-xs text-muted-foreground border-b border-black/30", style: "height: {TRACK_H}px",
                                             span { class: "flex-1 truncate", "Track {t + 1}" }
-                                            button { class: if muted { "h-4 w-4 rounded text-[9px] font-bold bg-muted text-muted-foreground line-through" } else { "h-4 w-4 rounded text-[9px] font-bold bg-success/80 text-black" },
+                                            button { class: if muted { "bl-btn-active h-4 w-4 text-[9px] font-medium line-through" } else { "bl-btn-ghost h-4 w-4 text-[9px] font-medium" },
                                                 title: if muted { "Unmute track" } else { "Mute track" }, onclick: move |_| s.edit(|p| p.playlist.toggle_track_mute(t)), "M" }
-                                            button { class: if soloed { "h-4 w-4 rounded text-[9px] font-bold bg-warning text-black" } else { "h-4 w-4 rounded text-[9px] font-bold bg-muted text-muted-foreground" },
+                                            button { class: if soloed { "bl-btn-active h-4 w-4 text-[9px] font-medium" } else { "bl-btn-ghost h-4 w-4 text-[9px] font-medium" },
                                                 title: "Solo track", onclick: move |_| s.edit(|p| p.playlist.toggle_track_solo(t)), "S" }
                                             {super::fx::header_buttons(s, crate::state::FxTarget::Track(t), &tfx)}
                                         }
@@ -623,7 +623,7 @@ pub fn Playlist() -> Element {
                         }
                         if lanes_h - y_off < vh {
                             // Below the last lane.
-                            div { class: "pointer-events-none absolute left-0 w-full", style: "top: {lanes_h - y_off}px; bottom: 0; background: rgba(0,0,0,0.25);" }
+                            div { class: "pointer-events-none absolute left-0 w-full", style: "top: {lanes_h - y_off}px; bottom: 0; background: color-mix(in srgb, var(--bl-bg-base) 25%, transparent);" }
                         }
                         if dnd_active {
                             // Browser drag in progress: this overlay owns the pointer over the lanes
@@ -646,7 +646,7 @@ pub fn Playlist() -> Element {
                                 },
                                 if tracks < 64 {
                                     div { class: "pointer-events-none absolute left-0 flex items-center px-2 text-xs text-muted-foreground",
-                                        style: "top: {lanes_h - y_off}px; height: {TRACK_H}px; width: 100%; border: 1px dashed oklch(0.31 0.014 265);",
+                                        style: "top: {lanes_h - y_off}px; height: {TRACK_H}px; width: 100%; border: 1px dashed var(--bl-border);",
                                         "+ Drop here for a new track" }
                                 }
                                 if let Some(t) = dnd_target {
@@ -674,8 +674,8 @@ pub fn Playlist() -> Element {
                                 rsx! {
                                     div {
                                         key: "{idx}",
-                                        class: if is_sel { "absolute overflow-hidden rounded-md border-2 border-white text-[11px] text-black shadow-lg" } else { "absolute overflow-hidden rounded-md border border-black/40 text-[11px] text-black" },
-                                        style: "left: {left}px; top: {top + 2.0}px; width: {(w - 1.0).max(1.0)}px; height: {TRACK_H - 4.0}px; background: oklch(0.74 0.12 {h});{dim}",
+                                        class: if is_sel { "absolute overflow-hidden rounded-md border-2 border-primary text-[11px] text-foreground" } else { "absolute overflow-hidden rounded-md border border-black/40 text-[11px] text-foreground" },
+                                        style: "left: {left}px; top: {top + 2.0}px; width: {(w - 1.0).max(1.0)}px; height: {TRACK_H - 4.0}px; background: color-mix(in oklch, var(--bl-bg-hover) 70%, oklch(0.7 0.12 {h}));{dim}",
                                         title: "{name} × {clip.repeat}",
                                         onmousedown: move |e: MouseEvent| {
                                             if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; }
@@ -742,9 +742,9 @@ pub fn Playlist() -> Element {
                         }
                         if let Some((x0, y0, x1, y1)) = band() {
                             div { class: "pointer-events-none absolute z-20 border border-accent",
-                                style: "background: rgba(56,189,248,0.15); left: {x0.min(x1) - x_off}px; top: {y0.min(y1) - y_off}px; width: {(x1 - x0).abs()}px; height: {(y1 - y0).abs()}px;" }
+                                style: "background: color-mix(in srgb, var(--bl-accent) 15%, transparent); left: {x0.min(x1) - x_off}px; top: {y0.min(y1) - y_off}px; width: {(x1 - x0).abs()}px; height: {(y1 - y0).abs()}px;" }
                         }
-                        div { class: "pointer-events-none absolute top-0 z-10 h-full", style: "left: {cursor_x}px; width: 1px; background: rgba(255,255,255,0.7);", title: "Edit cursor" }
+                        div { class: "pointer-events-none absolute top-0 z-10 h-full", style: "left: {cursor_x}px; width: 1px; background: color-mix(in srgb, var(--bl-text-primary) 70%, transparent);", title: "Edit cursor" }
                         for (ai, a, alabel) in autos.clone() {
                             {
                                 let full_w = (a.length as f64 * ppt).max(6.0);
@@ -809,7 +809,7 @@ pub fn Playlist() -> Element {
                                                 autodrag.set(Some(AutoDrag::Point { idx: ai, pi, ox, oy, h: AUTO_BODY_H }));
                                             },
                                             svg { class: "pointer-events-none absolute inset-0", width: "{w}", height: "{AUTO_BODY_H}",
-                                                polyline { points: "{curve}", fill: "none", stroke: "rgb(221,214,254)", stroke_width: "1.5" }
+                                                polyline { points: "{curve}", fill: "none", stroke: "var(--bl-accent)", stroke_width: "1.5" }
                                                 for (k, (x, y)) in dots.iter().enumerate() {
                                                     circle { key: "{k}", cx: "{x}", cy: "{y}", r: "2.5", fill: "white" }
                                                 }
@@ -866,15 +866,15 @@ fn PickerPanel() -> Element {
     };
     let cur = s.current_pattern();
     rsx! {
-        aside { class: "w-52 shrink-0 overflow-y-auto border-r bg-card/60 p-2 text-xs",
+        aside { class: "w-52 shrink-0 overflow-y-auto border-r bg-card p-3 text-xs",
             div { class: "flex items-center justify-between pb-1",
                 Label { "Patterns" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, disabled: unused.is_empty(), title: "Delete every pattern that no clip uses",
                     onclick: move |_| s.edit(|p| { for id in p.unused_patterns() { if p.patterns.len() > 1 { p.remove_pattern(id) } } }), "Delete unused" }
             }
             for (id, name, h) in pats {
-                div { key: "{id}", class: if id == cur { "flex items-center gap-1 rounded bg-primary/20 px-1 py-0.5" } else { "flex items-center gap-1 rounded px-1 py-0.5 hover:bg-secondary" },
-                    button { class: "h-3.5 w-3.5 shrink-0 rounded-sm border border-black/40", style: "background: oklch(0.74 0.12 {h});", title: "Recolor",
+                div { key: "{id}", class: if id == cur { "flex items-center gap-1 rounded bg-primary/20 px-1 py-1" } else { "flex items-center gap-1 rounded px-1 py-1 hover:bg-secondary" },
+                    button { class: "h-3.5 w-3.5 shrink-0 rounded-sm border border-black/40", style: "background: color-mix(in oklch, var(--bl-bg-hover) 70%, oklch(0.7 0.12 {h}));", title: "Recolor",
                         onclick: move |_| s.edit(|p| if let Some(pt) = p.pattern_mut(id) { pt.color = Some(((h + 40) % 360) as u16) }) }
                     input { class: "min-w-0 flex-1 bg-transparent outline-none", value: "{name}",
                         onfocus: move |_| { ui.write().pattern = id; },
@@ -884,11 +884,11 @@ fn PickerPanel() -> Element {
             }
             if !audio.is_empty() {
                 div { class: "pt-3 pb-1", Label { "Audio sources" } }
-                for a in audio { div { key: "{a}", class: "truncate px-1 py-0.5", "♪ {a}" } }
+                for a in audio { div { key: "{a}", class: "truncate px-1 py-1", "♪ {a}" } }
             }
             if !autos.is_empty() {
                 div { class: "pt-3 pb-1", Label { "Automation clips" } }
-                for (i, a) in autos.into_iter().enumerate() { div { key: "{i}", class: "truncate px-1 py-0.5", "∿ {a}" } }
+                for (i, a) in autos.into_iter().enumerate() { div { key: "{i}", class: "truncate px-1 py-1", "∿ {a}" } }
             }
         }
     }

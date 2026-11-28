@@ -133,7 +133,7 @@ pub fn ExportDialog() -> Element {
                 Label { "Format" }
                 div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
                     for (f, label) in [(ExportFormat::Wav, "WAV"), (ExportFormat::Flac, "FLAC")] {
-                        button { key: "{label}", class: if format() == f { "px-3 py-1 bg-primary text-primary-foreground" } else { "px-3 py-1 hover:bg-secondary" },
+                        button { key: "{label}", class: if format() == f { "px-3 py-1 bl-tab-active" } else { "px-3 py-1 bl-tab" },
                             onclick: move |_| {
                                 format.set(f);
                                 if f == ExportFormat::Flac && depth() == BitDepth::Float32 { depth.set(BitDepth::TwentyFour) }
@@ -151,7 +151,7 @@ pub fn ExportDialog() -> Element {
                 div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
                     for (d, label) in [(BitDepth::Sixteen, "16-bit"), (BitDepth::TwentyFour, "24-bit"), (BitDepth::Float32, "32-bit float")] {
                         button { key: "{label}", disabled: format() == ExportFormat::Flac && d == BitDepth::Float32,
-                            class: if depth() == d { "px-3 py-1 bg-primary text-primary-foreground" } else { "px-3 py-1 hover:bg-secondary disabled:opacity-40" }, onclick: move |_| depth.set(d), "{label}" }
+                            class: if depth() == d { "px-3 py-1 bl-tab-active" } else { "px-3 py-1 bl-tab disabled:text-muted-foreground" }, onclick: move |_| depth.set(d), "{label}" }
                     }
                 }
             }
@@ -176,7 +176,7 @@ pub fn ExportDialog() -> Element {
                 Label { "Tail" }
                 div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
                     for (mode, label, tip) in [(TailMode::Cut, "Cut", "Stop exactly at the song end"), (TailMode::Leave, "Leave", "Let notes and releases ring out after the end (up to 30 s)"), (TailMode::Wrap, "Wrap", "Mix the ring-out into the start, for seamless loops")] {
-                        button { key: "{label}", title: tip, class: if tail() == mode { "px-3 py-1 bg-primary text-primary-foreground" } else { "px-3 py-1 hover:bg-secondary" }, onclick: move |_| tail.set(mode), "{label}" }
+                        button { key: "{label}", title: tip, class: if tail() == mode { "px-3 py-1 bl-tab-active" } else { "px-3 py-1 bl-tab" }, onclick: move |_| tail.set(mode), "{label}" }
                     }
                 }
             }

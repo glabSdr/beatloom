@@ -5,7 +5,7 @@ use super::cn;
 
 #[component]
 pub fn Dialog(title: String, #[props(into, optional)] class: Option<String>, #[props(into, optional)] style: Option<String>, on_close: EventHandler<()>, children: Element) -> Element {
-    let merged = cn(&["relative w-full max-w-lg rounded-lg border bg-popover text-popover-foreground p-5 shadow-2xl flex flex-col gap-4", class.as_deref().unwrap_or("")]);
+    let merged = cn(&["relative w-full max-w-lg rounded-lg border bg-popover text-popover-foreground p-3 flex flex-col gap-3", class.as_deref().unwrap_or("")]);
     rsx! {
         div {
             "data-name": "Dialog",
@@ -18,9 +18,9 @@ pub fn Dialog(title: String, #[props(into, optional)] class: Option<String>, #[p
             },
             div { class: "{merged}", style: style.unwrap_or_default(), role: "dialog",
                 div { class: "flex items-center justify-between",
-                    h2 { class: "text-base font-semibold", "{title}" }
+                    h2 { class: "text-sm font-medium", "{title}" }
                     button {
-                        class: "size-7 rounded-md hover:bg-secondary text-muted-foreground",
+                        class: "bl-btn-ghost size-6",
                         title: "Close",
                         onclick: move |_| on_close.call(()),
                         "✕"
