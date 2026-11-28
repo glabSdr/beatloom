@@ -27,7 +27,7 @@ import sys
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from release_lib import ARTIFACTS, human_size  # noqa: E402
+from release_lib import ARTIFACTS, human_size, logo_svg  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SITE = os.path.join(ROOT, "site")
@@ -40,7 +40,6 @@ SCREENSHOTS = [
     ("fx-chain.png", "A track's effect chain", "Beatloom FX chain editor with EQ, compressor and reverb on a track"),
 ]
 
-LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="{panel}" stroke="{accent_dim}"/><path d="M7 16V8M12 18V6M17 14v-4" stroke="{accent}" stroke-width="2" stroke-linecap="round"/></svg>"""
 
 
 def workspace_meta() -> dict:
@@ -49,13 +48,6 @@ def workspace_meta() -> dict:
     ws = text.split("[workspace.package]", 1)[1]
     get = lambda k: re.search(rf'^{k}\s*=\s*"([^"]+)"', ws, re.M).group(1)  # noqa: E731
     return {"version": get("version"), "repository": get("repository")}
-
-
-def token(css: str, name: str) -> str:
-    m = re.search(rf"--bl-{name}:\s*(#[0-9A-Fa-f]{{6}})", css)
-    if not m:
-        raise SystemExit(f"token {name} not found in tokens.css")
-    return m.group(1)
 
 
 def hashed(out_assets: str, name: str, data: bytes) -> str:
@@ -115,7 +107,8 @@ def screenshots(out_assets: str) -> str:
         src = os.path.join(SITE, "assets", "screenshots", fname)
         if not os.path.isfile(src):
             continue
-        data = open(src, "rb").read()
+        with open(src, "rb") as f:
+            data = f.read()
         name = hashed(os.path.join(out_assets, "screenshots"), fname, data)
         dims = png_size(data)
         wh = f' width="{dims[0]}" height="{dims[1]}"' if dims else ""
@@ -137,8 +130,7 @@ def build(out: str, version: str | None, manifest_src: str | None) -> dict:
     assets = os.path.join(out, "assets")
     os.makedirs(assets)
     tokens = open(TOKENS, "rb").read()
-    tcss = tokens.decode()
-    logo = LOGO.format(panel=token(tcss, "bg-panel"), accent=token(tcss, "accent"), accent_dim=token(tcss, "accent-dim")).encode()
+    logo = logo_svg().encode()
     files = {
         "TOKENS_CSS": hashed(assets, "tokens.css", tokens),
         "SITE_CSS": hashed(assets, "site.css", open(os.path.join(SITE, "assets", "site.css"), "rb").read()),

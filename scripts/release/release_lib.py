@@ -7,8 +7,13 @@ verifier and the site builder. Standard library only.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import sys
 from dataclasses import dataclass
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+TOKENS = os.path.join(ROOT, "crates", "app", "assets", "tokens.css")
 
 
 @dataclass(frozen=True)
@@ -108,3 +113,44 @@ def human_size(n: int) -> str:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
     return f"{n} B"
+
+
+def token(name: str, css: str | None = None) -> str:
+    """A colour token from the app's tokens.css (the single source of truth)."""
+    css = css if css is not None else open(TOKENS, encoding="utf-8").read()
+    m = re.search(rf"--bl-{name}:\s*(#[0-9A-Fa-f]{{6}})", css)
+    if not m:
+        raise SystemExit(f"token {name} not found in tokens.css")
+    return m.group(1)
+
+
+LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="{panel}" stroke="{accent_dim}"/><path d="M7 16V8M12 18V6M17 14v-4" stroke="{accent}" stroke-width="2" stroke-linecap="round"/></svg>"""
+
+
+def logo_svg() -> str:
+    """The Beatloom mark, coloured from the design tokens (site favicon, Linux icon)."""
+    css = open(TOKENS, encoding="utf-8").read()
+    return LOGO.format(panel=token("bg-panel", css), accent=token("accent", css), accent_dim=token("accent-dim", css))
+
+
+def workspace_version() -> str:
+    text = open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8").read()
+    ws = text.split("[workspace.package]", 1)[1]
+    return re.search(r'^version\s*=\s*"([^"]+)"', ws, re.M).group(1)
+
+
+if __name__ == "__main__":
+    # Small CLI for the shell packaging scripts.
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "logo":
+        print(logo_svg())
+    elif cmd == "version-from-tag":
+        print(version_from_tag(sys.argv[2]))
+    elif cmd == "workspace-version":
+        print(workspace_version())
+    elif cmd == "filename":
+        key, version = sys.argv[2], sys.argv[3]
+        print(next(a for a in ARTIFACTS if a.key == key).filename(version))
+    else:
+        raise SystemExit("usage: release_lib.py logo | version-from-tag <tag> | workspace-version | filename <key> <version>")
+

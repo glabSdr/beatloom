@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Beatloom
+GenericName=Digital Audio Workstation
+Comment=Open-source DAW: sample, sequence, arrange
+Exec=beatloom
+Icon=beatloom
+Terminal=false
+Categories=AudioVideo;Audio;Sequencer;Music;
+Keywords=DAW;music;sequencer;sampler;audio;
+StartupWMClass=beatloom
