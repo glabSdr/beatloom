@@ -4,12 +4,15 @@
 
 mod asyncx;
 mod dnd;
+mod commands;
 mod files;
+mod keys;
 mod peaks;
 mod recording;
 mod settings;
 mod state;
 mod ui;
+mod viewport;
 mod views;
 
 use std::time::Duration;
@@ -51,7 +54,11 @@ fn App() -> Element {
     let rec = use_signal(recording::RecState::default);
     let peaks = use_signal(peaks::PeakCache::default);
     let dnd = use_signal(dnd::DndState::default);
-    let s = use_context_provider(|| Studio { project, ui, audio, library, settings, toast, transport, history, rec, peaks, dnd });
+    let nav_pl = use_signal(|| viewport::NavState::new(beatloom_core::nav::ZOOM_DEFAULT_PLAYLIST));
+    let nav_pr = use_signal(|| viewport::NavState::new(beatloom_core::nav::ZOOM_DEFAULT_PIANO));
+    let note_sel = use_signal(Vec::<usize>::new);
+    let note_cursor = use_signal(|| 0u32);
+    let s = use_context_provider(|| Studio { project, ui, audio, library, settings, toast, transport, history, rec, peaks, dnd, nav_pl, nav_pr, note_sel, note_cursor });
 
     // Waveform peaks for newly loaded assets (background threads).
     use_effect(move || {
@@ -117,6 +124,9 @@ fn App() -> Element {
             tabindex: 0,
             autofocus: true,
             onkeydown: move |e: KeyboardEvent| handle_key(s, e),
+            // Ctrl+wheel / pinch outside an editor canvas (e.g. over the channel panel) does nothing:
+            // no editor zoom, and no webview page zoom. The editors handle (and stop) their own.
+            onwheel: move |e: WheelEvent| if e.modifiers().ctrl() || e.modifiers().meta() { e.prevent_default() },
             // Drag state machine: the root sees every pointer move / release (they bubble here
             // after the drop zones, which handle a release first).
             onmousemove: move |e: MouseEvent| {
@@ -200,60 +210,20 @@ fn studio_ctx() -> Studio {
     state::studio()
 }
 
+/// Global keyboard dispatcher: route by (active editor, focus) through `keys::route`.
+/// Text fields stop key propagation, so their Ctrl+C / Ctrl+V stay text operations.
 fn handle_key(s: Studio, e: KeyboardEvent) {
-    let mods = e.modifiers();
+    if s.ui.peek().modal != Modal::None {
+        return;
+    }
     if e.key() == Key::Escape && s.dnd.peek().is_active() {
         let mut d = s.dnd;
         d.write().cancel();
         return;
     }
-    let ctrl = mods.ctrl() || mods.meta();
-    let mut ui = s.ui;
-    if ui.peek().modal != Modal::None {
-        return;
-    }
-    match e.key() {
-        Key::Character(c) if c == " " => {
-            e.prevent_default();
-            s.toggle_play();
-        }
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("s") => {
-            e.prevent_default();
-            if mods.shift() {
-                ui.write().modal = Modal::SaveAs;
-            } else {
-                files::save(s);
-            }
-        }
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("z") => {
-            e.prevent_default();
-            if mods.shift() { s.redo() } else { s.undo() }
-        }
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("y") => {
-            e.prevent_default();
-            s.redo();
-        }
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("r") => {
-            e.prevent_default();
-            recording::toggle_record(s);
-        }
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("o") => ui.write().modal = Modal::Open,
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("e") => ui.write().modal = Modal::Export,
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("n") => files::new_project(s),
-        Key::Character(c) if !ctrl && c == "1" => ui.write().view = View::Rack,
-        Key::Character(c) if !ctrl && c == "2" => ui.write().view = View::PianoRoll,
-        Key::Character(c) if !ctrl && c == "3" => ui.write().view = View::Playlist,
-        Key::Character(c) if !ctrl && c.eq_ignore_ascii_case("l") => {
-            let m = !ui.peek().song_mode;
-            ui.write().song_mode = m;
-        }
-        Key::Character(c) if !ctrl && c.eq_ignore_ascii_case("m") => {
-            let m = !ui.peek().metronome;
-            ui.write().metronome = m;
-        }
-        Key::Character(c) if !ctrl && c == "?" => ui.write().modal = Modal::Help,
-        Key::F1 => ui.write().modal = Modal::Help,
-        Key::Escape => s.stop(),
-        _ => {}
+    let k = keys::key_press(&e);
+    if let Some(a) = keys::route(commands::editor(s), keys::Focus::Other, &k) {
+        e.prevent_default();
+        commands::dispatch(s, a);
     }
 }

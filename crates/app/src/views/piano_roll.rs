@@ -1,13 +1,16 @@
-//! Piano roll: note grid for the selected channel in the current pattern.
+//! Piano roll: note grid for the selected channel in the current pattern, rendered through a
+//! virtual viewport (`viewport::NavState`, like the playlist): Ctrl+wheel / pinch zooms to the
+//! cursor, wheel scrolls pitches, Shift+wheel scrolls time, middle-drag pans. Notes and rows
+//! outside the view are not created.
 
 use beatloom_core::model::{ChannelId, CtrlParam, Note, MAX_NOTE_COLOR};
-use beatloom_core::time::{is_black_key, note_name, Chord, Scale, PITCH_MAX, PITCH_MIN, PPQ, TICKS_PER_BAR};
+use beatloom_core::time::{is_black_key, note_name, Chord, Scale, PITCH_MAX, PITCH_MIN, TICKS_PER_BAR};
 use dioxus::prelude::*;
 
 use crate::state::studio;
 use crate::ui::*;
 
-const ROW_H: f64 = 14.0;
+pub const ROW_H: f64 = 14.0;
 /// Event-editor lane height.
 const LANE_H: f64 = 64.0;
 
@@ -40,8 +43,10 @@ enum Drag {
     Resize { idx: usize, x0: f64, len0: u32 },
     /// Moving every selected note; start positions are in `group_base`.
     Group { x0: f64, y0: f64 },
-    /// Ctrl-drag rectangle: element-space start, client-space start, current element-space end.
+    /// Ctrl-drag rectangle in absolute grid px: start, client-space start, current end.
     Lasso { ex0: f64, ey0: f64, cx0: f64, cy0: f64, ex1: f64, ey1: f64 },
+    /// Shift pressed on a note: a click toggles it in the selection; moving copies the group.
+    ShiftPending { idx: usize, x0: f64, y0: f64 },
 }
 
 fn rows() -> u32 {
@@ -53,10 +58,9 @@ fn pitch_at(y: f64) -> u8 {
     PITCH_MAX - row
 }
 
-fn grid_background(px_per_tick: f64, snap: u32) -> String {
-    let snap_px = (snap.max(6) as f64 * px_per_tick).max(4.0);
-    let beat_px = PPQ as f64 * px_per_tick;
-    let bar_px = TICKS_PER_BAR as f64 * px_per_tick;
+/// Row shading (black keys, row separators), scrolled with the view. Vertical lines are the
+/// adaptive grid divs drawn by the component.
+fn grid_background(_px_per_tick: f64, _snap: u32, y_off: f64) -> String {
     // Black-key rows inside one octave, top row = B.
     let oct = ROW_H * 12.0;
     let mut stops = Vec::new();
@@ -66,14 +70,11 @@ fn grid_background(px_per_tick: f64, snap: u32) -> String {
         stops.push(format!("{c} {}px {}px", r as f64 * ROW_H, (r + 1) as f64 * ROW_H));
     }
     format!(
-        "background-image: \
-         repeating-linear-gradient(to right, rgba(255,255,255,0.22) 0 1px, transparent 1px {bar_px}px), \
-         repeating-linear-gradient(to right, rgba(255,255,255,0.10) 0 1px, transparent 1px {beat_px}px), \
-         repeating-linear-gradient(to right, rgba(255,255,255,0.04) 0 1px, transparent 1px {snap_px}px), \
-         repeating-linear-gradient(to bottom, rgba(0,0,0,0.35) 0 1px, transparent 1px {ROW_H}px), \
-         linear-gradient(to bottom, {}); \
-         background-size: auto, auto, auto, auto, 100% {oct}px;",
-        stops.join(", ")
+        "background-image: repeating-linear-gradient(to bottom, rgba(0,0,0,0.35) 0 1px, transparent 1px {ROW_H}px), linear-gradient(to bottom, {}); \
+         background-size: auto, 100% {oct}px; background-position: 0 {}px, 0 {}px;",
+        stops.join(", "),
+        -y_off,
+        -y_off
     )
 }
 
@@ -86,14 +87,36 @@ pub fn PianoRoll() -> Element {
     };
     let pat_id = s.current_pattern();
     let snap = ui.read().snap;
-    let mut zoom = use_signal(|| 1.0f64);
-    let px = 22.0 / 24.0 * zoom();
+    let mut nav = s.nav_pr;
+    let nv = nav();
+    let bpm = s.project.read().bpm;
+    let px = beatloom_core::nav::px_per_tick(nv.view.zoom_x, bpm);
+    let (x_off, y_off, vw, vh) = (nv.x_off(), nv.view.scroll_y, nv.w, nv.h);
+    let mut grid_el = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    let mut centered = use_signal(|| false);
+    // Re-measure the grid area (size, client origin); the first time, scroll to C5.
+    let measure = move || {
+        if let Some(el) = grid_el.peek().clone() {
+            spawn(async move {
+                if let Ok(r) = el.get_client_rect().await {
+                    let mut n = nav.write();
+                    n.origin = (r.origin.x, r.origin.y);
+                    n.w = r.size.width.max(1.0);
+                    n.h = r.size.height.max(1.0);
+                    if !*centered.peek() {
+                        n.view.scroll_y = ((PITCH_MAX - 72) as f64 * ROW_H - n.h / 3.0).max(0.0);
+                        centered.set(true);
+                    }
+                }
+            });
+        }
+    };
     let mut drag = use_signal(|| Drag::None);
     let mut selected = use_signal(|| None::<usize>);
     // Multi-selection (note indices in the pattern) and the base positions of a group drag.
-    let mut multi = use_signal(Vec::<usize>::new);
+    let mut multi = s.note_sel;
     let mut group_base = use_signal(Vec::<(usize, u32, u8)>::new);
-    let mut cursor_tick = use_signal(|| 0u32);
+    let mut cursor_tick = s.note_cursor;
     let mut last_len = use_signal(|| 24u32);
     let mut moved = use_signal(|| false);
     let mut show_ghosts = use_signal(|| true);
@@ -126,8 +149,22 @@ pub fn PianoRoll() -> Element {
     let channels: Vec<(String, String)> = s.project.read().channels.iter().map(|c| (c.id.to_string(), c.name.clone())).collect();
     let show_bars = pat_bars + 1;
     let width = show_bars as f64 * TICKS_PER_BAR as f64 * px;
-    let height = rows() as f64 * ROW_H;
-    let bg = grid_background(px, snap);
+    let _ = width;
+    let bg = grid_background(px, snap, y_off);
+    // Viewport x of a tick; visible pitch rows; the culled note render list.
+    let vx = move |t: f64| t * px - x_off;
+    let (row0, row1) = (((y_off / ROW_H).floor() as u32).min(rows()), (((y_off + vh) / ROW_H).ceil() as u32).min(rows()));
+    let row_visible = move |pitch: u8| { let r = (PITCH_MAX - pitch.clamp(PITCH_MIN, PITCH_MAX)) as u32; r + 1 >= row0 && r <= row1 };
+    let note_spans: Vec<(u32, u32)> = notes.iter().map(|(_, n)| (n.start, n.length.max(1))).collect();
+    let visible: Vec<(usize, Note)> = crate::viewport::visible_notes(&note_spans, &nv.view, bpm, vw).into_iter().map(|i| notes[i]).filter(|(_, n)| row_visible(n.pitch)).collect();
+    let ghosts: Vec<Note> = ghosts.into_iter().filter(|g| row_visible(g.pitch) && vx((g.start + g.length) as f64) >= 0.0 && vx(g.start as f64) <= vw).collect();
+    let grid = beatloom_core::nav::grid_lines(&nv.view, bpm, vw);
+    let grid_cols: Vec<(u32, f64, &str)> = grid
+        .iter()
+        .map(|g| (g.0, g.1, match g.2 { beatloom_core::nav::GridLevel::Bar => "rgba(255,255,255,0.22)", beatloom_core::nav::GridLevel::Beat => "rgba(255,255,255,0.10)", beatloom_core::nav::GridLevel::Sub => "rgba(255,255,255,0.04)" }))
+        .collect();
+    let labels = beatloom_core::nav::ruler_labels(&nv.view, bpm, vw);
+    let content = move || crate::commands::piano_content(s);
     let sel_note = selected().and_then(|i| notes.iter().find(|(j, _)| *j == i).map(|(_, n)| *n));
     let new_vel = ui.read().new_note_velocity;
 
@@ -152,21 +189,9 @@ pub fn PianoRoll() -> Element {
         let ctrl = e.modifiers().ctrl() || e.modifiers().meta();
         let key = e.key();
         let ch = |c: &str| matches!(&key, Key::Character(k) if k.eq_ignore_ascii_case(c));
-        let handled = if ctrl && ch("a") {
-            let all: Vec<usize> = s.project.peek().pattern(pat_id).map(|pt| pt.notes.iter().enumerate().filter(|(_, n)| n.channel == ch_id).map(|(i, _)| i).collect()).unwrap_or_default();
-            multi.set(all);
-            true
-        } else if ctrl && ch("c") {
-            let clip = s.project.peek().pattern(pat_id).map(|pt| pt.copy_notes(&multi.peek())).unwrap_or_default();
-            ui.write().note_clipboard = clip;
-            true
-        } else if ctrl && ch("v") {
-            let clip = ui.peek().note_clipboard.clone();
-            let at = cursor_tick();
-            let mut new = Vec::new();
-            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { new = pt.paste_notes(&clip, at, ch_id) });
-            multi.set(new);
-            true
+        // Ctrl+A / C / X / V / D and Delete go through the global dispatcher (commands.rs).
+        let handled = if false {
+            false
         } else if ctrl && ch("b") {
             let sel = multi.peek().clone();
             let mut new = Vec::new();
@@ -193,12 +218,6 @@ pub fn PianoRoll() -> Element {
             let sel = multi.peek().clone();
             s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.toggle_mute(&sel) });
             true
-        } else if matches!(key, Key::Delete | Key::Backspace) && !multi.peek().is_empty() {
-            let sel = multi.peek().clone();
-            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.delete_notes(&sel) });
-            multi.set(Vec::new());
-            selected.set(None);
-            true
         } else {
             false
         };
@@ -210,10 +229,10 @@ pub fn PianoRoll() -> Element {
 
     let (tick, playing) = *s.transport.read();
     let song_mode = ui.read().song_mode;
-    let playhead = if playing && !song_mode { Some(tick % (pat_bars * TICKS_PER_BAR) as f64 * px) } else { None };
+    let playhead = if playing && !song_mode { Some(vx(tick % (pat_bars * TICKS_PER_BAR) as f64)) } else { None };
 
     let lasso_rect = match drag() {
-        Drag::Lasso { ex0, ey0, ex1, ey1, .. } => Some((ex0.min(ex1), ey0.min(ey1), (ex1 - ex0).abs(), (ey1 - ey0).abs())),
+        Drag::Lasso { ex0, ey0, ex1, ey1, .. } => Some((ex0.min(ex1) - x_off, ey0.min(ey1) - y_off, (ex1 - ex0).abs(), (ey1 - ey0).abs())),
         _ => None,
     };
     let n_sel = multi.read().len();
@@ -229,8 +248,11 @@ pub fn PianoRoll() -> Element {
                 Select { class: "h-7 w-20", value: snap.to_string(),
                     options: SNAPS.iter().map(|(t, l)| (t.to_string(), l.to_string())).collect::<Vec<_>>(),
                     onchange: move |v: String| if let Ok(t) = v.parse() { ui.write().snap = t } }
-                Label { "Zoom" }
-                div { class: "w-24 shrink-0", Slider { min: 0.4, max: 3.0, step: 0.1, value: zoom(), oninput: move |v| zoom.set(v) } }
+                div { class: "flex items-center gap-0.5",
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Zoom out (Ctrl+− / Ctrl+wheel / pinch)", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::ZoomOut); }, "−" }
+                    span { class: "w-12 text-center font-mono text-xs text-muted-foreground", title: "Zoom (Ctrl+0: reset, Ctrl+1: fit the pattern)", "×{nv.view.zoom_x / beatloom_core::nav::ZOOM_DEFAULT_PIANO:.2}" }
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Zoom in (Ctrl+= / Ctrl+wheel / pinch)", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::ZoomIn); }, "+" }
+                }
                 Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Quantize starts and lengths of this channel's notes to the snap grid",
                     onclick: move |_| { let g = if snap > 1 { snap } else { 24 }; let k = q_strength() as f32 / 100.0; s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { pt.quantize(ch_id, g, k, false) }) }, "Quantize" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Quantize start times only",
@@ -316,37 +338,78 @@ pub fn PianoRoll() -> Element {
                 div { class: "flex-1" }
                 span { class: "min-w-0 truncate text-xs text-muted-foreground", title: "{ch_name} · {notes.len()} notes · Click: add · Drag: move · Drag edge: resize · Right-click: delete · Alt: no snap · Ctrl+drag: select · Ctrl+click: add to selection · Shift+drag: copy · Ctrl+A/C/V/B, Del", "{ch_name} · {notes.len()} notes · Click: add · Drag: move · Ctrl+drag: select · Shift+drag: copy · Ctrl+C/V/B · Del" }
             }
-            // Keys + grid share one scroll container
-            div { class: "relative flex-1 overflow-auto",
-                // Time-marker strip (click: set paste position · right-click: delete).
-                div { class: "sticky top-0 z-30 h-4 border-b bg-card/95 text-[9px]", style: "width: {width + 56.0}px;",
-                    oncontextmenu: move |e: MouseEvent| e.prevent_default(),
-                    for (mi, m) in markers.iter().enumerate() {
-                        {
-                            let t = m.tick;
-                            rsx! {
-                                span {
-                                    key: "mk-{mi}",
-                                    class: "absolute top-0 cursor-pointer whitespace-nowrap border-l border-accent px-0.5 text-accent hover:bg-accent/20",
-                                    style: "left: {56.0 + t as f64 * px}px",
-                                    title: "{m.name} (click: paste here · right-click: delete)",
-                                    onmousedown: move |e: MouseEvent| {
-                                        if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
-                                            s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { beatloom_core::model::remove_marker_near(&mut pt.markers, t, 0); });
-                                        } else {
-                                            cursor_tick.set(t);
+            // Editor body: wheel zoom / scroll, middle-drag pan; everything renders in viewport px.
+            div { class: "relative flex min-h-0 flex-1 flex-col overflow-hidden",
+                onwheel: move |e: WheelEvent| {
+                    e.prevent_default();
+                    let (dx, dy, mode) = crate::viewport::wheel_delta(&e);
+                    let m = e.modifiers();
+                    let (secs, h) = content();
+                    nav.write().wheel(dx, dy, mode, m.ctrl() || m.meta(), m.shift(), e.client_coordinates().x, secs, h);
+                },
+                onmousedown: move |e: MouseEvent| {
+                    if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) {
+                        e.prevent_default();
+                        let cc = e.client_coordinates();
+                        nav.write().start_pan(cc.x, cc.y);
+                    }
+                },
+                onmousemove: move |e: MouseEvent| {
+                    if nav.peek().pan.is_some() {
+                        let cc = e.client_coordinates();
+                        let (secs, h) = content();
+                        nav.write().pan_to(cc.x, cc.y, secs, h);
+                    }
+                },
+                onmouseup: move |_| if nav.peek().pan.is_some() { nav.write().end_pan() },
+                onmouseleave: move |_| if nav.peek().pan.is_some() { nav.write().end_pan() },
+                // Ruler: bar.beat labels, time markers, paste position (click sets it).
+                div { class: "flex h-5 shrink-0 border-b bg-card/95 text-[9px]",
+                    div { class: "w-14 shrink-0 border-r bg-card px-1 text-muted-foreground", title: "Paste position (bar.beat)", "▸{beatloom_core::nav::bar_beat_label(cursor_tick())}" }
+                    div { class: "relative flex-1 overflow-hidden",
+                        oncontextmenu: move |e: MouseEvent| e.prevent_default(),
+                        onmousedown: move |e: MouseEvent| {
+                            if e.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
+                            let q = if e.modifiers().alt() { 1 } else { snap.max(1) };
+                            let t = (((e.element_coordinates().x + x_off) / px).max(0.0) as u32 / q) * q;
+                            cursor_tick.set(t);
+                        },
+                        for (lt, lx, ltext) in labels.iter().cloned() {
+                            div { key: "rl-{lt}", class: "pointer-events-none absolute top-0 pl-1 text-muted-foreground", style: "left: {lx}px", "{ltext}" }
+                        }
+                        div { class: "pointer-events-none absolute top-0 h-full w-px bg-destructive", style: "left: {vx(cursor_tick() as f64)}px" }
+                        for (mi, m) in markers.iter().enumerate() {
+                            {
+                                let t = m.tick;
+                                let mx = vx(t as f64);
+                                rsx! {
+                                    if mx > -200.0 && mx < vw + 10.0 {
+                                        span {
+                                            key: "mk-{mi}",
+                                            class: "absolute bottom-0 cursor-pointer whitespace-nowrap border-l border-accent px-0.5 text-accent hover:bg-accent/20",
+                                            style: "left: {mx}px",
+                                            title: "{m.name} (click: paste here · right-click: delete)",
+                                            onmousedown: move |e: MouseEvent| {
+                                                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; }
+                                                e.stop_propagation();
+                                                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
+                                                    s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { beatloom_core::model::remove_marker_near(&mut pt.markers, t, 0); });
+                                                } else {
+                                                    cursor_tick.set(t);
+                                                }
+                                            },
+                                            "{m.name}"
                                         }
-                                    },
-                                    "{m.name}"
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                div { class: "flex", style: "width: {width + 56.0}px; height: {height}px;",
-                    // Keyboard (sticky)
-                    div { class: "sticky left-0 z-20 w-14 shrink-0 border-r bg-card",
-                        for r in 0..rows() {
+                div { class: "flex min-h-0 flex-1",
+                    // Keyboard: visible rows only, scrolled with the grid.
+                    div { class: "relative w-14 shrink-0 overflow-hidden border-r bg-card",
+                        for r in row0..row1.min(rows()) {
                             {
                                 let pitch = PITCH_MAX - r as u8;
                                 let black = is_black_key(pitch);
@@ -354,33 +417,35 @@ pub fn PianoRoll() -> Element {
                                 rsx! {
                                     div {
                                         key: "{pitch}",
-                                        class: if black { "flex items-center justify-end pr-1 text-[9px] bg-black/70 text-muted-foreground border-b border-black/40 hover:bg-primary/40" } else { "flex items-center justify-end pr-1 text-[9px] bg-zinc-200/90 text-zinc-700 border-b border-black/20 hover:bg-primary/60" },
-                                        style: "height: {ROW_H}px",
-                                        onmousedown: move |_| s.preview_note(ch_id, pitch),
-                                        onmounted: move |e: MountedEvent| if pitch == 72 { spawn(async move { let _ = e.data().scroll_to(ScrollBehavior::Instant).await; }); },
+                                        class: if black { "absolute left-0 right-0 flex items-center justify-end pr-1 text-[9px] bg-black/70 text-muted-foreground border-b border-black/40 hover:bg-primary/40" } else { "absolute left-0 right-0 flex items-center justify-end pr-1 text-[9px] bg-zinc-200/90 text-zinc-700 border-b border-black/20 hover:bg-primary/60" },
+                                        style: "top: {r as f64 * ROW_H - y_off}px; height: {ROW_H}px",
+                                        onmousedown: move |e: MouseEvent| if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) { s.preview_note(ch_id, pitch) },
                                         "{label}"
                                     }
                                 }
                             }
                         }
                     }
-                    // Grid
+                    // Grid (the canvas): viewport-sized, children in viewport px.
                     div {
-                        class: "relative",
-                        style: "width: {width}px; height: {height}px; {bg}",
+                        class: "relative flex-1 overflow-hidden",
+                        style: "{bg}",
+                        onmounted: move |e: MountedEvent| { grid_el.set(Some(e.data())); measure(); },
+                        onresize: move |_| measure(),
                         onmousedown: move |e: MouseEvent| {
                             if e.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                             let c = e.element_coordinates();
+                            let (ax, ay) = (c.x + x_off, c.y + y_off);
                             let q = if e.modifiers().alt() { 1 } else { snap.max(1) };
-                            let start = ((c.x / px) as u32 / q) * q;
+                            let start = ((ax / px).max(0.0) as u32 / q) * q;
                             cursor_tick.set(start);
                             if e.modifiers().ctrl() || e.modifiers().meta() {
                                 let cc = e.client_coordinates();
-                                drag.set(Drag::Lasso { ex0: c.x, ey0: c.y, cx0: cc.x, cy0: cc.y, ex1: c.x, ey1: c.y });
+                                drag.set(Drag::Lasso { ex0: ax, ey0: ay, cx0: cc.x, cy0: cc.y, ex1: ax, ey1: ay });
                                 return;
                             }
                             multi.set(Vec::new());
-                            let pitch = pitch_at(c.y);
+                            let pitch = pitch_at(ay);
                             if let Some(chord) = stamp() {
                                 let (len, vel) = (last_len().max(1), ui.peek().new_note_velocity);
                                 let mut new = Vec::new();
@@ -440,35 +505,62 @@ pub fn PianoRoll() -> Element {
                                 Drag::Lasso { ex0, ey0, cx0, cy0, .. } => {
                                     drag.set(Drag::Lasso { ex0, ey0, cx0, cy0, ex1: ex0 + (cc.x - cx0), ey1: ey0 + (cc.y - cy0) });
                                 }
+                                Drag::ShiftPending { idx, x0, y0 } => {
+                                    if (cc.x - x0).hypot(cc.y - y0) > 3.0 {
+                                        // Shift+drag: copy the selection (with this note) and drag the copies.
+                                        let sel = multi.peek().clone();
+                                        let group: Vec<usize> = if sel.contains(&idx) { sel } else { vec![idx] };
+                                        let mut new = Vec::new();
+                                        s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) {
+                                            let clip = pt.copy_notes(&group);
+                                            let at = group.iter().filter_map(|&i| pt.notes.get(i).map(|n| n.start)).min().unwrap_or(0);
+                                            new = pt.paste_notes(&clip, at, ch_id);
+                                        });
+                                        multi.set(new.clone());
+                                        start_group_drag(new, x0, y0);
+                                    }
+                                }
                                 Drag::None => {}
                             }
                         },
                         onmouseup: move |_| {
-                            if let Drag::Lasso { ex0, ey0, ex1, ey1, .. } = drag() {
-                                let (t0, t1) = ((ex0.min(ex1) / px).max(0.0) as u32, (ex0.max(ex1) / px).max(0.0) as u32 + 1);
-                                let (hi, lo) = (pitch_at(ey0.min(ey1)), pitch_at(ey0.max(ey1)));
-                                let sel = s.project.peek().pattern(pat_id).map(|pt| pt.notes_in_rect(ch_id, t0, t1, lo, hi)).unwrap_or_default();
-                                selected.set(sel.first().copied());
-                                multi.set(sel);
-                            }
-                            if let Drag::Resize { idx, .. } | Drag::Move { idx, .. } = drag() {
-                                if let Some(n) = s.project.peek().pattern(pat_id).and_then(|p| p.notes.get(idx)) {
-                                    last_len.set(n.length);
+                            match drag() {
+                                Drag::Lasso { ex0, ey0, ex1, ey1, .. } => {
+                                    let (t0, t1) = ((ex0.min(ex1) / px).max(0.0) as u32, (ex0.max(ex1) / px).max(0.0) as u32 + 1);
+                                    let (hi, lo) = (pitch_at(ey0.min(ey1)), pitch_at(ey0.max(ey1)));
+                                    let sel = s.project.peek().pattern(pat_id).map(|pt| pt.notes_in_rect(ch_id, t0, t1, lo, hi)).unwrap_or_default();
+                                    selected.set(sel.first().copied());
+                                    multi.set(sel);
                                 }
+                                Drag::ShiftPending { idx, .. } => {
+                                    // Shift+click without moving: add / remove the note.
+                                    let next = crate::viewport::click_select(&multi.peek(), idx, true, false);
+                                    multi.set(next);
+                                }
+                                Drag::Resize { idx, .. } | Drag::Move { idx, .. } => {
+                                    if let Some(n) = s.project.peek().pattern(pat_id).and_then(|p| p.notes.get(idx)) {
+                                        last_len.set(n.length);
+                                    }
+                                }
+                                _ => {}
                             }
                             drag.set(Drag::None);
                         },
                         onmouseleave: move |_| drag.set(Drag::None),
                         oncontextmenu: move |e: MouseEvent| e.prevent_default(),
+                        for (gt, gx, gcol) in grid_cols.iter().copied() {
+                            div { key: "g-{gt}", class: "pointer-events-none absolute top-0 h-full w-px", style: "left: {gx}px; background: {gcol};" }
+                        }
                         if let Some(sc) = scale() {
-                            for r in 0..rows() {
+                            for r in row0..row1.min(rows()) {
                                 {
                                     let pitch = PITCH_MAX - r as u8;
+                                    let top = r as f64 * ROW_H - y_off;
                                     rsx! {
                                         if !sc.contains(pitch, scale_root()) {
-                                            div { key: "scale-{pitch}", class: "pointer-events-none absolute left-0 right-0 bg-black/35", style: "top: {r as f64 * ROW_H}px; height: {ROW_H}px;" }
+                                            div { key: "scale-{pitch}", class: "pointer-events-none absolute left-0 right-0 bg-black/35", style: "top: {top}px; height: {ROW_H}px;" }
                                         } else if (pitch as i32 - scale_root() as i32).rem_euclid(12) == 0 {
-                                            div { key: "scale-{pitch}", class: "pointer-events-none absolute left-0 right-0 bg-primary/10", style: "top: {r as f64 * ROW_H}px; height: {ROW_H}px;" }
+                                            div { key: "scale-{pitch}", class: "pointer-events-none absolute left-0 right-0 bg-primary/10", style: "top: {top}px; height: {ROW_H}px;" }
                                         }
                                     }
                                 }
@@ -478,14 +570,13 @@ pub fn PianoRoll() -> Element {
                             div {
                                 key: "ghost-{gi}",
                                 class: "pointer-events-none absolute rounded-[3px] border border-white/20 bg-white/15",
-                                style: "left: {g.start as f64 * px}px; top: {(PITCH_MAX - g.pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H + 1.0}px; width: {(g.length as f64 * px).max(3.0)}px; height: {ROW_H - 2.0}px;",
+                                style: "left: {vx(g.start as f64)}px; top: {(PITCH_MAX - g.pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H - y_off + 1.0}px; width: {(g.length as f64 * px).max(3.0)}px; height: {ROW_H - 2.0}px;",
                             }
                         }
-                        for (idx, n) in notes.clone() {
+                        for (idx, n) in visible.clone() {
                             {
-                                let left = n.start as f64 * px;
-                                let w = (n.length as f64 * px).max(3.0);
-                                let top = (PITCH_MAX - n.pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H;
+                                let (left, w, _) = super::playlist::clamp_span(vx(n.start as f64), (n.length as f64 * px).max(3.0), vw);
+                                let top = (PITCH_MAX - n.pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H - y_off;
                                 let is_sel = multi.read().contains(&idx) || selected() == Some(idx);
                                 let alpha = 0.35 + 0.65 * n.velocity;
                                 let hue_style = if n.color > 0 { format!(" background-color: oklch(0.72 0.15 {});", n.color as u32 * 22 + 20) } else { String::new() };
@@ -498,6 +589,7 @@ pub fn PianoRoll() -> Element {
                                         style: "left: {left}px; top: {top + 1.0}px; width: {w}px; height: {ROW_H - 2.0}px; opacity: {alpha};{hue_style}{slide_style}{muted_style}",
                                         title: "{note_name(n.pitch)} vel {(n.velocity * 100.0).round()}%",
                                         onmousedown: move |e: MouseEvent| {
+                                            if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; }
                                             e.stop_propagation();
                                             if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
                                                 delete_note(idx);
@@ -507,26 +599,20 @@ pub fn PianoRoll() -> Element {
                                             let m = e.modifiers();
                                             if m.ctrl() || m.meta() {
                                                 // Ctrl+click: add to / remove from the selection.
-                                                let mut v = multi.peek().clone();
-                                                if let Some(pos) = v.iter().position(|&i| i == idx) { v.remove(pos); } else { v.push(idx); }
-                                                multi.set(v);
+                                                let next = crate::viewport::click_select(&multi.peek(), idx, false, true);
+                                                multi.set(next);
                                                 selected.set(Some(idx));
+                                                return;
+                                            }
+                                            selected.set(Some(idx));
+                                            if m.shift() {
+                                                // Shift: click toggles, drag copies (decided on the first move).
+                                                drag.set(Drag::ShiftPending { idx, x0: cc.x, y0: cc.y });
                                                 return;
                                             }
                                             let in_sel = multi.peek().contains(&idx);
                                             let group: Vec<usize> = if in_sel { multi.peek().clone() } else { vec![idx] };
-                                            selected.set(Some(idx));
-                                            if m.shift() {
-                                                // Shift+drag: copy the selection and drag the copies.
-                                                let mut new = Vec::new();
-                                                s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) {
-                                                    let clip = pt.copy_notes(&group);
-                                                    let at = group.iter().filter_map(|&i| pt.notes.get(i).map(|n| n.start)).min().unwrap_or(0);
-                                                    new = pt.paste_notes(&clip, at, ch_id);
-                                                });
-                                                multi.set(new.clone());
-                                                start_group_drag(new, cc.x, cc.y);
-                                            } else if group.len() > 1 {
+                                            if group.len() > 1 {
                                                 start_group_drag(group, cc.x, cc.y);
                                             } else {
                                                 multi.set(vec![idx]);
@@ -539,6 +625,7 @@ pub fn PianoRoll() -> Element {
                                         div {
                                             class: "absolute right-0 top-0 h-full w-1.5 cursor-ew-resize bg-white/30",
                                             onmousedown: move |e: MouseEvent| {
+                                                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; }
                                                 e.stop_propagation();
                                                 selected.set(Some(idx));
                                                 drag.set(Drag::Resize { idx, x0: e.client_coordinates().x, len0: n.length });
@@ -552,26 +639,28 @@ pub fn PianoRoll() -> Element {
                             div { class: "pointer-events-none absolute border border-primary bg-primary/15", style: "left: {x}px; top: {y}px; width: {w}px; height: {h}px;" }
                         }
                         for (mi, m) in markers.iter().enumerate() {
-                            div { key: "ml-{mi}", class: "pointer-events-none absolute top-0 h-full border-l border-dashed border-accent/50", style: "left: {m.tick as f64 * px}px" }
+                            div { key: "ml-{mi}", class: "pointer-events-none absolute top-0 h-full border-l border-dashed border-accent/50", style: "left: {vx(m.tick as f64)}px" }
                         }
                         // pattern end marker
-                        div { class: "pointer-events-none absolute top-0 h-full bg-black/40",
-                            style: "left: {pat_bars as f64 * TICKS_PER_BAR as f64 * px}px; width: {TICKS_PER_BAR as f64 * px}px" }
+                        {
+                            let (l, w, _) = super::playlist::clamp_span(vx((pat_bars * TICKS_PER_BAR) as f64), TICKS_PER_BAR as f64 * px, vw);
+                            rsx! { div { class: "pointer-events-none absolute top-0 h-full bg-black/40", style: "left: {l}px; width: {w}px" } }
+                        }
                         if let Some(x) = playhead {
                             div { class: "pointer-events-none absolute top-0 h-full w-px bg-accent", style: "left: {x}px" }
                         }
                     }
                 }
-                // Event editor lane (sticky at the bottom, scrolls horizontally with the grid).
+                // Event editor lane (shares the grid's horizontal view).
                 {
                     let l = lane();
                     let ctrl_pts: Vec<(usize, u32, f32)> = match l {
                         Lane::Ctrl(param) => s.project.read().pattern(pat_id).map(|pt| pt.ctrl.iter().enumerate().filter(|(_, c)| c.channel == ch_id && c.param == param).map(|(i, c)| (i, c.tick, c.value)).collect()).unwrap_or_default(),
                         _ => Vec::new(),
                     };
-                    let curve: String = ctrl_pts.iter().map(|(_, t, v)| format!("{:.1},{:.1}", *t as f64 * px, (1.0 - *v as f64) * LANE_H)).collect::<Vec<_>>().join(" ");
+                    let curve: String = ctrl_pts.iter().map(|(_, t, v)| format!("{:.1},{:.1}", vx(*t as f64), (1.0 - *v as f64) * LANE_H)).collect::<Vec<_>>().join(" ");
                     let mut set_from = move |x: f64, y: f64, drag_existing: bool| {
-                        let tick = (x / px).max(0.0) as u32;
+                        let tick = ((x + x_off) / px).max(0.0) as u32;
                         let v = (1.0 - y / LANE_H).clamp(0.0, 1.0) as f32;
                         match lane() {
                             Lane::Ctrl(param) => {
@@ -594,15 +683,16 @@ pub fn PianoRoll() -> Element {
                         }
                     };
                     rsx! {
-                        div { class: "sticky bottom-0 z-30 flex border-t bg-card/95", style: "width: {width + 56.0}px; height: {LANE_H}px;",
-                            div { class: "sticky left-0 z-10 flex w-14 shrink-0 items-center justify-center border-r bg-card text-[10px] text-muted-foreground", "{l.label()}" }
-                            div { class: "relative", style: "width: {width}px; height: {LANE_H}px;",
+                        div { class: "flex shrink-0 border-t bg-card/95", style: "height: {LANE_H}px;",
+                            div { class: "flex w-14 shrink-0 items-center justify-center border-r bg-card text-[10px] text-muted-foreground", "{l.label()}" }
+                            div { class: "relative flex-1 overflow-hidden", style: "height: {LANE_H}px;",
                                 oncontextmenu: move |e: MouseEvent| e.prevent_default(),
                                 onmousedown: move |e: MouseEvent| {
+                                    if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; }
                                     let c = e.element_coordinates();
                                     if let Lane::Ctrl(_) = lane() {
                                         // Grab the nearest point (within 8 px) or add one; right-click deletes.
-                                        let near = ctrl_pts.iter().map(|(i, t, v)| (*i, ((*t as f64 * px - c.x).powi(2) + ((1.0 - *v as f64) * LANE_H - c.y).powi(2)).sqrt())).min_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, d)| *d < 8.0).map(|(i, _)| i);
+                                        let near = ctrl_pts.iter().map(|(i, t, v)| (*i, ((vx(*t as f64) - c.x).powi(2) + ((1.0 - *v as f64) * LANE_H - c.y).powi(2)).sqrt())).min_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, d)| *d < 8.0).map(|(i, _)| i);
                                         if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
                                             if let Some(i) = near { s.edit(|p| if let Some(pt) = p.pattern_mut(pat_id) { if i < pt.ctrl.len() { pt.ctrl.remove(i); } }); }
                                             return;
@@ -627,19 +717,19 @@ pub fn PianoRoll() -> Element {
                                     div { class: "pointer-events-none absolute left-0 right-0 h-px bg-foreground/20", style: "top: {LANE_H / 2.0}px" }
                                 }
                                 if let Lane::Ctrl(_) = l {
-                                    svg { class: "pointer-events-none absolute inset-0", width: "{width}", height: "{LANE_H}",
+                                    svg { class: "pointer-events-none absolute inset-0", width: "{vw}", height: "{LANE_H}",
                                         polyline { points: "{curve}", fill: "none", stroke: "rgb(250,204,21)", stroke_width: "1.5" }
                                         for (k, (_, t, v)) in ctrl_pts.iter().enumerate() {
-                                            circle { key: "{k}", cx: "{*t as f64 * px}", cy: "{(1.0 - *v as f64) * LANE_H}", r: "3", fill: "white" }
+                                            circle { key: "{k}", cx: "{vx(*t as f64)}", cy: "{(1.0 - *v as f64) * LANE_H}", r: "3", fill: "white" }
                                         }
                                     }
                                 } else {
-                                    for (idx, n) in notes.clone() {
+                                    for (idx, n) in visible.clone() {
                                         {
                                             let v = match l { Lane::Velocity => n.velocity as f64, Lane::Pan => (n.pan as f64 + 1.0) / 2.0, _ => n.release as f64 };
                                             let (top, h) = if l == Lane::Pan { if v >= 0.5 { ((1.0 - v) * LANE_H, (v - 0.5) * LANE_H) } else { (LANE_H / 2.0, (0.5 - v) * LANE_H) } } else { ((1.0 - v) * LANE_H, v * LANE_H) };
                                             rsx! {
-                                                div { key: "ev-{idx}", class: "pointer-events-none absolute w-1 rounded-t bg-primary", style: "left: {n.start as f64 * px}px; top: {top}px; height: {h.max(1.0)}px;" }
+                                                div { key: "ev-{idx}", class: "pointer-events-none absolute w-1 rounded-t bg-primary", style: "left: {vx(n.start as f64)}px; top: {top}px; height: {h.max(1.0)}px;" }
                                             }
                                         }
                                     }

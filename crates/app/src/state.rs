@@ -38,6 +38,8 @@ pub struct UiState {
     pub snap: u32,
     pub new_note_velocity: f32,
     pub selected_clip: Option<usize>,
+    /// Selected pattern clips (indices into `playlist.clips`), for multi-selection and the clipboard.
+    pub selected_clips: Vec<usize>,
     /// Record control moves as automation while playing in song mode.
     pub rec_automation: bool,
     /// Channel rack display filter group.
@@ -53,8 +55,8 @@ pub struct UiState {
     pub dirty: bool,
     /// Selected audio items (playlist).
     pub selected_items: Vec<beatloom_core::ItemId>,
-    /// Copied audio items (start times relative to the first).
-    pub item_clipboard: Vec<beatloom_core::AudioItem>,
+    /// Playlist clipboard: deep copies of audio items and pattern clips.
+    pub item_clipboard: beatloom_core::clipboard::ItemClipboard,
     /// Edit cursor in ticks (recording start, split, paste). Ctrl+click the ruler to set it.
     pub cursor: u32,
 }
@@ -70,6 +72,7 @@ impl Default for UiState {
             snap: 24,
             new_note_velocity: 0.8,
             selected_clip: None,
+            selected_clips: Vec::new(),
             import_status: None,
             playlist_snap: beatloom_core::time::TICKS_PER_16TH,
             note_clipboard: Vec::new(),
@@ -79,7 +82,7 @@ impl Default for UiState {
             project_path: None,
             dirty: false,
             selected_items: Vec::new(),
-            item_clipboard: Vec::new(),
+            item_clipboard: Default::default(),
             cursor: 0,
         }
     }
@@ -186,6 +189,12 @@ pub struct Studio {
     pub peaks: Signal<crate::peaks::PeakCache>,
     /// Browser → playlist / rack drag state machine.
     pub dnd: Signal<crate::dnd::DndState>,
+    /// Playlist and piano-roll viewports (zoom / scroll state model).
+    pub nav_pl: Signal<crate::viewport::NavState>,
+    pub nav_pr: Signal<crate::viewport::NavState>,
+    /// Piano-roll note selection (indices into the pattern's notes) and its paste position (ticks).
+    pub note_sel: Signal<Vec<usize>>,
+    pub note_cursor: Signal<u32>,
 }
 
 /// Undo points kept in memory.
@@ -230,6 +239,19 @@ impl Studio {
         let label = edit_label(std::panic::Location::caller());
         let before = self.project.peek().clone();
         self.history.write().push(&label, before, now_ms());
+        f(&mut self.project.write());
+        if !self.ui.peek().dirty {
+            self.ui.write().dirty = true;
+        }
+    }
+
+    /// Like [`Self::edit`], but always a separate undo step (no coalescing with the previous
+    /// edit): clipboard operations, deletes. `label` names it in the history list.
+    pub fn edit_step(mut self, label: &str, f: impl FnOnce(&mut Project)) {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let before = self.project.peek().clone();
+        self.history.write().push(&format!("{label} ({n})"), before, now_ms());
         f(&mut self.project.write());
         if !self.ui.peek().dirty {
             self.ui.write().dirty = true;

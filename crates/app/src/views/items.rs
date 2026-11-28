@@ -53,6 +53,10 @@ pub struct DragCtx {
     pub px_per_tick: f64,
     pub snap: u32,
     pub track_h: f64,
+    /// Viewport offsets (absolute lane px hidden at the left / top) and width.
+    pub x_off: f64,
+    pub y_off: f64,
+    pub vw: f64,
 }
 
 /// Nearest grid line (the snap used by item moves and Browser drops).
@@ -122,15 +126,18 @@ pub fn gain_label(db: f32) -> String {
 }
 
 /// SVG path for the waveform of `it` (`w`×`h` px), from cached peaks; empty when unavailable.
-fn waveform_path(it: &AudioItem, peaks: &beatloom_core::peaks::Peaks, w: f64, h: f64, px_per_sec: f64) -> String {
-    let cols = ((w / 2.0).ceil() as usize).clamp(1, 4000);
+/// Waveform columns for the item-local x range `[x_from, x_to)` only (what is on screen), drawn at
+/// `x + shift` so the path stays in small viewport coordinates.
+fn waveform_path(it: &AudioItem, peaks: &beatloom_core::peaks::Peaks, x_from: f64, x_to: f64, shift: f64, h: f64, px_per_sec: f64) -> String {
+    let x_from = (x_from.max(0.0) / 2.0).floor() * 2.0;
+    let cols = (((x_to - x_from) / 2.0).ceil() as usize).clamp(1, 4000);
     let gain = beatloom_core::items::db_to_gain(it.gain_db).min(4.0) as f64;
     let mid = h / 2.0;
     let span = to_secs(it.span).max(1e-6);
     let mut top = Vec::with_capacity(cols);
     let mut bot = Vec::with_capacity(cols);
     for c in 0..cols {
-        let x = c as f64 * 2.0;
+        let x = x_from + c as f64 * 2.0;
         let rel = x / px_per_sec * it.rate;
         let rel1 = (x + 2.0) / px_per_sec * it.rate;
         let (a, b) = if it.loop_source {
@@ -141,8 +148,8 @@ fn waveform_path(it: &AudioItem, peaks: &beatloom_core::peaks::Peaks, w: f64, h:
         };
         let off = to_secs(it.offset);
         let (lo, hi) = peaks.range(off + a, off + b).unwrap_or((0.0, 0.0));
-        top.push((x, mid - (hi as f64 * gain).clamp(-1.0, 1.0) * mid));
-        bot.push((x, mid - (lo as f64 * gain).clamp(-1.0, 1.0) * mid));
+        top.push((x + shift, mid - (hi as f64 * gain).clamp(-1.0, 1.0) * mid));
+        bot.push((x + shift, mid - (lo as f64 * gain).clamp(-1.0, 1.0) * mid));
     }
     let mut d = String::with_capacity(cols * 24);
     for (i, (x, y)) in top.iter().enumerate() {
@@ -178,13 +185,19 @@ fn fade_path(shape: FadeShape, len_px: f64, w: f64, h: f64, fade_in: bool) -> St
 #[allow(clippy::too_many_arguments)]
 pub fn item_block(it: AudioItem, name: String, missing: bool, peaks: Option<std::sync::Arc<beatloom_core::peaks::Peaks>>, selected: bool, audible: bool, ctx: DragCtx, bpm: f64, mut drag: Signal<Option<ItemDrag>>) -> Element {
     let s = studio();
-    let left = flicks_to_ticks(it.start_time, bpm) * ctx.px_per_tick;
-    let w = (flicks_to_ticks(it.length, bpm) * ctx.px_per_tick).max(3.0);
+    // Full item rectangle in viewport px, then clamped to the viewport (`inner` = how far the
+    // item's own x = 0 lies left of the drawn element; content is drawn at local x + inner).
+    let full_left = flicks_to_ticks(it.start_time, bpm) * ctx.px_per_tick - ctx.x_off;
+    let full_w = (flicks_to_ticks(it.length, bpm) * ctx.px_per_tick).max(3.0);
+    let (left, vis_w, inner) = super::playlist::clamp_span(full_left, full_w, ctx.vw);
+    let w = full_w;
     let h = ctx.track_h - 4.0;
-    let top = it.track as f64 * ctx.track_h + 2.0;
+    let top = it.track as f64 * ctx.track_h - ctx.y_off + 2.0;
     let px_per_sec = ctx.px_per_tick * bpm * beatloom_core::time::PPQ as f64 / 60.0;
     let wave_h = h - 10.0;
-    let wave = if missing || w < 4.0 { String::new() } else { peaks.as_ref().map(|p| waveform_path(&it, p, w, wave_h, px_per_sec)).unwrap_or_default() };
+    let wave = if missing || w < 4.0 { String::new() } else { peaks.as_ref().map(|p| waveform_path(&it, p, -inner, -inner + vis_w, inner, wave_h, px_per_sec)).unwrap_or_default() };
+    let show_left = inner > -EDGE_PX;
+    let show_right = inner + w < vis_w + EDGE_PX;
     let (fi, fo) = it.effective_fades();
     let (fi_px, fo_px) = (to_secs(fi) * px_per_sec, to_secs(fo) * px_per_sec);
     let fin_path = fade_path(it.fade_in_shape, fi_px, w, h, true);
@@ -213,29 +226,29 @@ pub fn item_block(it: AudioItem, name: String, missing: bool, peaks: Option<std:
         let m = e.modifiers();
         let mut ui = s.ui;
         let mut u = ui.write();
-        if m.shift() || m.ctrl() || m.meta() {
-            if let Some(pos) = u.selected_items.iter().position(|x| *x == id) {
-                u.selected_items.remove(pos);
-            } else {
-                u.selected_items.push(id);
-            }
-        } else if !u.selected_items.contains(&id) {
-            u.selected_items = vec![id];
+        let next = crate::viewport::click_select(&u.selected_items, id, m.shift(), m.ctrl() || m.meta());
+        // A plain click on an item outside the clip selection starts a fresh selection.
+        if !(m.shift() || m.ctrl() || m.meta() || u.selected_items.contains(&id)) {
+            u.selected_clips.clear();
+            u.selected_clip = None;
         }
+        u.selected_items = next;
     };
     rsx! {
         div {
             key: "item-{id}",
             class: "absolute overflow-hidden rounded-md text-[10px] text-foreground",
-            style: "left: {left}px; top: {top}px; width: {w}px; height: {h}px; background: {bg}; border: {border};{dim}",
+            style: "left: {left}px; top: {top}px; width: {vis_w}px; height: {h}px; background: {bg}; border: {border};{dim}",
             title: "{title}",
             oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
             onmousedown: move |e: MouseEvent| {
+                // Middle button: let the editor pan.
+                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; }
                 e.stop_propagation();
                 if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
                     let mut ids = s.ui.peek().selected_items.clone();
                     if !ids.contains(&id) { ids = vec![id]; }
-                    s.edit(|p| p.delete_items(&ids));
+                    s.edit_step("Delete items", |p| p.delete_items(&ids));
                     let mut ui = s.ui;
                     ui.write().selected_items.retain(|x| !ids.contains(x));
                     return;
@@ -243,23 +256,25 @@ pub fn item_block(it: AudioItem, name: String, missing: bool, peaks: Option<std:
                 select_on_press(&e);
                 start(DragKind::Move, &e);
             },
-            svg { class: "pointer-events-none absolute left-0", style: "top: 10px;", width: "{w}", height: "{wave_h}",
+            svg { class: "pointer-events-none absolute left-0", style: "top: 10px;", width: "{vis_w}", height: "{wave_h}",
                 if !wave.is_empty() { path { d: "{wave}", fill: "rgba(186,230,253,0.85)" } }
-                line { x1: "0", y1: "{wave_h / 2.0}", x2: "{w}", y2: "{wave_h / 2.0}", stroke: "rgba(255,255,255,0.15)", stroke_width: "1" }
+                line { x1: "0", y1: "{wave_h / 2.0}", x2: "{vis_w}", y2: "{wave_h / 2.0}", stroke: "rgba(255,255,255,0.15)", stroke_width: "1" }
             }
-            svg { class: "pointer-events-none absolute left-0 top-0", width: "{w}", height: "{h}",
-                if !fin_path.is_empty() { path { d: "{fin_path}", fill: "rgba(0,0,0,0.45)" } }
-                if !fout_path.is_empty() { path { d: "{fout_path}", fill: "rgba(0,0,0,0.45)" } }
-                for (k, x) in loop_marks.iter().enumerate() {
-                    line { key: "{k}", x1: "{x}", y1: "0", x2: "{x}", y2: "{h}", stroke: "rgba(255,255,255,0.35)", stroke_dasharray: "2 2" }
+            svg { class: "pointer-events-none absolute left-0 top-0", width: "{vis_w}", height: "{h}",
+                g { transform: "translate({inner},0)",
+                    if !fin_path.is_empty() { path { d: "{fin_path}", fill: "rgba(0,0,0,0.45)" } }
+                    if !fout_path.is_empty() { path { d: "{fout_path}", fill: "rgba(0,0,0,0.45)" } }
+                    for (k, x) in loop_marks.iter().enumerate() {
+                        line { key: "{k}", x1: "{x}", y1: "0", x2: "{x}", y2: "{h}", stroke: "rgba(255,255,255,0.35)", stroke_dasharray: "2 2" }
+                    }
                 }
             }
-            span { class: "pointer-events-none absolute left-0 top-0 truncate px-1 font-medium", style: "max-width: {(w - 40.0).max(0.0)}px;",
+            span { class: "pointer-events-none absolute top-0 truncate px-1 font-medium", style: "left: {inner.max(0.0)}px; max-width: {(vis_w - 40.0).max(0.0)}px;",
                 if it.loop_source { "⟳ " } "{name}"
                 if missing { " · missing" }
             }
             // Gain handle: drag up / down.
-            if w > 60.0 {
+            if vis_w > 60.0 {
                 span { class: "absolute top-0 rounded bg-black/40 px-1 font-mono text-[9px]",
                     style: "right: {FADE_HANDLE + 2.0}px; cursor: ns-resize;",
                     title: "Item gain — drag up/down (Shift: fine), or type it in the toolbar",
@@ -268,15 +283,19 @@ pub fn item_block(it: AudioItem, name: String, missing: bool, peaks: Option<std:
                 }
             }
             // Trim edges (below the fade handles).
-            div { class: "absolute left-0 cursor-ew-resize", style: "background: rgba(255,255,255,0.12); top: {FADE_HANDLE}px; bottom: 0; width: {EDGE_PX}px;",
-                title: "Trim the start (the audio stays in place)",
-                onmousedown: move |e: MouseEvent| { e.stop_propagation(); select_on_press(&e); start(DragKind::TrimLeft, &e); } }
-            div { class: "absolute right-0 cursor-ew-resize", style: "background: rgba(255,255,255,0.12); top: {FADE_HANDLE}px; bottom: 0; width: {EDGE_PX}px;",
-                title: if it.loop_source { "Trim / extend the end (the loop repeats)" } else { "Trim the end" },
-                onmousedown: move |e: MouseEvent| { e.stop_propagation(); select_on_press(&e); start(DragKind::TrimRight, &e); } }
+            if show_left {
+                div { class: "absolute cursor-ew-resize", style: "background: rgba(255,255,255,0.12); left: {inner.max(0.0)}px; top: {FADE_HANDLE}px; bottom: 0; width: {EDGE_PX}px;",
+                    title: "Trim the start (the audio stays in place)",
+                    onmousedown: move |e: MouseEvent| { if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; } e.stop_propagation(); select_on_press(&e); start(DragKind::TrimLeft, &e); } }
+            }
+            if show_right {
+                div { class: "absolute right-0 cursor-ew-resize", style: "background: rgba(255,255,255,0.12); top: {FADE_HANDLE}px; bottom: 0; width: {EDGE_PX}px;",
+                    title: if it.loop_source { "Trim / extend the end (the loop repeats)" } else { "Trim the end" },
+                    onmousedown: move |e: MouseEvent| { if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) { return; } e.stop_propagation(); select_on_press(&e); start(DragKind::TrimRight, &e); } }
+            }
             // Fade handles at the top corners (where the fade ends).
             div { class: "absolute top-0 rounded border border-black/40",
-                style: "background: rgba(255,255,255,0.7); cursor: pointer; left: {(fi_px - FADE_HANDLE / 2.0).clamp(0.0, (w - FADE_HANDLE).max(0.0))}px; width: {FADE_HANDLE}px; height: {FADE_HANDLE}px;",
+                style: "background: rgba(255,255,255,0.7); cursor: pointer; left: {inner + (fi_px - FADE_HANDLE / 2.0).clamp(0.0, (w - FADE_HANDLE).max(0.0))}px; width: {FADE_HANDLE}px; height: {FADE_HANDLE}px;",
                 title: "Fade in: drag · Ctrl+click: {it.fade_in_shape.label()} → other shape",
                 onmousedown: move |e: MouseEvent| {
                     e.stop_propagation();
@@ -288,7 +307,7 @@ pub fn item_block(it: AudioItem, name: String, missing: bool, peaks: Option<std:
                     start(DragKind::FadeIn, &e);
                 } }
             div { class: "absolute top-0 rounded border border-black/40",
-                style: "background: rgba(255,255,255,0.7); cursor: pointer; left: {(w - fo_px - FADE_HANDLE / 2.0).clamp(0.0, (w - FADE_HANDLE).max(0.0))}px; width: {FADE_HANDLE}px; height: {FADE_HANDLE}px;",
+                style: "background: rgba(255,255,255,0.7); cursor: pointer; left: {inner + (w - fo_px - FADE_HANDLE / 2.0).clamp(0.0, (w - FADE_HANDLE).max(0.0))}px; width: {FADE_HANDLE}px; height: {FADE_HANDLE}px;",
                 title: "Fade out: drag · Ctrl+click: {it.fade_out_shape.label()} → other shape",
                 onmousedown: move |e: MouseEvent| {
                     e.stop_propagation();
@@ -326,16 +345,36 @@ fn split_targets(s: Studio, at: u64) -> Vec<ItemId> {
     s.project.peek().playlist.items.iter().filter(|i| i.start_time < at && at < i.end_time()).map(|i| i.id).collect()
 }
 
+/// S: split at the edit cursor — the selected items (or every item under the cursor when nothing
+/// is selected) and the selected pattern clips (FL "Slice"). One undo step.
 pub fn split_at_cursor(s: Studio) {
-    let at = { let bpm = s.project.peek().bpm; ticks_to_flicks(s.ui.peek().cursor as f64, bpm) };
+    let cursor = s.ui.peek().cursor;
+    let at = { let bpm = s.project.peek().bpm; ticks_to_flicks(cursor as f64, bpm) };
     let ids = split_targets(s, at);
-    let inside = { let p = s.project.peek(); ids.iter().any(|id| p.item(*id).is_some_and(|i| i.start_time < at && at < i.end_time())) };
-    if !inside {
-        s.notify("Put the edit cursor (Ctrl+click the ruler) inside an item to split it", true);
+    let (_, clips) = crate::commands::playlist_selection(s);
+    let (items_inside, clips_inside) = {
+        let p = s.project.peek();
+        let i = ids.iter().any(|id| p.item(*id).is_some_and(|i| i.start_time < at && at < i.end_time()));
+        let c: Vec<usize> = clips
+            .iter()
+            .copied()
+            .filter(|&ci| p.playlist.clips.get(ci).and_then(|c| p.pattern(c.pattern).map(|pt| (c, pt.bars()))).is_some_and(|(c, b)| c.start_tick() < cursor && cursor < c.start_tick() + c.len_ticks(b)))
+            .collect();
+        (i, c)
+    };
+    if !items_inside && clips_inside.is_empty() {
+        s.notify("Put the edit cursor (Ctrl+click the ruler) inside an item or a selected clip to split it", true);
         return;
     }
     let mut out = Vec::new();
-    s.edit(|p| out = p.split_items_at(&ids, &[at]));
+    s.edit_step("Split", |p| {
+        if items_inside {
+            out = p.split_items_at(&ids, &[at]);
+        }
+        for ci in clips_inside {
+            p.playlist_slice_clip(ci, cursor);
+        }
+    });
     let mut ui = s.ui;
     ui.write().selected_items = out;
 }
@@ -355,57 +394,6 @@ pub fn split_at_grid(s: Studio) {
     };
     let mut out = Vec::new();
     s.edit(|p| out = p.split_items_at(&ids, &cuts));
-    let mut ui = s.ui;
-    ui.write().selected_items = out;
-}
-
-pub fn duplicate(s: Studio) {
-    let ids = live_selection(s);
-    if ids.is_empty() {
-        return;
-    }
-    let grid = { let p = s.project.peek(); ticks_to_flicks(s.ui.peek().playlist_snap.max(1) as f64, p.bpm) };
-    let mut out = Vec::new();
-    s.edit(|p| out = p.duplicate_items(&ids, grid));
-    let mut ui = s.ui;
-    ui.write().selected_items = out;
-}
-
-pub fn delete_selected(s: Studio) {
-    let ids = live_selection(s);
-    if ids.is_empty() {
-        return;
-    }
-    s.edit(|p| p.delete_items(&ids));
-    let mut ui = s.ui;
-    ui.write().selected_items.clear();
-}
-
-pub fn copy(s: Studio) {
-    let ids = live_selection(s);
-    if ids.is_empty() {
-        return;
-    }
-    let clip = s.project.peek().copy_items(&ids);
-    let n = clip.len();
-    let mut ui = s.ui;
-    ui.write().item_clipboard = clip;
-    s.notify(format!("Copied {n} item{}", if n == 1 { "" } else { "s" }), false);
-}
-
-/// Paste at the edit cursor, on the track of the first selected item (else track 1).
-pub fn paste(s: Studio) {
-    let clip = s.ui.peek().item_clipboard.clone();
-    if clip.is_empty() {
-        return;
-    }
-    let (at, track) = {
-        let p = s.project.peek();
-        let track = live_selection(s).first().and_then(|id| p.item(*id)).map(|i| i.track).unwrap_or(0);
-        (ticks_to_flicks(s.ui.peek().cursor as f64, p.bpm), track)
-    };
-    let mut out = Vec::new();
-    s.edit(|p| out = p.paste_items(&clip, at, track));
     let mut ui = s.ui;
     ui.write().selected_items = out;
 }
@@ -434,27 +422,6 @@ pub fn normalize_selected(s: Studio) {
     }
 }
 
-/// Playlist keyboard shortcuts for items. Returns true when the key was handled.
-pub fn handle_key(s: Studio, e: &KeyboardEvent) -> bool {
-    let m = e.modifiers();
-    let ctrl = m.ctrl() || m.meta();
-    match e.key() {
-        Key::Character(c) if !ctrl && c.eq_ignore_ascii_case("s") => split_at_cursor(s),
-        Key::Character(c) if !ctrl && c.eq_ignore_ascii_case("g") => split_at_grid(s),
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("d") => duplicate(s),
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("c") => copy(s),
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("v") => paste(s),
-        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("a") => {
-            let all: Vec<ItemId> = s.project.peek().playlist.items.iter().map(|i| i.id).collect();
-            let mut ui = s.ui;
-            ui.write().selected_items = all;
-        }
-        Key::Delete | Key::Backspace if !live_selection(s).is_empty() => delete_selected(s),
-        _ => return false,
-    }
-    true
-}
-
 /// Toolbar for the selected items: numeric gain / fades / rate, shapes, loop, and actions.
 #[component]
 pub fn ItemToolbar() -> Element {
@@ -473,7 +440,6 @@ pub fn ItemToolbar() -> Element {
     let ms = |t: u64| format!("{:.0}", to_secs(t) * 1000.0);
     let ids_g = ids.clone();
     let ids_l = ids.clone();
-    let ids_r = ids.clone();
     rsx! {
         div { class: "flex items-center gap-1.5 rounded-md border px-2 py-0.5",
             span { class: "truncate text-xs", style: "max-width: 8rem;", title: "{name}", if n == 1 { "♪ {name}" } else { "{n} items" } }
@@ -513,9 +479,10 @@ pub fn ItemToolbar() -> Element {
             Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Normalize the peak to −0.1 dBFS (sets the gain)", onclick: move |_| normalize_selected(s), "Normalize" }
             Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Split at the edit cursor (S)", onclick: move |_| split_at_cursor(s), "Split" }
             Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Split at every grid line (G)", onclick: move |_| split_at_grid(s), "Split grid" }
-            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Duplicate to the next grid slot (Ctrl+D)", onclick: move |_| duplicate(s), "Duplicate" }
-            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Copy (Ctrl+C); paste at the edit cursor with Ctrl+V", onclick: move |_| copy(s), "Copy" }
-            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Delete (Del)", onclick: move |_| { let _ = &ids_r; delete_selected(s) }, "Delete" }
+            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Duplicate right after the selection (Ctrl+D)", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::Duplicate); }, "Duplicate" }
+            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Copy (Ctrl+C); Ctrl+V pastes at the playhead / edit cursor", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::Copy); }, "Copy" }
+            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Cut (Ctrl+X)", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::Cut); }, "Cut" }
+            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Delete (Del)", onclick: move |_| { crate::commands::dispatch(s, crate::keys::Action::Delete); }, "Delete" }
         }
     }
 }
