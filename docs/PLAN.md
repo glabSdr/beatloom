@@ -86,3 +86,17 @@ app/
 - **R3 audio items**: import (drag & drop, Browser), peaks, playlist playback mixed with patterns.
 - **R4 editing**: select, move, snap, split, trim, fades, gain, loop, duplicate, with undo.
 - **R5**: normalize, tape-style rate, polish, README.
+
+## Distribution (website and releases)
+
+```
+site/                    static page (index.html, assets/site.css; tokens.css copied in at build)
+scripts/release/         release_lib.py (artifact matrix), build_site.py, manifest.py,
+                         verify_release.py, package-{deb,rpm,macos,windows}.sh, installer.nsi,
+                         publish.sh, deploy_site.sh, tests/
+.github/workflows/       site.yml (push to main → site), release.yml (tag v* → everything)
+```
+
+Milestones: W1 site skeleton · W2 packaging · W3 CI + S3 + atomic manifest · W4 downloads wired,
+build-from-source docs, README "Install" · W5 link-checker and contrast tests, docs. See `docs/release.md`.
+

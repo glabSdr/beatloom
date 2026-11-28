@@ -593,3 +593,14 @@ Manual checks (each platform):
 - EC-M9. Split a pattern clip in the middle of a bar and play: the music is unchanged across the cut. Move the right half: it starts mid-pattern.
 - EC-M10. At 125 % / 200 % display scaling, click the ruler: the cursor lands under the mouse pointer.
 
+## Distribution (2026-11-28)
+
+No gap row covered packaging or a website. Delivered and evidenced:
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Static site on the app's tokens (header, hero, features, open source, downloads, screenshots, build from source) | IMPLEMENTED / NEEDS-MANUAL-CHECK (visual) | `site_audit::*` (contrast, tokens only, no external code, anchors, weight, claims vs code); `test_release.SiteLinks` |
+| Downloads baked from the manifest; works without JS; rows = SHA256SUMS | IMPLEMENTED | `test_release.ManifestAndSite.test_site_rows_match_sha256sums_and_work_without_js`, `test_missing_manifest_falls_back_to_the_baked_version` |
+| deb / rpm / universal dmg / Windows installers | IMPLEMENTED (deb built and checked locally) / CI-ONLY (rpm, dmg, exe) / NEEDS-MANUAL-CHECK (install on real machines, REL-M1…M4) | `scripts/release/package-*.sh`, `installer.nsi` |
+| Tag-triggered release, gated publish, immutable versions, atomic latest.json, HTTP verification | IMPLEMENTED (logic tested) / CI-ONLY (end to end) | `test_release.Versions`, `Verify.*`, `release.yml` (`publish` needs every artifact job) |
+

@@ -7,6 +7,8 @@ mod dnd;
 mod commands;
 #[cfg(test)]
 mod design_audit;
+#[cfg(test)]
+mod site_audit;
 mod files;
 mod keys;
 mod peaks;

@@ -136,6 +136,32 @@ class ManifestAndSite(unittest.TestCase):
         self.assertNotIn("<img src=\"assets/screenshots", page, "no screenshots on disk: no images")
 
 
+class SiteLinks(unittest.TestCase):
+    """Link checker over the BUILT site: local references exist, release links are immutable paths."""
+
+    def test_every_local_reference_resolves(self):
+        out = tempfile.mkdtemp()
+        try:
+            r = build_site.build(out, None, None)
+            page = read(os.path.join(out, "index.html"))
+            refs = re.findall(r'(?:href|src)="([^"]+)"', page)
+            self.assertTrue(refs)
+            ids = set(re.findall(r'id="([^"]+)"', page))
+            for ref in refs:
+                if ref.startswith("#"):
+                    self.assertIn(ref[1:], ids, f"dangling anchor {ref}")
+                elif ref.startswith(("https://", "http://")):
+                    self.assertRegex(ref, r"^https://(github\.com/glabSdr/beatloom|rustup\.rs)", f"unexpected external link {ref}")
+                elif ref.startswith("/releases/"):
+                    self.assertRegex(ref, rf"^/releases/{re.escape(r['version'])}/[^/]+$", "immutable version path")
+                else:
+                    self.assertTrue(os.path.isfile(os.path.join(out, ref)), f"missing file {ref}")
+            # The script fetches only the manifest.
+            self.assertEqual(re.findall(r'fetch\("([^"]+)"', page), ["/releases/latest.json"])
+        finally:
+            shutil.rmtree(out)
+
+
 class Verify(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()

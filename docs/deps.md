@@ -26,3 +26,5 @@ counting `#[global_allocator]` from `std` only.
 
 **Track FX: no new dependencies.** All nine effects (biquads, waveshapers, compressor, chorus, delay, FDN reverb) and the parameter smoothing are written in-house in `core::fx`. VST hosting was deliberately not added (see `decisions.md`).
 
+**Distribution: no new dependencies.** The site is plain HTML/CSS with one inline script. The release tooling is stdlib-only Python and shell. CI uses system tools (`dpkg-deb`, `dpkg-shlibdeps`, `rpmbuild`, `lipo`, `codesign`, `hdiutil`, NSIS, the aws CLI) and the GitHub actions `checkout`, `upload-artifact`/`download-artifact`, `setup-python`, `dtolnay/rust-toolchain` and `aws-actions/configure-aws-credentials`. None of them becomes a crate dependency.
+

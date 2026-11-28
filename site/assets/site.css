@@ -39,7 +39,7 @@ section { padding: var(--bl-space-6) 0; border-bottom: 1px solid var(--bl-border
 .hero h1 { max-width: 720px; }
 .lede { max-width: 720px; font-size: 16px; }
 .actions { display: flex; flex-wrap: wrap; gap: var(--bl-space-2); margin: var(--bl-space-4) 0 var(--bl-space-3); }
-.hint { font-size: var(--bl-label-size); color: var(--bl-text-muted); }
+.hint { font-size: var(--bl-label-size); color: var(--bl-text-secondary); }
 
 /* Buttons: the hero download is the site's one filled-accent control (like Play in the app). */
 .btn { display: inline-flex; align-items: center; height: 36px; padding: 0 var(--bl-space-4); border-radius: var(--bl-radius-sm); border: 1px solid var(--bl-border); background: var(--bl-bg-raised); color: var(--bl-text-primary); font-weight: var(--bl-weight-max); }
@@ -75,7 +75,7 @@ table.downloads { width: 100%; border-collapse: collapse; font-size: 13px; }
 .shots img { display: block; width: 100%; height: auto; border-radius: var(--bl-radius-sm); }
 .shots figcaption { font-size: var(--bl-label-size); color: var(--bl-text-secondary); padding-top: var(--bl-space-2); }
 
-footer.bottom { padding: var(--bl-space-6) 0; color: var(--bl-text-muted); font-size: 12px; }
+footer.bottom { padding: var(--bl-space-6) 0; color: var(--bl-text-secondary); font-size: 12px; }
 footer.bottom a { color: var(--bl-text-secondary); }
 
 @media (max-width: 640px) {

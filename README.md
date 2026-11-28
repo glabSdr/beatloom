@@ -23,6 +23,21 @@ An optional AI module can generate whole arrangements from a text prompt.
 - **AI (feature `ai`).** Works with Anthropic or any OpenAI-compatible API. The response is validated against a strict JSON contract, and only a fully valid result is applied.
 
 
+## Install
+
+Installers are on the Beatloom website's **Downloads** section:
+- Windows: x64 and ARM64 setup.exe;
+- macOS: one universal .dmg for Apple Silicon and Intel;
+- Linux: .deb and .rpm for x86-64 and ARM64.
+
+Each file is listed with its SHA-256 and is also in `SHA256SUMS`. The site address is the repository's `SITE_URL`, see `docs/release.md`. The installers are not code-signed:
+- **macOS:** the first time, right-click Beatloom → **Open**.
+- **Windows:** when SmartScreen appears, choose **More info → Run anyway**.
+
+Linux packages pull in WebKitGTK through the package manager: `sudo apt install ./beatloom_<version>_amd64.deb`.
+
+Releases are built by CI from `v*` tags; see `docs/release.md`.
+
 ## Build & run
 
 You need stable Rust 1.85 or newer (`rustup`).

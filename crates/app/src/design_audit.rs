@@ -24,7 +24,7 @@ fn rust_sources() -> Vec<(PathBuf, String)> {
             let p = e.path();
             if p.is_dir() {
                 walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "design_audit.rs") {
+            } else if p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "design_audit.rs" && n != "site_audit.rs") {
                 out.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
             }
         }
