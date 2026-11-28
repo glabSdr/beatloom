@@ -114,6 +114,33 @@ The toolbar for the selected items also has numeric fade lengths and shapes, the
 Overlapping items on one track simply sum, with no crossfade. Undo (Ctrl+Z) covers every item operation.
 History is kept in memory only and resets when a project is opened.
 
+## Track FX
+
+Every playlist track and the master have an effect chain, in the REAPER style (see `docs/reaper-fx-model.md`):
+
+1. On a track header, click **FX** to open the track's chain editor. The button lights up once the chain has effects.
+2. Click an effect in the library on the left to add it to the end of the chain. Audio flows top to bottom.
+3. Each effect has a bypass switch, **↑ / ↓** to reorder it, **✕** to remove it, and a slider plus a number box for every parameter.
+4. **⏻** next to FX on the track header bypasses the whole chain with one click. The **Master** pair in the playlist toolbar does the same for the master chain.
+
+Signal flow: clips on a track → the track's chain → all tracks summed → master chain → main volume. Bypass and
+parameter changes crossfade over 5 ms, so they don't click. Muted tracks don't run their chain. In pattern mode
+(no playlist tracks) only the master chain applies. All effects are built in. Beatloom does not host VST/AU
+plug-ins (see `docs/decisions.md`). A chain saved with an effect this version doesn't know shows it as
+**missing** and skips it.
+
+| Effect | Parameters |
+|---|---|
+| Gain / Pan | gain (−60 … +24 dB), pan |
+| EQ (3-band) | low shelf freq / gain, mid peak freq / Q / gain, high shelf freq / gain (±18 dB) |
+| Filter | low-pass or high-pass, 12 dB/oct; cutoff, resonance |
+| Overdrive | drive, tone, mix (tanh soft clip; drive 0 is transparent) |
+| Distortion | drive (0 … 36 dB into a hard clip), tone, mix |
+| Compressor | threshold, ratio, attack, release, makeup; live gain-reduction meter |
+| Chorus | rate, depth, mix |
+| Delay | sync (time or note), time (1 … 2000 ms), note (1/32 … 1/1, dotted, triplet), feedback (≤ 0.99), mix |
+| Reverb | size, decay (0.2 … 20 s RT60), mix |
+
 ## Audio output device
 
 Pick the output in the **status bar** at the bottom of the window. Click ⟳ to rescan after you plug in a device.
@@ -153,7 +180,7 @@ crates/ai    beatloom-ai    arrangement contract, validation, HTTP client (featu
 - **Timing.** PPQ is 96 and the meter is 4/4. Swing delays odd 16ths by `swing × ½ sixteenth`.
 - **No audio device?** The UI still runs, the status bar shows "no audio device", and export still works.
 
-More in `docs/`: `PLAN.md`, `research.md`, `assumptions.md`, `decisions.md`, `deps.md`, `reaper-model.md`.
+More in `docs/`: `PLAN.md`, `research.md`, `assumptions.md`, `decisions.md`, `deps.md`, `reaper-model.md`, `reaper-fx-model.md`.
 
 Recording path: input callback → lock-free sample ring (`spsc::SampleRing`) → writer thread → WAV
 (`.part`, renamed on finish). The callback never touches the filesystem. Audio items are mixed by the same
@@ -255,6 +282,10 @@ Validation rejects the whole response if it has an unknown instrument, a step or
 - timeline navigation: the zoom anchor law (property test), zoom limits, wheel and pinch mapping, adaptive grid,
   culling and a 1,000-item frame-budget test; the keyboard routing table and text-focus contract; the typed
   clipboard (paste at bar 8 on the same tracks, cut + paste undo steps, duplicate after the selection)
+- track FX: a bypassed chain is bit-identical to none, `[EQ(bypassed), Delay]` equals `[Delay]`, delay echo timing
+  (250 ms → sample 11 025; 3/16 at 120 BPM → 375 ms) and feedback decay, the compressor curve, reverb T60, transparent
+  neutral overdrive, NaN/Inf and denormal safety, bit-identical renders with effects, a 60 s / 10-effect render under
+  4× realtime, unknown effect ids, the bypass ramp law (mutation-checked), muted tracks not processed, master −6 dB
 - a counting global allocator that proves the input callback and `Engine::render` (with items, count-in and monitoring) never allocate
 
 To update the goldens after an intended change to the sound, run `BEATLOOM_BLESS=1 cargo test -p beatloom-core --test render`.

@@ -20,6 +20,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Shift+click / Ctrl+click (clips, items, notes)", "Add to or remove from the selection"),
     ("Wheel / Shift+wheel / Ctrl+wheel or pinch", "Scroll tracks / scroll time / zoom at the pointer"),
     ("Middle-button drag", "Pan the playlist or piano roll"),
+    ("Track header: FX / ⏻", "Open the track's effect chain / bypass the whole chain"),
     ("Ctrl+= / Ctrl+− / Ctrl+0 / Ctrl+1", "Zoom in / out / default / fit everything"),
     ("Home / End / PageUp / PageDown", "Start / end / one screen back / forward"),
     ("Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D / Ctrl+A", "Copy / cut / paste at the playhead / duplicate after / select all"),

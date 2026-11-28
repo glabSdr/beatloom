@@ -133,7 +133,7 @@ impl Effect for Filter {
     fn process(&mut self, io: &mut [f32; 2], p: &[f32]) {
         let shape = if p[0] < 0.5 { Shape::LowPass } else { Shape::HighPass };
         // 12 dB/oct; resonance 0 = Butterworth (Q 0.707), 1 = Q 10.
-        self.bq.design(shape, self.sr, p[1], 0.7071 + p[2] * 9.3, 0.0);
+        self.bq.design(shape, self.sr, p[1], std::f32::consts::FRAC_1_SQRT_2 + p[2] * 9.3, 0.0);
         self.bq.process(io);
     }
 }
@@ -479,18 +479,15 @@ impl Effect for Reverb {
             self.configure(size, decay, false);
         }
         let dry = *io;
-        let mut s = [0.0f32; 8];
-        for i in 0..8 {
-            s[i] = self.lines[i].read() * self.gains[i];
-        }
+        let s: [f32; 8] = std::array::from_fn(|i| self.lines[i].read() * self.gains[i]);
         let sum: f32 = s.iter().sum::<f32>() * (2.0 / 8.0);
         let input = (dry[0] + dry[1]) * 0.5 * 0.35;
         let mut wl = 0.0;
         let mut wr = 0.0;
-        for i in 0..8 {
+        for (i, (line, si)) in self.lines.iter_mut().zip(s).enumerate() {
             let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
-            self.lines[i].write(input * sign + s[i] - sum);
-            if i % 2 == 0 { wl += s[i] } else { wr += s[i] }
+            line.write(input * sign + si - sum);
+            if i % 2 == 0 { wl += si } else { wr += si }
         }
         let wet = [wl * 0.5, wr * 0.5];
         *io = blend(dry, wet, p[2]);

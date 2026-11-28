@@ -24,3 +24,5 @@ partial file on a full disk (see `decisions.md`). hound still reads WAVs for res
 decodes imported MP3/OGG/FLAC. The resampler, sample ring and peak builder are written in-house. The tests use a
 counting `#[global_allocator]` from `std` only.
 
+**Track FX: no new dependencies.** All nine effects (biquads, waveshapers, compressor, chorus, delay, FDN reverb) and the parameter smoothing are written in-house in `core::fx`. VST hosting was deliberately not added (see `decisions.md`).
+
