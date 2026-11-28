@@ -13,6 +13,8 @@ pub fn Slider(
     #[props(into, optional)] title: Option<String>,
     #[props(default)] disabled: bool,
     oninput: EventHandler<f64>,
+    /// Fires when the user lets go (native `change`): ends a drag.
+    #[props(optional)] onchange: Option<EventHandler<f64>>,
 ) -> Element {
     let merged = cn(&["h-4 w-full cursor-default accent-[var(--primary)] disabled:opacity-50", class.as_deref().unwrap_or("")]);
     rsx! {
@@ -30,6 +32,11 @@ pub fn Slider(
             oninput: move |e: FormEvent| {
                 if let Ok(v) = e.value().parse::<f64>() {
                     oninput.call(v);
+                }
+            },
+            onchange: move |e: FormEvent| {
+                if let (Some(h), Ok(v)) = (&onchange, e.value().parse::<f64>()) {
+                    h.call(v);
                 }
             },
         }

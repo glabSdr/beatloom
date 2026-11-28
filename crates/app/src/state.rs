@@ -25,6 +25,15 @@ pub enum Modal {
     #[cfg_attr(not(feature = "ai"), allow(dead_code))]
     Ai,
     Help,
+    /// FX chain editor for a track or the master.
+    Fx(FxTarget),
+}
+
+/// Whose effect chain.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FxTarget {
+    Track(u32),
+    Master,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -157,6 +166,11 @@ impl AudioBridge {
         self.output.as_ref().map(|o| o.sample_rate)
     }
 
+    /// Effect meter (e.g. compressor gain reduction, dB) of `slot` on `bus`.
+    pub fn fx_meter(&self, bus: usize, slot: usize) -> f32 {
+        self.output.as_ref().map_or(0.0, |o| o.controller.shared.fx_meter(bus, slot))
+    }
+
     /// A recording count-in is running.
     pub fn counting_in(&self) -> bool {
         self.output.as_ref().is_some_and(|o| o.controller.shared.counting_in.load(std::sync::atomic::Ordering::Relaxed))
@@ -252,6 +266,15 @@ impl Studio {
         let n = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let before = self.project.peek().clone();
         self.history.write().push(&format!("{label} ({n})"), before, now_ms());
+        f(&mut self.project.write());
+        if !self.ui.peek().dirty {
+            self.ui.write().dirty = true;
+        }
+    }
+
+    /// Change the project without an undo point (the rest of a slider drag whose first
+    /// change already recorded one).
+    pub fn edit_silent(mut self, f: impl FnOnce(&mut Project)) {
         f(&mut self.project.write());
         if !self.ui.peek().dirty {
             self.ui.write().dirty = true;

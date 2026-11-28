@@ -11,6 +11,8 @@ use crate::state::{studio, View};
 use crate::ui::*;
 
 pub const TRACK_H: f64 = 34.0;
+/// Track header column width (name, M, S, FX, ⏻).
+const HEADER_W: f64 = 140.0;
 /// Playlist snap grid in ticks (Alt while placing/dragging = no snap).
 const SNAPS: [(u32, &str); 5] = [(TICKS_PER_BAR, "Bar"), (PPQ, "Beat"), (PPQ / 2, "1/8"), (TICKS_PER_16TH, "1/16"), (1, "None")];
 
@@ -155,6 +157,7 @@ pub fn Playlist() -> Element {
         (p.playlist.muted_tracks.clone(), p.playlist.solo_tracks.clone(), p.playlist.clone())
     };
     let markers: Vec<beatloom_core::model::Marker> = s.project.read().playlist.markers.clone();
+    let master_fx = s.project.read().master_fx.clone();
     let (clips, all_clip_count, tracks, loop_region, pats) = {
         let p = s.project.read();
         let clips: Vec<(usize, Clip, String, u32)> = p
@@ -266,6 +269,10 @@ pub fn Playlist() -> Element {
                 }
                 Button { variant: if picker() { ButtonVariant::Secondary } else { ButtonVariant::Ghost }, size: ButtonSize::Xs, title: "Picker panel: patterns, audio and automation clips (Alt+P)",
                     onclick: move |_| { let v = !picker(); picker.set(v) }, "Picker" }
+                div { class: "flex items-center gap-1 rounded-md border px-1.5", style: "height: 24px;",
+                    span { class: "text-xs text-muted-foreground", "Master" }
+                    {super::fx::header_buttons(s, crate::state::FxTarget::Master, &master_fx)}
+                }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Add a track",
                     onclick: move |_| s.edit(|p| p.playlist.tracks = (p.playlist.tracks + 1).min(64)), "+ Track" }
                 span { class: "min-w-0 truncate text-xs text-muted-foreground",
@@ -301,7 +308,7 @@ pub fn Playlist() -> Element {
                 onmouseleave: move |_| if nav.peek().pan.is_some() { nav.write().end_pan() },
                 // Ruler: adaptive bar.beat labels, loop region, markers, edit cursor.
                 div { class: "flex h-6 shrink-0 border-b bg-card",
-                    div { class: "w-24 shrink-0 border-r bg-card px-1 text-[10px] leading-6 text-muted-foreground", title: "Position under the edit cursor (bar.beat)",
+                    div { class: "shrink-0 border-r bg-card px-1 text-[10px] leading-6 text-muted-foreground", style: "width: {HEADER_W}px;", title: "Position under the edit cursor (bar.beat)",
                         "▸ {beatloom_core::nav::bar_beat_label(cursor_tick)}" }
                     div {
                         class: "relative flex-1 overflow-hidden",
@@ -385,11 +392,12 @@ pub fn Playlist() -> Element {
                 }
                 div { class: "flex min-h-0 flex-1",
                     // Track headers (scroll vertically with the lanes).
-                    div { class: "relative w-24 shrink-0 overflow-hidden border-r bg-card",
+                    div { class: "relative shrink-0 overflow-hidden border-r bg-card", style: "width: {HEADER_W}px;",
                         div { style: "transform: translateY({-y_off}px);",
                             for t in 0..tracks {
                                 {
                                     let (muted, soloed) = (track_state.0.contains(&t), track_state.1.contains(&t));
+                                    let tfx = track_state.2.fx.get(&t).cloned().unwrap_or_default();
                                     rsx! {
                                         div { key: "{t}", class: "flex items-center gap-1 px-2 text-xs text-muted-foreground border-b border-black/30", style: "height: {TRACK_H}px",
                                             span { class: "flex-1 truncate", "Track {t + 1}" }
@@ -397,6 +405,7 @@ pub fn Playlist() -> Element {
                                                 title: if muted { "Unmute track" } else { "Mute track" }, onclick: move |_| s.edit(|p| p.playlist.toggle_track_mute(t)), "M" }
                                             button { class: if soloed { "h-4 w-4 rounded text-[9px] font-bold bg-warning text-black" } else { "h-4 w-4 rounded text-[9px] font-bold bg-muted text-muted-foreground" },
                                                 title: "Solo track", onclick: move |_| s.edit(|p| p.playlist.toggle_track_solo(t)), "S" }
+                                            {super::fx::header_buttons(s, crate::state::FxTarget::Track(t), &tfx)}
                                         }
                                     }
                                 }

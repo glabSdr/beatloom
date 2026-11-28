@@ -172,6 +172,7 @@ fn App() -> Element {
                 Modal::Export => rsx! { views::export::ExportDialog {} },
                 Modal::Help => rsx! { views::help::HelpDialog {} },
                 Modal::Ai => views::ai_panel(),
+                Modal::Fx(t) => rsx! { views::fx::FxDialog { target: t } },
             }
         }
     }

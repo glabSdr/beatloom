@@ -2,6 +2,7 @@ pub mod browser;
 pub mod channel_settings;
 pub mod export;
 pub mod file_dialogs;
+pub mod fx;
 pub mod help;
 pub mod items;
 pub mod piano_roll;

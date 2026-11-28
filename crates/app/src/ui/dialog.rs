@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use super::cn;
 
 #[component]
-pub fn Dialog(title: String, #[props(into, optional)] class: Option<String>, on_close: EventHandler<()>, children: Element) -> Element {
+pub fn Dialog(title: String, #[props(into, optional)] class: Option<String>, #[props(into, optional)] style: Option<String>, on_close: EventHandler<()>, children: Element) -> Element {
     let merged = cn(&["relative w-full max-w-lg rounded-lg border bg-popover text-popover-foreground p-5 shadow-2xl flex flex-col gap-4", class.as_deref().unwrap_or("")]);
     rsx! {
         div {
@@ -16,7 +16,7 @@ pub fn Dialog(title: String, #[props(into, optional)] class: Option<String>, on_
                     on_close.call(());
                 }
             },
-            div { class: "{merged}", role: "dialog",
+            div { class: "{merged}", style: style.unwrap_or_default(), role: "dialog",
                 div { class: "flex items-center justify-between",
                     h2 { class: "text-base font-semibold", "{title}" }
                     button {
