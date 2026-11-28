@@ -483,7 +483,7 @@ pub fn stem_jobs(project: &Project, dir: &Path, base: &str, include_master: bool
     jobs
 }
 
-/// Stems (FL "Split Mixer Tracks"; Beatloom has no mixer, so one stem per channel): render every
+/// Stems (FL "Split Mixer Tracks"; Beatloom has no insert routing, so one stem per channel): render every
 /// audible channel that has content on its own into `dir`, named `"{base} - {n} {channel}.{ext}"`
 /// (`n` = position in the rack), plus `"{base} - Master.{ext}"` when `include_master`.
 /// Muted (or un-soloed) and empty channels are skipped. All files are sample-aligned and equally long.

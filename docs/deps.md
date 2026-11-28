@@ -28,3 +28,5 @@ counting `#[global_allocator]` from `std` only.
 
 **Distribution: no new dependencies.** The site is plain HTML/CSS with one inline script. The release tooling is stdlib-only Python and shell. CI uses system tools (`dpkg-deb`, `dpkg-shlibdeps`, `rpmbuild`, `lipo`, `codesign`, `hdiutil`, NSIS, the aws CLI) and the GitHub actions `checkout`, `upload-artifact`/`download-artifact`, `setup-python`, `dtolnay/rust-toolchain` and `aws-actions/configure-aws-credentials`. None of them becomes a crate dependency.
 
+**Mixer: no new dependencies.** Fader maths, meters (std atomics) and the panel (Dioxus, existing tokens) use only what the workspace already has.
+

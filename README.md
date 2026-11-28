@@ -176,6 +176,37 @@ plug-ins (see `docs/decisions.md`). A chain saved with an effect this version do
 | Delay | sync (time or note), time (1 … 2000 ms), note (1/32 … 1/1, dotted, triplet), feedback (≤ 0.99), mix |
 | Reverb | size, decay (0.2 … 20 s RT60), mix |
 
+## Mixer
+
+Press **F9** (or **Mixer** in the top bar) to show the mixer under the editors. It has one strip per channel (rack
+order), per playlist track (playlist order) and the master, which stays pinned on the right while the other strips
+scroll. Each strip has a name, a pan knob, a fader with a peak meter, **M** / **S** and a dB readout.
+
+The mixer is a second view of the controls you already have, not a second volume system. A channel strip moves the
+same volume, pan, mute and solo as that channel's row in the Channel Rack (move one and the other follows live).
+Track strips use the playlist's track mute / solo plus the new track fader. The master strip is the top bar's main
+volume (up to its existing 150 %, about +3.5 dB).
+
+- **Fader.** It reads in dB: the bottom stop is silence (−∞), and above it the travel is linear in dB from −60 to
+  +6 dB, with 0 dB at about 91 % (the line on the track). Drag it (Shift = fine), use the wheel (±0.5 dB), or
+  focus it and press ↑ / ↓ (±0.5 dB) or PageUp / PageDown (±6 dB). Double-click returns to 0 dB. A whole drag is
+  one undo step. Click the readout to type a value (`-6`, `+2.5`, `-inf`); Enter applies, Esc cancels, and
+  anything else leaves the fader as it was.
+- **Pan knob.** Drag up / down, wheel ±1 %, double-click to centre.
+- **Meters.** Peak, −60 … 0 dBFS: green below −18, amber from −18 to −6, red above −6. They fall at 20 dB/s, and
+  the peak tick holds for 1.5 s. The dot above a meter lights red when the strip reaches 0 dBFS and stays lit until
+  you click it (or **Reset clips** for all strips). Channel meters measure after the channel's volume and pan,
+  track meters after the track's FX chain and fader, and the master meter after the master fader (before the
+  output's soft clipper).
+- **Mute / solo.** Solo works among channels and among tracks separately. A note is heard only if both its channel
+  and its track are audible. Mute always wins: a muted strip stays silent even when soloed.
+
+Signal flow: channel volume / pan → that channel's voices in every pattern → each clip's track → the track's FX
+chain → the track fader → all tracks summed → master chain → master fader → output. Fader and pan changes ramp
+over 5 ms during playback, so nothing zips or clicks. With every fader where it was, an old project sounds exactly
+as before: renders stay bit-identical (`tests/mixer.rs`). Channel → insert routing, sends, fader automation, VCA
+groups and mixer presets are not part of the mixer.
+
 ## Audio output device
 
 Pick the output in the **status bar** at the bottom of the window. Click ⟳ to rescan after you plug in a device.
@@ -203,8 +234,8 @@ crates/ai    beatloom-ai    arrangement contract, validation, HTTP client (featu
  (JSON model)            sorted events +            ├ transport clock (ticks, swing baked in)
                          channel runtime data       ├ sequencer cursor (binary-search reseek)
                                                     ├ voice pool (128): poly limit, stealing, choke
-   ◄──────────── garbage SPSC (old songs/samples) ──┤ mixer: vol/pan, mute/solo, soft clip
-   ◄──────────── atomics: playhead, voices ─────────┘ metronome, browser preview voice
+   ◄──────────── garbage SPSC (old songs/samples) ──┤ mixer: channel vol/pan → track FX → track
+   ◄──────────── atomics: playhead, voices, meters ─┘ fader → master FX → master; metronome, preview
 ```
 
 - **Real-time safety.** `Engine::render` never allocates, locks or blocks. Commands arrive on a
@@ -240,7 +271,21 @@ the text instead, and no DAW shortcut fires. Space is always play / stop.
 | Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) | Undo / redo |
 | Ctrl+R | Record at the edit cursor / stop |
 | Ctrl+E | Export audio |
+| F9 | Show / hide the mixer |
 | F1 or ? | Help |
+
+**Mixer**
+
+| Input | Action |
+|---|---|
+| Fader: drag / Shift+drag | Level / fine level (one undo step per drag) |
+| Fader: wheel | ±0.5 dB |
+| Focused fader: ↑ / ↓ · PageUp / PageDown | ±0.5 dB · ±6 dB |
+| Fader: double-click | Back to 0 dB |
+| Readout: click, type, Enter (Esc cancels) | Exact level in dB (`-6`, `+2.5`, `-inf`) |
+| Pan knob: drag / wheel / double-click | Pan / ±1 % / centre |
+| M / S | Mute / solo (mute wins over solo) |
+| Clip dot / Reset clips | Clear that strip's clip indicator / all of them |
 
 **Navigation (Playlist and Piano Roll)**
 

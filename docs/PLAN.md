@@ -100,3 +100,18 @@ scripts/release/         release_lib.py (artifact matrix), build_site.py, manife
 Milestones: W1 site skeleton · W2 packaging · W3 CI + S3 + atomic manifest · W4 downloads wired,
 build-from-source docs, README "Install" · W5 link-checker and contrast tests, docs. See `docs/release.md`.
 
+## Mixer
+
+```
+crates/core/src/mixer.rs    fader law, Strip (view over channel / track / master state), TrackMix,
+                            meter ballistics and colour bands
+crates/core/src/engine.rs   track fader after the track chain; channel / track / master gain
+                            smoothing (5 ms); meter taps → Shared::meter_peaks / meter_clips
+crates/app/src/mixer.rs     StripView, Gesture (one undo step per drag), MeterBoard (30 Hz poll)
+crates/app/src/views/mixer.rs  the panel (F9)
+crates/core/tests/mixer.rs  bit-identity with the pre-mixer engine, gain nodes, solo/mute, meters
+```
+
+Milestones: M1 core (fader maths, track gain node, smoothing, solo/mute, save/load) · M2 meters ·
+M3 panel · M4 polish and docs (README "Mixer", gap-analysis MIX-M1…M10, decisions).
+
