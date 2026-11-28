@@ -403,6 +403,14 @@ impl Engine {
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count() + self.preview.active as usize
     }
+    /// Pitches of the sounding (not fading-out) voices of `channel`, oldest first. For tests and
+    /// diagnostics; allocates, never called from the audio callback.
+    pub fn voice_pitches(&self, channel: u16) -> Vec<u8> {
+        let mut v: Vec<(u64, u8)> = self.voices.iter().filter(|v| v.active && v.kill == 0 && v.channel == channel).map(|v| (v.age, v.pitch)).collect();
+        v.sort();
+        v.into_iter().map(|(_, p)| p).collect()
+    }
+
     /// Telemetry and meters (the controller's `shared` for a live engine).
     pub fn shared(&self) -> &Arc<Shared> {
         &self.shared
@@ -706,6 +714,31 @@ impl Engine {
                 if self.song.channels.get(v.channel as usize).map(|c| c.choke_group) == Some(group) {
                     v.active = false;
                 }
+            }
+        }
+        // Mono legato: a held voice of this channel takes the new pitch (gliding from where it
+        // is) without retriggering its envelopes.
+        if ch.legato {
+            let held = self.voices.iter().position(|v| {
+                v.active && v.kill == 0 && v.channel == channel && matches!(v.state.env.stage, crate::envelope::Stage::Attack | crate::envelope::Stage::Decay | crate::envelope::Stage::Sustain)
+            });
+            if let Some(i) = held {
+                let (porta, slide, transpose) = (ch.porta || self.porta_note, ch.slide_secs, ch.transpose);
+                let sr = self.sr;
+                let v = &mut self.voices[i];
+                let from = v.pitch as f32 + v.glide;
+                v.glide = if porta { from - pitch as f32 } else { 0.0 };
+                v.glide_step = if v.glide != 0.0 { v.glide / (slide.max(0.0) * sr).max(1.0) } else { 0.0 };
+                v.pitch = pitch;
+                v.gate = gate;
+                v.bend = 0.0;
+                v.bend_target = 0.0;
+                v.bend_step = 0.0;
+                self.song.channels[channel as usize].instrument.legato(&mut v.state, pitch, transpose);
+                if let Some(lp) = self.last_pitch.get_mut(channel as usize) {
+                    *lp = pitch as i16;
+                }
+                return;
             }
         }
         // Per-channel polyphony limit: fade the oldest voices of this channel.

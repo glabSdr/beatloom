@@ -83,6 +83,10 @@ pub fn ChannelSettings() -> Element {
                 }
             }
         }
+        ChannelKind::PolySynth { .. } => rsx! {
+            Label { "Poly synth" }
+            p { class: "text-xs text-muted-foreground", "Subtractive synth: 3 oscillators, noise, filter, two envelopes, LFO." }
+        },
         ChannelKind::Sampler { path } => {
             let shown = if path.is_empty() { "— no sample —".to_string() } else { path.clone() };
             let path2 = path.clone();

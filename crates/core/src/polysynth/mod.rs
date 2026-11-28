@@ -199,6 +199,51 @@ impl SynthPatch {
     }
 }
 
+/// A poly-synth channel's inline patch as stored in the project. A patch this build cannot
+/// read (an unknown wave name, a future field type) is kept verbatim in `raw`, so the project
+/// still loads and saves it back unchanged; the channel is then marked missing and plays INIT.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PatchField {
+    pub patch: Option<SynthPatch>,
+    pub raw: Option<serde_json::Value>,
+}
+
+impl PatchField {
+    pub fn new(patch: SynthPatch) -> Self {
+        PatchField { patch: Some(patch), raw: None }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.patch.is_none() && self.raw.is_none()
+    }
+    /// The patch that plays: the stored one, or INIT when there is none / it was unreadable.
+    pub fn effective(&self) -> SynthPatch {
+        self.patch.clone().unwrap_or_else(SynthPatch::init)
+    }
+}
+
+impl Serialize for PatchField {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match (&self.patch, &self.raw) {
+            (Some(p), _) => p.serialize(s),
+            (None, Some(v)) => v.serialize(s),
+            (None, None) => s.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PatchField {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        if v.is_null() {
+            return Ok(PatchField::default());
+        }
+        Ok(match SynthPatch::deserialize(&v) {
+            Ok(p) => PatchField::new(p.sanitized()),
+            Err(_) => PatchField { patch: None, raw: Some(v) },
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Parameter registry: the editor renders every control from this table (no per-param UI code).
 

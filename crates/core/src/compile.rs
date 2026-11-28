@@ -71,6 +71,9 @@ pub struct ChannelRt {
     pub volume: f32,
     pub pan: f32,
     pub audible: bool,
+    /// Mono legato (poly-synth): a note while another is held glides / re-pitches that voice
+    /// instead of starting a new one.
+    pub legato: bool,
     /// Project channel id: the engine carries smoothing state across recompiles by id.
     pub id: crate::model::ChannelId,
     /// Smoothed left/right gains actually applied (heading for `gain_l` / `gain_r`). A fresh
@@ -175,6 +178,8 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
             let instrument = match &c.kind {
                 ChannelKind::Synth { preset, params } => InstrumentSlot::Synth(SynthInstrument { preset: *preset, params: *params }),
                 ChannelKind::Layer { .. } => InstrumentSlot::Silent,
+                // A missing / unreadable patch plays INIT (documented).
+                ChannelKind::PolySynth { patch, .. } => InstrumentSlot::Poly(crate::polysynth::dsp::PolySynth::new(patch.effective())),
                 ChannelKind::Sampler { path } => match (c.missing, lib.get(path)) {
                     (false, Some(sample)) => {
                         // Tempo sync: fit the sample to N beats at the project tempo.
@@ -194,17 +199,27 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
             let (gain_l, gain_r) = if audible { pan_gains(c.volume, c.pan) } else { (0.0, 0.0) };
             // Notes are played relative to the channel's root key: the root plays at native pitch.
             let transpose = c.pitch + (ROOT_PITCH as f32 - c.root_note as f32);
+            // Poly-synth voice settings come from its patch (the legacy channel fields otherwise).
+            let poly = match &c.kind {
+                ChannelKind::PolySynth { patch, .. } => Some(patch.effective().sanitized()),
+                _ => None,
+            };
+            let (polyphony, mono, porta, slide_secs, legato) = match &poly {
+                Some(p) => (p.voices(), p.mono, c.porta || (p.mono && p.glide_ms > 0.0), if p.mono && p.glide_ms > 0.0 { p.glide_ms / 1000.0 } else { c.slide_time }, p.mono && p.legato),
+                None => (c.polyphony.max(1), c.mono, c.porta, c.slide_time, false),
+            };
             ChannelRt {
                 instrument,
                 gain_l,
                 gain_r,
                 choke_group: c.choke_group,
-                polyphony: c.polyphony.max(1),
+                polyphony,
                 adsr: c.adsr,
                 transpose,
-                mono: c.mono,
-                porta: c.porta,
-                slide_secs: c.slide_time,
+                mono,
+                porta,
+                slide_secs,
+                legato,
                 filter: c.filter,
                 lfo: c.lfo,
                 bend: 0.0,
@@ -378,6 +393,8 @@ fn is_one_shot(c: &crate::model::Channel) -> bool {
         ChannelKind::Sampler { .. } => !c.sample.loops(),
         ChannelKind::Synth { preset, .. } => preset.is_drum(),
         ChannelKind::Layer { .. } => false,
+        // Gated by note / step length like any keyboard instrument.
+        ChannelKind::PolySynth { .. } => false,
     }
 }
 

@@ -384,6 +384,15 @@ pub enum LayerMode {
 pub enum ChannelKind {
     Sampler { path: String },
     Synth { preset: SynthPreset, #[serde(default)] params: SynthParams },
+    /// Programmable subtractive synth (`core::polysynth`). The patch is stored inline, so the
+    /// project is portable; `preset` names the preset it came from (`factory:…` / `user:…`).
+    #[serde(rename = "poly-synth")]
+    PolySynth {
+        #[serde(default, skip_serializing_if = "crate::polysynth::PatchField::is_empty")]
+        patch: crate::polysynth::PatchField,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
+    },
     /// Makes no sound; passes its steps and notes to the child channels.
     Layer {
         #[serde(default)]
@@ -541,6 +550,26 @@ impl Channel {
             arp: ArpOpts::default(),
             root_note: ROOT_PITCH,
             missing: false,
+        }
+    }
+
+    /// A poly-synth channel playing `patch` (copied in: channels never share a patch).
+    pub fn poly_synth(id: ChannelId, name: impl Into<String>, patch: crate::polysynth::SynthPatch, preset: Option<String>) -> Self {
+        Channel { kind: ChannelKind::PolySynth { patch: crate::polysynth::PatchField::new(patch), preset }, adsr: Adsr::default(), ..Channel::sampler(id, name, "") }
+    }
+
+    /// The poly-synth patch of this channel (`None` for other kinds).
+    pub fn synth_patch(&self) -> Option<&crate::polysynth::SynthPatch> {
+        match &self.kind {
+            ChannelKind::PolySynth { patch, .. } => patch.patch.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn synth_patch_mut(&mut self) -> Option<&mut crate::polysynth::SynthPatch> {
+        match &mut self.kind {
+            ChannelKind::PolySynth { patch, .. } => patch.patch.as_mut(),
+            _ => None,
         }
     }
 

@@ -138,6 +138,7 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
         ChannelKind::Sampler { path } if path.is_empty() => "empty sampler".into(),
         ChannelKind::Sampler { .. } => "sampler".into(),
         ChannelKind::Layer { children, .. } => format!("layer → {} channel(s)", children.len()),
+        ChannelKind::PolySynth { .. } => "poly synth".into(),
     };
     let beat_len = (res / 4).max(1);
     let set = move |i: u32, st: Step| s.edit(|p| if let Some(pt) = p.pattern_mut(pattern) { pt.set_step(id, i, st) });
