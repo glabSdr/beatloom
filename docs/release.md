@@ -62,3 +62,7 @@ scripts/release/package-deb.sh 0.1.0 amd64 target/release/beatloom dist/out   # 
 - REL-M4. Windows x64: the x64 setup.exe installs past SmartScreen (More info → Run anyway); the Start-menu entry starts Beatloom; Apps & Features lists it and uninstalls it. On Windows on ARM: the arm64 setup.exe installs and runs natively (Task Manager → Architecture: ARM64).
 - REL-M5. Open the site in a fresh browser: the version badge shows the new version. Your platform's row is highlighted and the others are still shown. With JavaScript disabled, every section and link still works.
 - REL-M6. After a second release: the previous `/releases/<old>/` links still download.
+
+## Local test builds
+
+Not a release: `scripts/dev/build-local.sh` writes `beatloom-<v>-local.<N>-*` archives, `SHA256SUMS` and `TEST-CHECKLIST.md` to `dist/` for manual testing (see `docs/decisions.md`). A tag containing "local" is rejected by `version_from_tag`, so these names can never reach the release pipeline.

@@ -130,3 +130,14 @@ crates/core/tests/polysynth.rs        Goertzel spectra, envelopes, filter, voice
 Milestones: S1 oscillators + polyBLEP + envelopes · S2 filter, LFO, mono/legato/glide, stealing ·
 S3 patch model, presets, project integration, legacy golden · S4 editor · S5 docs.
 
+
+## Local test builds
+
+```
+scripts/dev/build-local.sh       Linux x86-64 tar.gz + Windows x64 zip (cargo-xwin cross) → dist/, -local.N
+scripts/dev/build-windows.ps1    fallback: build the Windows zip on the Windows machine itself
+scripts/dev/README-TEST.txt      template shipped inside each archive
+scripts/dev/TEST-CHECKLIST.md    template for dist/TEST-CHECKLIST.md (manual protocol, per platform)
+```
+
+Milestones: L1 Linux build + smoke + checksums · L2 Windows cross build + zip · L3 checklist, README-TEST, docs.

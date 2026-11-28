@@ -38,6 +38,8 @@ Linux packages pull in WebKitGTK through the package manager: `sudo apt install 
 
 Releases are built by CI from `v*` tags; see `docs/release.md`.
 
+For hand-testing on other machines, `scripts/dev/build-local.sh` builds a Linux tar.gz and a Windows zip (cross-compiled with cargo-xwin) into `dist/`. Each build is named `<version>-local.N` and comes with `SHA256SUMS` and a test checklist. These are never releases.
+
 ## Build & run
 
 You need stable Rust 1.85 or newer (`rustup`).

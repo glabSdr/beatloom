@@ -252,3 +252,22 @@
 - **Editor.** Every control is rendered from `polysynth::registry()` (section, key, `ParamSpec` range/default/unit, step, accessors). The editor opens from the rack row's **Edit** button, Channel settings, and right after adding a poly synth. Double-click on a channel keeps its existing meaning (open the piano roll). The audition strip sends half-second notes. The oscilloscope and A/B compare stretch goals were not built.
 - **Out of scope:** wavetables, FM, unison/voice spread, the arpeggiator (exists separately), pitch bend, MPE, per-note LFO routing, oversampling, patch-parameter automation, patch export, sample-based instruments.
 
+
+## Local test builds (2026-11-28)
+
+- **Purpose.** `scripts/dev/build-local.sh` makes portable builds for testing by hand on other machines. It writes to `dist/` (gitignored): `beatloom-<v>-local.<N>-linux-x86_64.tar.gz`, `beatloom-<v>-local.<N>-win-x64.zip`, `SHA256SUMS` and `TEST-CHECKLIST.md`. These are not releases. The script never tags, uploads or bumps the version. Releases stay with the tag-triggered pipeline (`docs/release.md`).
+- **Build numbers.** `N` is one more than the last local build of that version (counter in `dist/.local-<v>`, cross-checked against the file names). The previous run's files move to `dist/previous/local.<N-1>/`; nothing is deleted. `release_lib.version_from_tag` rejects any tag containing "local" (`test_tags`), so a test build's name can never become a release.
+- **Windows: cross build from Linux won (path a).** `cargo xwin build --target x86_64-pc-windows-msvc` worked first time, with no fix cycles. cargo-xwin downloads the Windows SDK and CRT (about 1.1 GB in `~/.cache/cargo-xwin`). This box has no `clang-cl` or `lld-link`, so the script links shims in `target/xwin-shims/`:
+  - `clang-cl` points to the system `clang` (clang switches to cl mode from its argv[0]);
+  - `lld-link` points to rustup's bundled `rust-lld`;
+  - `llvm-lib` points to the system `llvm-lib`.
+  The on-machine fallback `scripts/dev/build-windows.ps1` (plain `cargo build`, the same as the release CI rather than `dx build`) ships too. It has not been run: there was no Windows machine to run it on.
+- **Static CRT for the test exe.** The first cross build imported `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll`, and a clean Windows install may not have them. The test build sets `-C target-feature=+crt-static`, and the script fails if the exe still imports `VCRUNTIME*`. **Open issue for the release pipeline:** `release.yml` builds the same dynamic-CRT exe, and `installer.nsi` neither bundles nor checks for the VC++ redistributable. This pass deliberately leaves the pipeline unchanged. The fix is either the same rustflag or a redistributable check in the installer.
+- **Feature set** is `--features ai`, the same as the release builds, so testers exercise what ships.
+- **Verification this box can do:**
+  - Linux: `file` (ELF x86-64), `ldd` shows no missing libraries, and an 8 s launch under `timeout` is killed with exit 124 and empty stderr. The smoke test uses `xvfb-run` when there is no display.
+  - Windows: `file` (PE32+ x86-64 GUI), size above 1 MB, no VCRUNTIME import, and the zip holds exactly `beatloom.exe` and `README-TEST.txt`.
+  - `sha256sum -c SHA256SUMS` passes.
+  - Running the exe is the human's part (`TEST-CHECKLIST.md`).
+- **Linux runtime libraries.** The binary links WebKitGTK 4.1, GTK 3, libsoup 3, ALSA and **libxdo**. libxdo is often not installed by default, so README-TEST says how to install it. The .deb/.rpm handle this through their dependency lists.
+- **Out of scope:** Windows ARM64, Linux ARM64 and macOS test builds (the release pipeline owns them), and deb/rpm/AppImage in `dist/`. `dist/release/` from the distribution pass already has a .deb.

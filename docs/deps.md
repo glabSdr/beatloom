@@ -32,3 +32,12 @@ counting `#[global_allocator]` from `std` only.
 
 **Poly synth: no new dependencies.** PolyBLEP, the sine polynomial, the envelopes and the Goertzel test helper are hand-written. The filter is the existing FX biquad, and presets use the existing serde/serde_json.
 
+
+**Local test builds: no new dependencies.** Only build-machine tooling, nothing the app links or ships:
+- `cargo-xwin` (`cargo install cargo-xwin --locked`), which downloads the Windows SDK and CRT on first use;
+- the rustup target `x86_64-pc-windows-msvc`;
+- system `clang` (used as `clang-cl`) and `llvm-lib`;
+- rustup's bundled `rust-lld` (used as `lld-link`);
+- `zip`, `file` and `sha256sum`.
+
+The PowerShell fallback needs rustup and the Visual Studio Build Tools on the Windows machine.
