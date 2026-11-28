@@ -14,6 +14,7 @@ pub mod fx;
 pub mod instrument;
 pub mod items;
 pub mod library;
+pub mod mixer;
 pub mod model;
 pub mod nav;
 pub mod peaks;

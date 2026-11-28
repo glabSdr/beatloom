@@ -71,6 +71,12 @@ pub struct ChannelRt {
     pub volume: f32,
     pub pan: f32,
     pub audible: bool,
+    /// Project channel id: the engine carries smoothing state across recompiles by id.
+    pub id: crate::model::ChannelId,
+    /// Smoothed left/right gains actually applied (heading for `gain_l` / `gain_r`). A fresh
+    /// compile starts settled at the targets; the engine ramps them over [`crate::fx::RAMP_SECS`]
+    /// when a song replaces another during playback. Automation sets them directly.
+    pub smooth: [crate::fx::Ramp; 2],
 }
 
 /// A compiled automation target (channel index into `CompiledSong::channels`).
@@ -128,6 +134,9 @@ pub struct CompiledSong {
     pub track_fx: Vec<Option<crate::fx::ChainRt>>,
     /// Master-bus chain (every mode).
     pub master_fx: Option<crate::fx::ChainRt>,
+    /// Track fader gains (left, right) per playlist track, applied after the track's chain
+    /// (song mode; index = track). Missing entries are unity.
+    pub track_gain: Vec<(f32, f32)>,
 }
 
 impl CompiledSong {
@@ -146,6 +155,7 @@ impl CompiledSong {
             items: Vec::new(),
             track_fx: Vec::new(),
             master_fx: None,
+            track_gain: Vec::new(),
         }
     }
 }
@@ -201,6 +211,8 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                 volume: c.volume,
                 pan: c.pan,
                 audible,
+                id: c.id,
+                smooth: [crate::fx::Ramp::at(gain_l), crate::fx::Ramp::at(gain_r)],
             }
         })
         .collect()
@@ -324,6 +336,13 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
             // Track chains: only audible tracks are processed (a muted track's chain never runs).
             song.track_fx = (0..project.playlist.tracks.min(crate::engine::MAX_TRACKS as u32))
                 .map(|t| project.playlist.fx.get(&t).filter(|_| project.playlist.track_audible(t)).and_then(|fx| fx.compile()))
+                .collect();
+            // Track faders: the same balance law as channels (frozen; see docs/decisions.md).
+            song.track_gain = (0..project.playlist.tracks.min(crate::engine::MAX_TRACKS as u32))
+                .map(|t| {
+                    let m = project.playlist.track_mix(t);
+                    pan_gains(m.volume, m.pan)
+                })
                 .collect();
             song.automation = automation_lanes(project);
             // Event-editor controller lanes of every audible clip, placed like its notes.

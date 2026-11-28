@@ -5,7 +5,7 @@
 //! * replaced songs / samples leave on a second SPSC queue to be freed by the UI thread,
 //! * telemetry (playhead, voice count) is published through atomics.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::compile::{CompiledSong, Event};
@@ -23,7 +23,32 @@ pub const MAX_TRACKS: usize = 64;
 const BUSES: usize = MAX_TRACKS + 1;
 /// Meter slots published per bus (track buses, then the master).
 pub const METER_BUSES: usize = MAX_TRACKS + 1;
+/// Channels with a mixer meter (rack positions beyond this are not metered).
+pub const MAX_METER_CHANNELS: usize = 1024;
+/// Mixer meter slots: channels, then tracks, then the master.
+pub const METER_SLOTS: usize = MAX_METER_CHANNELS + MAX_TRACKS + 1;
 const KILL_FADE: u16 = 64;
+
+/// A mixer meter tap point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeterSlot {
+    /// Rack position (post channel gain / pan, summed over the channel's voices).
+    Channel(usize),
+    /// Playlist track (post chain, post track fader).
+    Track(usize),
+    /// Post master fader (before the output soft clipper).
+    Master,
+}
+
+impl MeterSlot {
+    pub fn index(self) -> usize {
+        match self {
+            MeterSlot::Channel(i) => i.min(MAX_METER_CHANNELS - 1),
+            MeterSlot::Track(t) => MAX_METER_CHANNELS + t.min(MAX_TRACKS - 1),
+            MeterSlot::Master => MAX_METER_CHANNELS + MAX_TRACKS,
+        }
+    }
+}
 const COMMAND_CAPACITY: usize = 256;
 
 /// UI → audio messages.
@@ -72,6 +97,12 @@ pub struct Shared {
     /// Effect meters (f32 bits, e.g. compressor gain reduction in dB): index
     /// `bus * fx::MAX_SLOTS + slot`, bus `MAX_TRACKS` = master.
     pub fx_meters: Box<[std::sync::atomic::AtomicU32]>,
+    /// Mixer meters: highest |sample| since the UI last took it (f32 bits; non-negative floats
+    /// order like their bits, so the audio thread publishes with one `fetch_max` per strip and
+    /// block and the UI's 30 Hz poll never misses a peak between polls). Index: [`MeterSlot`].
+    pub meter_peaks: Box<[AtomicU32]>,
+    /// Clip latches: set by the audio thread when a strip reaches |x| ≥ 1.0, cleared only by the UI.
+    pub meter_clips: Box<[AtomicBool]>,
 }
 
 impl Default for Shared {
@@ -84,6 +115,8 @@ impl Default for Shared {
             capture_gate: Arc::new(AtomicBool::new(false)),
             counting_in: AtomicBool::new(false),
             fx_meters: (0..METER_BUSES * crate::fx::MAX_SLOTS).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
+            meter_peaks: (0..METER_SLOTS).map(|_| AtomicU32::new(0)).collect(),
+            meter_clips: (0..METER_SLOTS).map(|_| AtomicBool::new(false)).collect(),
         }
     }
 }
@@ -92,6 +125,27 @@ impl Shared {
     /// Meter value of effect `slot` on `bus` (`MAX_TRACKS` = master).
     pub fn fx_meter(&self, bus: usize, slot: usize) -> f32 {
         self.fx_meters.get(bus * crate::fx::MAX_SLOTS + slot).map_or(0.0, |a| f32::from_bits(a.load(Ordering::Relaxed)))
+    }
+
+    /// Take the peak (linear) a strip reached since the last call (UI side; resets it).
+    pub fn take_peak(&self, slot: MeterSlot) -> f32 {
+        f32::from_bits(self.meter_peaks[slot.index()].swap(0, Ordering::Relaxed))
+    }
+
+    /// Whether a strip has clipped since its latch was last reset.
+    pub fn clipped(&self, slot: MeterSlot) -> bool {
+        self.meter_clips[slot.index()].load(Ordering::Relaxed)
+    }
+
+    pub fn reset_clip(&self, slot: MeterSlot) {
+        self.meter_clips[slot.index()].store(false, Ordering::Relaxed);
+    }
+
+    /// "Reset all" clip indicators.
+    pub fn reset_all_clips(&self) {
+        for c in self.meter_clips.iter() {
+            c.store(false, Ordering::Relaxed);
+        }
     }
 
     pub fn playhead(&self) -> f64 {
@@ -218,7 +272,21 @@ pub struct Engine {
     event_track: u16,
     /// Edit cursor (ticks): where Play starts and Stop returns.
     edit_cursor: Option<f64>,
+    /// Smoothed track-fader (left, right) and master gains; ramp length in frames.
+    track_ramp: [[Ramp; 2]; MAX_TRACKS],
+    master_ramp: Ramp,
+    ramp_len: u32,
+    /// Some channel's smoothed gain is still moving.
+    chan_ramping: bool,
+    /// Meters: this frame's per-channel sums, the channels touched this frame, and the block
+    /// peaks per [`MeterSlot`] (all preallocated).
+    chan_frame: Box<[[f32; 2]]>,
+    touched: Box<[u16]>,
+    n_touched: usize,
+    block_peaks: Box<[f32]>,
 }
+
+use crate::fx::Ramp;
 
 /// Most audio items that can sound at the same instant (further overlapping items are skipped).
 pub const MAX_ACTIVE_ITEMS: usize = 512;
@@ -274,8 +342,17 @@ impl Engine {
             buses: [[0.0; 2]; BUSES],
             event_track: crate::compile::NO_TRACK,
             edit_cursor: None,
+            track_ramp: [[Ramp::at(1.0); 2]; MAX_TRACKS],
+            master_ramp: Ramp::at(1.0),
+            ramp_len: (crate::fx::RAMP_SECS * sample_rate.max(1) as f32).round() as u32,
+            chan_ramping: false,
+            chan_frame: vec![[0.0f32; 2]; MAX_METER_CHANNELS].into_boxed_slice(),
+            touched: vec![0u16; MAX_VOICES].into_boxed_slice(),
+            n_touched: 0,
+            block_peaks: vec![0.0f32; METER_SLOTS].into_boxed_slice(),
         };
         e.prepare_all_fx();
+        e.adopt_gains(None, false);
         e
     }
 
@@ -326,7 +403,11 @@ impl Engine {
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count() + self.preview.active as usize
     }
-    pub fn song(&self) -> &CompiledSong {
+    /// Telemetry and meters (the controller's `shared` for a live engine).
+    pub fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+        pub fn song(&self) -> &CompiledSong {
         &self.song
     }
 
@@ -344,16 +425,59 @@ impl Engine {
 
     // ---------- control (also callable directly in offline mode) ----------
 
+    /// Point the channel, track and master gain smoothers at the current song's targets: a
+    /// ramp over [`crate::fx::RAMP_SECS`] from where they are when `ramp` (a song replaced
+    /// during playback), otherwise a jump. Channel smoothers follow their channel by id, so
+    /// deleting or reordering channels never hands one channel's gain to another.
+    fn adopt_gains(&mut self, old: Option<&CompiledSong>, ramp: bool) {
+        let n = if ramp { self.ramp_len } else { 0 };
+        let mut moving = false;
+        if let Some(old) = old {
+            for (i, c) in self.song.channels.iter_mut().enumerate() {
+                let prev = match old.channels.get(i) {
+                    Some(o) if o.id == c.id => Some(o),
+                    _ => old.channels.iter().find(|o| o.id == c.id),
+                };
+                if let (Some(o), true) = (prev, ramp) {
+                    for k in 0..2 {
+                        c.smooth[k] = Ramp::at(o.smooth[k].cur);
+                    }
+                    c.smooth[0].set(c.gain_l, n);
+                    c.smooth[1].set(c.gain_r, n);
+                    moving |= !c.smooth[0].settled() || !c.smooth[1].settled();
+                }
+            }
+        }
+        self.chan_ramping = moving;
+        for t in 0..MAX_TRACKS {
+            let (l, r) = self.song.track_gain.get(t).copied().unwrap_or((1.0, 1.0));
+            self.track_ramp[t][0].set(l, n);
+            self.track_ramp[t][1].set(r, n);
+        }
+        self.master_ramp.set(self.song.master, n);
+    }
+
     pub fn set_song(&mut self, mut song: Box<CompiledSong>) {
         self.adopt_fx(&mut song);
         let old = std::mem::replace(&mut self.song, song);
-        self.dispose(Garbage::Song(old));
-        let n = self.song.channels.len();
-        for v in self.voices.iter_mut() {
-            if v.active && v.channel as usize >= n {
-                v.active = false;
+        let ramp = self.playing || self.countin_left > 0;
+        self.adopt_gains(Some(&old), ramp);
+        // Voices follow their channel by id: when channels were deleted or reordered, a sounding
+        // voice keeps its own channel (and is dropped if that channel is gone), never inheriting
+        // another channel's instrument.
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            let ci = v.channel as usize;
+            let id = old.channels.get(ci).map(|c| c.id);
+            match id {
+                Some(id) if self.song.channels.get(ci).is_some_and(|c| c.id == id) => {}
+                Some(id) => match self.song.channels.iter().position(|c| c.id == id) {
+                    Some(j) => v.channel = j as u16,
+                    None => v.active = false,
+                },
+                None => v.active = false,
             }
         }
+        self.dispose(Garbage::Song(old));
         if self.playing && self.song.looping && !self.recording && (self.tick >= self.song.loop_end || self.tick < 0.0) {
             self.tick = self.song.loop_start;
         }
@@ -702,6 +826,7 @@ impl Engine {
             }
         }
         self.publish_meters();
+        self.publish_mixer_meters();
         self.shared.set_playhead(self.tick);
         self.shared.playing.store(self.playing, Ordering::Relaxed);
         self.shared.active_voices.store(self.active_voices(), Ordering::Relaxed);
@@ -721,6 +846,24 @@ impl Engine {
         }
     }
 
+    /// Publish this block's mixer peaks: one atomic `fetch_max` per strip that had signal, and a
+    /// latched clip flag at |x| ≥ 1.0. Fixed indices, no locks, no allocation.
+    fn publish_mixer_meters(&mut self) {
+        let nch = self.song.channels.len().min(MAX_METER_CHANNELS);
+        let slots = (0..nch).chain(MAX_METER_CHANNELS..METER_SLOTS);
+        for i in slots {
+            let p = self.block_peaks[i];
+            if p > 0.0 {
+                let p = if p.is_finite() { p } else { f32::MAX };
+                self.shared.meter_peaks[i].fetch_max(p.to_bits(), Ordering::Relaxed);
+                if p >= 1.0 {
+                    self.shared.meter_clips[i].store(true, Ordering::Relaxed);
+                }
+                self.block_peaks[i] = 0.0;
+            }
+        }
+    }
+
     /// Apply automation lanes at the current tick (no allocation).
     fn apply_automation(&mut self) {
         use crate::compile::{pan_gains, LaneTarget};
@@ -729,7 +872,10 @@ impl Engine {
         for lane in &song.automation {
             let Some(v) = lane.value_at(tick) else { continue };
             match lane.target {
-                LaneTarget::Master => song.master = v,
+                LaneTarget::Master => {
+                    song.master = v;
+                    self.master_ramp = Ramp::at(v);
+                }
                 LaneTarget::Pitch(i) => {
                     if let Some(c) = song.channels.get_mut(i as usize) {
                         c.bend = v;
@@ -745,6 +891,7 @@ impl Engine {
                     let (l, r) = if c.audible { pan_gains(c.volume, c.pan) } else { (0.0, 0.0) };
                     c.gain_l = l;
                     c.gain_r = r;
+                    c.smooth = [Ramp::at(l), Ramp::at(r)];
                 }
             }
         }
@@ -810,6 +957,15 @@ impl Engine {
             }
         }
 
+        if self.chan_ramping {
+            let mut moving = false;
+            for c in self.song.channels.iter_mut() {
+                c.smooth[0].tick();
+                c.smooth[1].tick();
+                moving |= !c.smooth[0].settled() || !c.smooth[1].settled();
+            }
+            self.chan_ramping = moving;
+        }
         let channels = &self.song.channels;
         for v in self.voices.iter_mut().filter(|v| v.active) {
             let Some(c) = channels.get(v.channel as usize) else {
@@ -875,15 +1031,48 @@ impl Engine {
                     (pl, pr) = crate::compile::pan_gains(1.0, (v.pan + c.lfo.pan * lfo).clamp(-1.0, 1.0));
                 }
             }
+            let (a, b2) = (f[0] * c.smooth[0].cur * pl * g, f[1] * c.smooth[1].cur * pr * g);
             let b = &mut self.buses[v.bus as usize];
-            b[0] += f[0] * c.gain_l * pl * g;
-            b[1] += f[1] * c.gain_r * pr * g;
+            b[0] += a;
+            b[1] += b2;
+            // Channel meter tap: this voice's post-gain/pan contribution (read-only).
+            let ci = v.channel as usize;
+            if ci < MAX_METER_CHANNELS {
+                let cf = &mut self.chan_frame[ci];
+                cf[0] += a;
+                cf[1] += b2;
+                if self.n_touched < self.touched.len() {
+                    self.touched[self.n_touched] = v.channel;
+                    self.n_touched += 1;
+                }
+            }
         }
-        // Track chains (pre-fader; tracks have no fader of their own), then sum the buses.
+        for k in 0..self.n_touched {
+            let ci = self.touched[k] as usize;
+            let [l, r] = self.chan_frame[ci];
+            let pk = &mut self.block_peaks[ci];
+            *pk = pk.max(l.abs()).max(r.abs());
+            self.chan_frame[ci] = [0.0; 2];
+        }
+        self.n_touched = 0;
+        // Track chains (pre-fader), then the track fader (volume / pan), then sum the buses.
+        let ntracks = self.song.track_gain.len().min(MAX_TRACKS);
         for (t, chain) in self.song.track_fx.iter_mut().enumerate().take(MAX_TRACKS) {
             if let Some(c) = chain {
                 c.process(&mut self.buses[t]);
             }
+        }
+        for t in 0..ntracks {
+            let [gl, gr] = &mut self.track_ramp[t];
+            gl.tick();
+            gr.tick();
+            let b = &mut self.buses[t];
+            if gl.cur != 1.0 || gr.cur != 1.0 {
+                b[0] *= gl.cur;
+                b[1] *= gr.cur;
+            }
+            let pk = &mut self.block_peaks[MAX_METER_CHANNELS + t];
+            *pk = pk.max(b[0].abs()).max(b[1].abs());
         }
         let mut acc = [0.0f32; 2];
         for b in &self.buses {
@@ -893,9 +1082,14 @@ impl Engine {
         if let Some(c) = self.song.master_fx.as_mut() {
             c.process(&mut acc);
         }
-        let m = self.song.master;
-        acc[0] = soft_clip(acc[0] * m);
-        acc[1] = soft_clip(acc[1] * m);
+        self.master_ramp.tick();
+        let m = self.master_ramp.cur;
+        acc[0] *= m;
+        acc[1] *= m;
+        let pk = &mut self.block_peaks[MAX_METER_CHANNELS + MAX_TRACKS];
+        *pk = pk.max(acc[0].abs()).max(acc[1].abs());
+        acc[0] = soft_clip(acc[0]);
+        acc[1] = soft_clip(acc[1]);
 
         if self.preview.active {
             if let Some(s) = &self.preview.sampler {

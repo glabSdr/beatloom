@@ -1384,6 +1384,10 @@ pub struct Playlist {
     /// Per-track effect chains (track index → chain), pre-fader.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fx: std::collections::BTreeMap<u32, crate::fx::TrackFx>,
+    /// Track faders (volume / pan, post chain). Tracks absent from the map sit at unity, centre,
+    /// so projects saved before the mixer load unchanged.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mix: std::collections::BTreeMap<u32, crate::mixer::TrackMix>,
 }
 
 impl Playlist {
@@ -1429,6 +1433,23 @@ impl Playlist {
         }
     }
     /// Whether clips on track `t` are heard: not muted, and soloed if anything is.
+    /// Track fader state (unity, centre when never touched).
+    pub fn track_mix(&self, t: u32) -> crate::mixer::TrackMix {
+        self.mix.get(&t).copied().unwrap_or_default()
+    }
+
+    /// Change a track's fader state; unity entries are dropped so the file stays minimal.
+    pub fn update_track_mix(&mut self, t: u32, f: impl FnOnce(&mut crate::mixer::TrackMix)) {
+        let mut m = self.track_mix(t);
+        f(&mut m);
+        m.sanitize();
+        if m.is_default() {
+            self.mix.remove(&t);
+        } else {
+            self.mix.insert(t, m);
+        }
+    }
+
     pub fn track_audible(&self, t: u32) -> bool {
         !self.track_muted(t) && (self.solo_tracks.is_empty() || self.track_soloed(t))
     }
@@ -1440,7 +1461,7 @@ fn default_tracks() -> u32 {
 
 impl Default for Playlist {
     fn default() -> Self {
-        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), items: Vec::new(), automation: Vec::new(), markers: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default(), fx: Default::default() }
+        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), items: Vec::new(), automation: Vec::new(), markers: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default(), fx: Default::default(), mix: Default::default() }
     }
 }
 
@@ -1884,6 +1905,10 @@ impl Project {
             fx.sanitize();
         }
         self.playlist.fx.retain(|t, fx| *t < 64 && !fx.is_default());
+        for m in self.playlist.mix.values_mut() {
+            m.sanitize();
+        }
+        self.playlist.mix.retain(|t, m| *t < 64 && !m.is_default());
         self.master_fx.sanitize();
     }
 
