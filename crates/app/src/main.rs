@@ -24,6 +24,8 @@ use dioxus::prelude::*;
 use state::{AudioBridge, Modal, Studio, Toast, UiState, View};
 
 const CSS: &str = include_str!("../assets/tailwind.css");
+/// Design tokens (assets/tokens.css): loaded after Tailwind, so they win.
+const TOKENS: &str = include_str!("../assets/tokens.css");
 
 fn main() {
     let cfg = dioxus::desktop::Config::new()
@@ -36,8 +38,8 @@ fn main() {
         .with_menu(None)
         // HTML drag-and-drop (browser → channel rack) needs the native file-drop handler off.
         .with_disable_drag_drop_handler(true)
-        .with_background_color((24, 26, 33, 255))
-        .with_custom_head(format!("<style>{CSS}</style>"));
+        .with_background_color((15, 15, 18, 255)) // = --bl-bg-base (window colour before the page paints)
+        .with_custom_head(format!("<style>{CSS}</style><style>{TOKENS}</style>"));
     dioxus::LaunchBuilder::desktop().with_cfg(cfg).launch(App);
 }
 

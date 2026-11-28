@@ -1,0 +1,186 @@
+/* Beatloom design tokens — the single source of truth for color, radius, spacing and type.
+   Loaded after tailwind.css. Components consume these tokens (directly via var(--bl-*), or through
+   the Tailwind/shadcn variables re-pointed below); they never define visual values themselves.
+   This is the only file in the app that may contain hex colors (`tokens::tests` enforces it). */
+
+:root {
+  /* ---- Color: neutral cool-gray base, ONE desaturated amber accent ---- */
+  --bl-bg-base: #0F0F12;        /* app background */
+  --bl-bg-panel: #16161B;       /* panels */
+  --bl-bg-raised: #1D1D24;      /* inputs, raised controls */
+  --bl-bg-hover: #24242D;       /* hover fills */
+  --bl-border-subtle: #26262E;  /* panel separation */
+  --bl-border: #33333E;         /* control outlines */
+  --bl-text-primary: #E8E8EC;
+  --bl-text-secondary: #9A9AA6;
+  --bl-text-muted: #63636F;     /* disabled, hints, status bar (brief: #62626E = 2.998:1 on bg-panel; one step up passes 3:1) */
+  --bl-accent: #D4A24E;         /* THE accent: play, selection, active tab, graph bars */
+  --bl-accent-hover: #E0B268;
+  --bl-accent-dim: #8A6A32;     /* borders of accented elements */
+  --bl-record: #C14A3A;         /* record button / LED only */
+  --bl-signal: #5B9E6E;         /* activity LEDs only, dots <= 8px */
+
+  /* ---- Radius ---- */
+  --bl-radius-sm: 3px;          /* buttons, inputs, tabs */
+  --bl-radius-md: 5px;          /* panels, dialogs */
+  --bl-radius-round: 50%;       /* LED dots and toggle knobs only */
+
+  /* ---- Spacing: 4px grid ---- */
+  --bl-space-1: 4px;            /* dense list rows */
+  --bl-space-2: 8px;            /* control gaps */
+  --bl-space-3: 12px;           /* panel padding */
+  --bl-space-4: 16px;
+  --bl-space-6: 24px;
+
+  /* ---- Type ---- */
+  --bl-label-size: 11px;
+  --bl-value-size: 12px;
+  --bl-weight-max: 500;
+
+  /* ---- Elevation ---- */
+  --bl-shadow-dialog: 0 8px 24px color-mix(in srgb, var(--bl-bg-base) 70%, transparent);
+
+  /* ---- Tailwind / shadcn variables, re-pointed at the tokens ---- */
+  --background: var(--bl-bg-base);
+  --foreground: var(--bl-text-primary);
+  --card: var(--bl-bg-panel);
+  --card-foreground: var(--bl-text-primary);
+  --popover: var(--bl-bg-panel);
+  --popover-foreground: var(--bl-text-primary);
+  --primary: var(--bl-accent);
+  --primary-foreground: var(--bl-bg-base);
+  --secondary: var(--bl-bg-raised);
+  --secondary-foreground: var(--bl-text-primary);
+  --muted: var(--bl-bg-raised);
+  --muted-foreground: var(--bl-text-secondary);
+  --accent: var(--bl-accent);              /* one accent family: the old teal accent is gone */
+  --accent-foreground: var(--bl-bg-base);
+  --destructive: var(--bl-record);
+  --success: var(--bl-signal);
+  --warning: var(--bl-accent);
+  --border: var(--bl-border-subtle);
+  --input: var(--bl-border);
+  --ring: var(--bl-accent-dim);
+  --radius: var(--bl-radius-md);           /* rounded-lg = 5px, rounded-md = calc(5px - 2px) = 3px */
+  --color-white: var(--bl-text-primary);
+  --color-black: var(--bl-bg-base);
+  --color-zinc-200: var(--bl-text-secondary);   /* piano white keys */
+  --color-zinc-700: var(--bl-bg-base);
+  --color-violet-500: var(--bl-accent);          /* automation clips: accent family */
+  --font-mono: var(--font-sans);                 /* one family; numbers use tabular-nums */
+  --font-weight-semibold: var(--bl-weight-max);
+  --font-weight-bold: var(--bl-weight-max);
+  --text-sm: 13px;
+  --text-base: 13px;
+  --default-transition-duration: 120ms;
+}
+
+::-webkit-scrollbar-thumb { border-radius: var(--bl-radius-sm); }
+select { padding-right: var(--bl-space-6); }
+
+body {
+  background: var(--bl-bg-base);
+  color: var(--bl-text-primary);
+  font-family: var(--font-sans);
+}
+
+/* ---- Radius: every Tailwind radius utility resolves to a token ---- */
+.rounded, .rounded-sm, .rounded-t, .rounded-\[2px\], .rounded-\[3px\] { border-radius: var(--bl-radius-sm); }
+.rounded-xl, .rounded-2xl { border-radius: var(--bl-radius-md); }
+.rounded-full { border-radius: var(--bl-radius-round); }
+
+/* ---- Elevation: no shadows on controls; one subtle shadow on floating dialogs ---- */
+.shadow, .shadow-xs, .shadow-sm, .shadow-md, .shadow-lg, .shadow-xl, .shadow-2xl,
+.shadow-\[0_0_6px_var\(--success\)\] { box-shadow: none; }
+[data-name="Dialog"] > [role="dialog"] { box-shadow: var(--bl-shadow-dialog); }
+
+/* ---- Type ---- */
+.font-mono { font-variant-numeric: tabular-nums; }
+.text-\[9px\] { font-size: 10px; }
+.bl-label {
+  font-size: var(--bl-label-size);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--bl-text-secondary);
+  font-weight: var(--bl-weight-max);
+}
+.bl-value {
+  font-size: var(--bl-value-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--bl-text-primary);
+}
+
+/* ---- Controls ---- */
+button, input, select { transition: background-color 120ms, border-color 120ms, color 120ms; }
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: none;
+  border-color: var(--bl-accent-dim);
+  box-shadow: none;
+}
+
+/* Buttons: flat raised + border; active = accent-dim border + accent text. */
+.bl-btn {
+  background: var(--bl-bg-raised);
+  border: 1px solid var(--bl-border);
+  border-radius: var(--bl-radius-sm);
+  color: var(--bl-text-primary);
+}
+.bl-btn:hover:not(:disabled) { background: var(--bl-bg-hover); }
+.bl-btn-ghost { background: transparent; border: 1px solid transparent; border-radius: var(--bl-radius-sm); color: var(--bl-text-secondary); }
+.bl-btn-ghost:hover:not(:disabled) { background: var(--bl-bg-hover); color: var(--bl-text-primary); }
+.bl-btn-active, .bl-btn-active:hover:not(:disabled) {
+  background: var(--bl-bg-raised);
+  border: 1px solid var(--bl-accent-dim);
+  color: var(--bl-accent);
+}
+/* The ONLY filled-accent control. */
+.bl-btn-play { background: var(--bl-accent); border: 1px solid var(--bl-accent); border-radius: var(--bl-radius-sm); color: var(--bl-bg-base); }
+.bl-btn-play:hover:not(:disabled) { background: var(--bl-accent-hover); border-color: var(--bl-accent-hover); }
+.bl-btn-record { background: var(--bl-bg-raised); border: 1px solid var(--bl-border); border-radius: var(--bl-radius-sm); color: var(--bl-record); }
+.bl-btn-record:hover:not(:disabled) { background: var(--bl-bg-hover); }
+.bl-btn-recording { background: var(--bl-bg-raised); border: 1px solid var(--bl-record); border-radius: var(--bl-radius-sm); color: var(--bl-record); }
+
+/* Tabs: active = 2px accent underline; inactive = text-secondary. */
+.bl-tab { color: var(--bl-text-secondary); border-bottom: 2px solid transparent; border-radius: 0; }
+.bl-tab:hover { color: var(--bl-text-primary); }
+.bl-tab-active { color: var(--bl-text-primary); border-bottom: 2px solid var(--bl-accent); border-radius: 0; }
+
+/* Sliders: 4px track, 12px round thumb, accent only while dragging. */
+input[type="range"][data-name="Slider"] { -webkit-appearance: none; appearance: none; background: transparent; height: 12px; }
+input[type="range"][data-name="Slider"]::-webkit-slider-runnable-track {
+  height: 4px; background: var(--bl-bg-raised); border: 1px solid var(--bl-border); border-radius: var(--bl-radius-sm);
+}
+input[type="range"][data-name="Slider"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 12px; height: 12px; margin-top: -5px;
+  border-radius: var(--bl-radius-round); background: var(--bl-text-secondary); border: 1px solid var(--bl-border);
+}
+input[type="range"][data-name="Slider"]:active::-webkit-slider-thumb { background: var(--bl-accent); border-color: var(--bl-accent-dim); }
+input[type="range"][data-name="Slider"]::-moz-range-track { height: 4px; background: var(--bl-bg-raised); border: 1px solid var(--bl-border); border-radius: var(--bl-radius-sm); }
+input[type="range"][data-name="Slider"]::-moz-range-thumb { width: 12px; height: 12px; border-radius: var(--bl-radius-round); background: var(--bl-text-secondary); border: 1px solid var(--bl-border); }
+input[type="range"][data-name="Slider"]:active::-moz-range-thumb { background: var(--bl-accent); }
+
+/* Switch: knob turns accent when on; the track gets an accent-dim outline, never an accent fill. */
+.bl-switch { background: var(--bl-bg-raised); border: 1px solid var(--bl-border); border-radius: var(--bl-radius-sm); }
+.bl-switch[data-state="checked"] { border-color: var(--bl-accent-dim); }
+.bl-switch-knob { background: var(--bl-text-muted); border-radius: var(--bl-radius-round); }
+.bl-switch[data-state="checked"] .bl-switch-knob { background: var(--bl-accent); }
+
+/* LEDs: 8px dots in their named roles only. */
+.bl-led { width: 8px; height: 8px; border-radius: var(--bl-radius-round); background: var(--bl-bg-hover); border: 1px solid var(--bl-border); }
+.bl-led-signal { background: var(--bl-signal); border-color: var(--bl-signal); }
+.bl-led-record { background: var(--bl-record); border-color: var(--bl-record); }
+
+/* Rows: panel background, 1px subtle separators; selected = 2px accent-dim left edge. */
+.bl-row { background: var(--bl-bg-panel); border-bottom: 1px solid var(--bl-border-subtle); border-left: 2px solid transparent; border-radius: 0; }
+.bl-row-selected { border-left-color: var(--bl-accent-dim); }
+
+/* Step cells and graph bars. */
+.bl-step-off { background: var(--bl-bg-raised); border: 1px solid var(--bl-border-subtle); }
+.bl-step-off-alt { background: var(--bl-bg-hover); border: 1px solid var(--bl-border-subtle); }
+.bl-step-off:hover, .bl-step-off-alt:hover { border-color: var(--bl-border); }
+.bl-step-on { background: var(--bl-accent); border: 1px solid var(--bl-accent-dim); }
+.bl-bar-on { background: var(--bl-accent); }
+.bl-bar-off { background: var(--bl-text-muted); }
+
+/* Status bar. */
+.bl-status { color: var(--bl-text-muted); font-size: 11px; }

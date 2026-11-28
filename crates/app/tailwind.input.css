@@ -6,30 +6,9 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Dark theme tokens (shadcn-style variables used by the rust-ui components). */
-:root {
-  --radius: 0.5rem;
-  --background: oklch(0.17 0.012 265);
-  --foreground: oklch(0.95 0.005 265);
-  --card: oklch(0.205 0.014 265);
-  --card-foreground: oklch(0.95 0.005 265);
-  --popover: oklch(0.22 0.014 265);
-  --popover-foreground: oklch(0.95 0.005 265);
-  --primary: oklch(0.8 0.15 78);
-  --primary-foreground: oklch(0.22 0.04 78);
-  --secondary: oklch(0.28 0.014 265);
-  --secondary-foreground: oklch(0.93 0.005 265);
-  --muted: oklch(0.25 0.012 265);
-  --muted-foreground: oklch(0.68 0.015 265);
-  --accent: oklch(0.72 0.12 195);
-  --accent-foreground: oklch(0.18 0.03 195);
-  --destructive: oklch(0.63 0.21 25);
-  --success: oklch(0.72 0.17 150);
-  --warning: oklch(0.8 0.15 85);
-  --border: oklch(0.31 0.014 265);
-  --input: oklch(0.3 0.014 265);
-  --ring: oklch(0.8 0.15 78);
-}
+/* Theme variables (colors, radius, type) come from the design tokens: assets/tokens.css is the
+   single source of truth. The app also loads it after the compiled stylesheet. */
+@import "./assets/tokens.css";
 
 @theme inline {
   --color-background: var(--background);
@@ -59,14 +38,14 @@
 
 @layer base {
   * { @apply border-border; }
-  html, body { @apply bg-background text-foreground h-full overflow-hidden select-none; font-family: ui-sans-serif, system-ui, sans-serif; }
+  html, body { @apply bg-background text-foreground h-full overflow-hidden select-none; font-family: var(--font-sans); }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
-  ::-webkit-scrollbar-thumb { background: var(--secondary); border-radius: 6px; }
+  ::-webkit-scrollbar-thumb { background: var(--secondary); border-radius: var(--bl-radius-sm); }
   ::-webkit-scrollbar-track { background: transparent; }
   input[type=number]::-webkit-inner-spin-button { opacity: 0.4; }
   :root { color-scheme: dark; }
   select { appearance: none; -webkit-appearance: none; background-color: var(--background); color: var(--foreground);
     background-image: linear-gradient(45deg, transparent 50%, var(--muted-foreground) 50%), linear-gradient(135deg, var(--muted-foreground) 50%, transparent 50%);
-    background-position: calc(100% - 12px) 55%, calc(100% - 8px) 55%; background-size: 4px 4px; background-repeat: no-repeat; padding-right: 1.25rem; }
+    background-position: calc(100% - 12px) 55%, calc(100% - 8px) 55%; background-size: 4px 4px; background-repeat: no-repeat; padding-right: var(--bl-space-6); }
   option { background-color: var(--popover); color: var(--popover-foreground); }
 }
