@@ -58,7 +58,17 @@ fn App() -> Element {
     let nav_pr = use_signal(|| viewport::NavState::new(beatloom_core::nav::ZOOM_DEFAULT_PIANO));
     let note_sel = use_signal(Vec::<usize>::new);
     let note_cursor = use_signal(|| 0u32);
-    let s = use_context_provider(|| Studio { project, ui, audio, library, settings, toast, transport, history, rec, peaks, dnd, nav_pl, nav_pr, note_sel, note_cursor });
+    let cursor = use_signal(beatloom_core::cursor::EditCursor::default);
+    let s = use_context_provider(|| Studio { project, ui, audio, library, settings, toast, transport, history, rec, peaks, dnd, nav_pl, nav_pr, note_sel, note_cursor, cursor });
+
+    // Mirror the edit cursor into the engine (song mode): Play starts there, Stop returns there.
+    use_effect(move || {
+        let c = cursor();
+        let song = ui.read().song_mode;
+        let bpm = project.read().bpm;
+        let mut a = s.audio;
+        a.write().send(Command::SetCursor(song.then(|| c.ticks(bpm))));
+    });
 
     // Waveform peaks for newly loaded assets (background threads).
     use_effect(move || {

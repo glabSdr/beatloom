@@ -336,47 +336,25 @@ pub fn live_selection(s: Studio) -> Vec<ItemId> {
     sel.into_iter().filter(|id| p.item(*id).is_some()).collect()
 }
 
-/// Split targets: the selection, or every item under the edit cursor when nothing is selected.
-fn split_targets(s: Studio, at: u64) -> Vec<ItemId> {
-    let sel = live_selection(s);
-    if !sel.is_empty() {
-        return sel;
-    }
-    s.project.peek().playlist.items.iter().filter(|i| i.start_time < at && at < i.end_time()).map(|i| i.id).collect()
-}
-
-/// S: split at the edit cursor — the selected items (or every item under the cursor when nothing
-/// is selected) and the selected pattern clips (FL "Slice"). One undo step.
+/// S: split at the edit cursor (never the playhead): the selected items and clips crossing it,
+/// or everything crossing it when nothing is selected. Nothing there → nothing happens (no
+/// message, no undo step). Everything else is ONE undo step.
 pub fn split_at_cursor(s: Studio) {
-    let cursor = s.ui.peek().cursor;
-    let at = { let bpm = s.project.peek().bpm; ticks_to_flicks(cursor as f64, bpm) };
-    let ids = split_targets(s, at);
-    let (_, clips) = crate::commands::playlist_selection(s);
-    let (items_inside, clips_inside) = {
-        let p = s.project.peek();
-        let i = ids.iter().any(|id| p.item(*id).is_some_and(|i| i.start_time < at && at < i.end_time()));
-        let c: Vec<usize> = clips
-            .iter()
-            .copied()
-            .filter(|&ci| p.playlist.clips.get(ci).and_then(|c| p.pattern(c.pattern).map(|pt| (c, pt.bars()))).is_some_and(|(c, b)| c.start_tick() < cursor && cursor < c.start_tick() + c.len_ticks(b)))
-            .collect();
-        (i, c)
-    };
-    if !items_inside && clips_inside.is_empty() {
-        s.notify("Put the edit cursor (Ctrl+click the ruler) inside an item or a selected clip to split it", true);
+    let bpm = s.project.peek().bpm;
+    let c = *s.cursor.peek();
+    let (at, at_tick) = (beatloom_core::items::secs(c.secs), c.ticks(bpm).round().max(0.0) as u32);
+    let (sel_items, sel_clips) = crate::commands::playlist_selection(s);
+    let (ti, tc) = s.project.peek().split_targets(at, at_tick, &sel_items, &sel_clips);
+    if ti.is_empty() && tc.is_empty() {
         return;
     }
-    let mut out = Vec::new();
-    s.edit_step("Split", |p| {
-        if items_inside {
-            out = p.split_items_at(&ids, &[at]);
-        }
-        for ci in clips_inside {
-            p.playlist_slice_clip(ci, cursor);
-        }
-    });
+    let mut out = (Vec::new(), Vec::new());
+    s.edit_step("Split", |p| out = p.split_at_cursor(at, at_tick, &sel_items, &sel_clips));
     let mut ui = s.ui;
-    ui.write().selected_items = out;
+    let mut u = ui.write();
+    u.selected_items = out.0;
+    u.selected_clip = out.1.first().copied();
+    u.selected_clips = out.1;
 }
 
 /// Split the selected items at every grid line inside them (snap grid; 1/16 when snap is off).

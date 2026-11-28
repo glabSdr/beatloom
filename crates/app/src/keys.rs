@@ -34,6 +34,8 @@ pub enum KeyName {
     End,
     PageUp,
     PageDown,
+    ArrowLeft,
+    ArrowRight,
     F1,
     Other,
 }
@@ -85,6 +87,11 @@ pub enum Action {
     // Playlist only
     Split,
     SplitGrid,
+    /// Edit cursor ± one snap step (Left / Right) or ± one bar (Ctrl+Left / Ctrl+Right).
+    CursorBack,
+    CursorForward,
+    CursorBarBack,
+    CursorBarForward,
 }
 
 impl KeyPress {
@@ -148,6 +155,8 @@ pub fn route(editor: Editor, focus: Focus, k: &KeyPress) -> Option<Action> {
         return scoped;
     }
     match editor {
+        Editor::Playlist if k.key == KeyName::ArrowLeft && !a => Some(if c { CursorBarBack } else { CursorBack }),
+        Editor::Playlist if k.key == KeyName::ArrowRight && !a => Some(if c { CursorBarForward } else { CursorForward }),
         Editor::Playlist if !c && !a && k.ch("s") => Some(Split),
         Editor::Playlist if !c && !a && k.ch("g") => Some(SplitGrid),
         _ => None,
@@ -168,6 +177,8 @@ pub fn key_press(e: &dioxus::prelude::KeyboardEvent) -> KeyPress {
         Key::End => KeyName::End,
         Key::PageUp => KeyName::PageUp,
         Key::PageDown => KeyName::PageDown,
+        Key::ArrowLeft => KeyName::ArrowLeft,
+        Key::ArrowRight => KeyName::ArrowRight,
         Key::F1 => KeyName::F1,
         _ => KeyName::Other,
     };
@@ -189,6 +200,8 @@ mod tests {
             "End" => KeyName::End,
             "PgUp" => KeyName::PageUp,
             "PgDn" => KeyName::PageDown,
+            "Left" => KeyName::ArrowLeft,
+            "Right" => KeyName::ArrowRight,
             c => KeyName::Char(c.to_string()),
         };
         KeyPress { key, ctrl, shift, alt: false }
@@ -243,6 +256,13 @@ mod tests {
             (Playlist, "s", false, false, Some(Split)),
             (Playlist, "g", false, false, Some(SplitGrid)),
             (PianoRoll, "s", false, false, None),
+            // Edit cursor keys (playlist).
+            (Playlist, "Left", false, false, Some(CursorBack)),
+            (Playlist, "Right", false, false, Some(CursorForward)),
+            (Playlist, "Left", true, false, Some(CursorBarBack)),
+            (Playlist, "Right", true, false, Some(CursorBarForward)),
+            (PianoRoll, "Left", false, false, None),
+            (Rack, "Right", false, false, None),
         ];
         for (ed, key, ctrl, shift, want) in rows {
             assert_eq!(route(*ed, o, &k(key, *ctrl, *shift)), *want, "{ed:?} {key} ctrl={ctrl} shift={shift}");

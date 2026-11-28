@@ -65,6 +65,7 @@ pub fn dispatch(s: Studio, a: Action) -> bool {
             return nav_key(s, a);
         }
         Action::Split => crate::views::items::split_at_cursor(s),
+        Action::CursorBack | Action::CursorForward | Action::CursorBarBack | Action::CursorBarForward => move_cursor(s, a),
         Action::SplitGrid => crate::views::items::split_at_grid(s),
         Action::Copy | Action::Cut | Action::Paste | Action::Duplicate | Action::SelectAll | Action::Delete => {
             return match editor(s) {
@@ -77,7 +78,46 @@ pub fn dispatch(s: Studio, a: Action) -> bool {
     true
 }
 
+/// Keyboard moves of the edit cursor (playlist), clamped to [0, project end]; the view scrolls
+/// to keep the cursor visible.
+fn move_cursor(s: Studio, a: Action) {
+    let (end, _) = playlist_content(s);
+    let bpm = s.project.peek().bpm;
+    let snap = s.ui.peek().playlist_snap;
+    let c = *s.cursor.peek();
+    let next = match a {
+        Action::CursorBack => c.step(false, snap, bpm, end),
+        Action::CursorForward => c.step(true, snap, bpm, end),
+        Action::CursorBarBack => c.bar_step(false, bpm, end),
+        Action::CursorBarForward => c.bar_step(true, bpm, end),
+        _ => return,
+    };
+    s.set_cursor(next, true);
+    reveal_cursor(s);
+}
+
+/// Scroll the playlist so the edit cursor is on screen.
+fn reveal_cursor(s: Studio) {
+    let t = s.cursor.peek().secs;
+    let mut nav = s.nav_pl;
+    let (secs, h) = playlist_content(s);
+    let n = *nav.peek();
+    let (t0, t1) = n.view.visible(n.w);
+    if t < t0 || t > t1 {
+        let mut v = n.view;
+        v.scroll_x = (t - 0.25 * n.w / v.zoom_x).max(0.0);
+        let b = beatloom_core::nav::Bounds { content_secs: secs, content_h: h, viewport_w: n.w, viewport_h: n.h };
+        nav.write().view = beatloom_core::nav::clamp_scroll(v, &b);
+    }
+}
+
 fn nav_key(s: Studio, a: Action) -> bool {
+    // Home / End in the playlist also move the edit cursor to the project start / end.
+    if editor(s) == Editor::Playlist && matches!(a, Action::Home | Action::End) {
+        let (end, _) = playlist_content(s);
+        let c = if a == Action::Home { beatloom_core::cursor::EditCursor::home() } else { beatloom_core::cursor::EditCursor::end(end) };
+        s.set_cursor(c, true);
+    }
     match editor(s) {
         Editor::Playlist => {
             let (secs, h) = playlist_content(s);
@@ -132,10 +172,9 @@ fn set_playlist_selection(s: Studio, items: Vec<ItemId>, clips: Vec<usize>) {
     u.selected_items = items;
 }
 
-/// Paste position: the playhead while playing, else the edit cursor (ticks).
-fn playhead_tick(s: Studio) -> u32 {
-    let (tick, playing) = *s.transport.peek();
-    if playing && s.ui.peek().song_mode { tick.max(0.0) as u32 } else { s.ui.peek().cursor }
+/// Paste position: always the edit cursor, never the playhead (two-cursor model).
+fn paste_tick(s: Studio) -> u32 {
+    s.cursor_tick().round().max(0.0) as u32
 }
 
 fn playlist_clipboard(s: Studio, a: Action) -> bool {
@@ -164,7 +203,7 @@ fn playlist_clipboard(s: Studio, a: Action) -> bool {
             if cb.is_empty() {
                 return false; // empty clipboard: silently nothing
             }
-            let at = { let bpm = s.project.peek().bpm; ticks_to_flicks(playhead_tick(s) as f64, bpm) };
+            let at = { let bpm = s.project.peek().bpm; ticks_to_flicks(paste_tick(s) as f64, bpm) };
             let mut out = (Vec::new(), Vec::new());
             s.edit_step("Paste", |p| out = p.paste_clipboard(&cb, at));
             set_playlist_selection(s, out.0, out.1);

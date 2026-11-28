@@ -128,7 +128,18 @@ pub fn Playlist() -> Element {
     let item_ctx = super::items::DragCtx { px_per_tick: ppt, snap, track_h: TRACK_H, x_off, y_off, vw };
     let selected_items = ui.read().selected_items.clone();
     let selected_clips = ui.read().selected_clips.clone();
-    let cursor_tick = ui.read().cursor;
+    let cursor_tick = s.cursor.read().ticks(bpm) as u32;
+    let cursor_x = s.cursor.read().ticks(bpm) * ppt - x_off;
+    // Ruler drag: the edit cursor follows the mouse (scrub position, no audio scrubbing).
+    let mut ruler_drag = use_signal(|| false);
+    // Place the edit cursor at viewport x (snapped like everything else; Snap "None" = exact).
+    let place_cursor = move |x: f64, seek: bool| {
+        let (end, _) = crate::commands::playlist_content(s);
+        let snap = s.ui.peek().playlist_snap;
+        let bpm = s.project.peek().bpm;
+        let t = nav.peek().view.time_at(x);
+        s.set_cursor(beatloom_core::cursor::EditCursor::place(t, snap, bpm, end), seek);
+    };
     // Items to draw: the culled render list, with the drag preview applied.
     let item_views: Vec<ItemView> = {
         let p = s.project.read();
@@ -276,8 +287,8 @@ pub fn Playlist() -> Element {
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Add a track",
                     onclick: move |_| s.edit(|p| p.playlist.tracks = (p.playlist.tracks + 1).min(64)), "+ Track" }
                 span { class: "min-w-0 truncate text-xs text-muted-foreground",
-                    title: "Click: place pattern · Drag: move · Shift/Ctrl+click: add to / remove from selection · Right-drag: select · Right-click: delete · Wheel: tracks · Shift+wheel: time · Ctrl+wheel / pinch: zoom · Middle-drag: pan · Ruler: click = loop start, Shift+click = loop end, Ctrl+click = edit cursor",
-                    "Wheel: tracks · Shift+wheel: time · Ctrl+wheel: zoom · Middle-drag: pan" }
+                    title: "Ruler: click / drag = edit cursor (seeks while playing) · Ctrl+click = loop start · Shift+click = loop end · Alt+click = marker · ←/→ = cursor by snap, Ctrl+←/→ = by bar · S = split at the edit cursor · Click: place pattern · Drag: move · Shift/Ctrl+click: select · Right-drag: select · Right-click: delete · Wheel / Shift+wheel / Ctrl+wheel: scroll / time / zoom · Middle-drag: pan",
+                    "Ruler: click = edit cursor · ←/→ move it · S split at cursor · Ctrl+wheel zoom" }
             }
             div { class: "flex min-h-0 flex-1",
             if picker() { PickerPanel {} }
@@ -298,14 +309,31 @@ pub fn Playlist() -> Element {
                     }
                 },
                 onmousemove: move |e: MouseEvent| {
+                    if ruler_drag() {
+                        let x = e.client_coordinates().x - nav.peek().origin.0;
+                        place_cursor(x, false);
+                        return;
+                    }
                     if nav.peek().pan.is_some() {
                         let cc = e.client_coordinates();
                         let (secs, h) = content();
                         nav.write().pan_to(cc.x, cc.y, secs, h);
                     }
                 },
-                onmouseup: move |_| if nav.peek().pan.is_some() { nav.write().end_pan() },
-                onmouseleave: move |_| if nav.peek().pan.is_some() { nav.write().end_pan() },
+                onmouseup: move |_| {
+                    if ruler_drag() {
+                        ruler_drag.set(false);
+                        // A drag during playback seeks to where it ended.
+                        let c = *s.cursor.peek();
+                        s.set_cursor(c, true);
+                    }
+                    if nav.peek().pan.is_some() { nav.write().end_pan() }
+                },
+                onmouseleave: move |_| {
+                    // A ruler drag that leaves the window keeps the last position.
+                    ruler_drag.set(false);
+                    if nav.peek().pan.is_some() { nav.write().end_pan() }
+                },
                 // Ruler: adaptive bar.beat labels, loop region, markers, edit cursor.
                 div { class: "flex h-6 shrink-0 border-b bg-card",
                     div { class: "shrink-0 border-r bg-card px-1 text-[10px] leading-6 text-muted-foreground", style: "width: {HEADER_W}px;", title: "Position under the edit cursor (bar.beat)",
@@ -315,32 +343,31 @@ pub fn Playlist() -> Element {
                         onmousedown: move |e: MouseEvent| {
                             if e.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                             let x = e.element_coordinates().x;
-                            if e.modifiers().ctrl() || e.modifiers().meta() {
-                                // Ctrl+click: edit cursor (recording start, split, paste) + playhead.
-                                let q = if e.modifiers().alt() { 1 } else { snap };
-                                let t = snap_tick(tick_at(x) as u32 + q / 2, q);
-                                ui.write().cursor = t;
-                                let mut a = s.audio;
-                                a.write().send(beatloom_core::engine::Command::Seek(t as f64));
-                                return;
-                            }
                             let bar = (tick_at(x) / TICKS_PER_BAR as f64).floor() as u32;
-                            if e.modifiers().alt() {
+                            let m = e.modifiers();
+                            if m.alt() {
                                 // Alt+click: add a time marker on this bar.
                                 s.edit(|p| { let n = p.playlist.markers.len() + 1; beatloom_core::model::add_marker(&mut p.playlist.markers, bar * TICKS_PER_BAR, &format!("Marker {n}")); });
                                 return;
                             }
-                            let shift = e.modifiers().shift();
-                            s.edit(|p| {
-                                let cur = p.playlist.loop_region;
-                                p.playlist.loop_region = if shift {
-                                    let start = cur.map(|r| r.start_bar).unwrap_or(0).min(bar);
-                                    Some(LoopRegion { start_bar: start, end_bar: bar + 1 })
-                                } else {
-                                    let end = cur.map(|r| r.end_bar).filter(|e| *e > bar).unwrap_or(bar + 4);
-                                    Some(LoopRegion { start_bar: bar, end_bar: end })
-                                };
-                            });
+                            if m.ctrl() || m.meta() || m.shift() {
+                                // Ctrl+click: loop start · Shift+click: loop end.
+                                let shift = m.shift();
+                                s.edit(|p| {
+                                    let cur = p.playlist.loop_region;
+                                    p.playlist.loop_region = if shift {
+                                        let start = cur.map(|r| r.start_bar).unwrap_or(0).min(bar);
+                                        Some(LoopRegion { start_bar: start, end_bar: bar + 1 })
+                                    } else {
+                                        let end = cur.map(|r| r.end_bar).filter(|e| *e > bar).unwrap_or(bar + 4);
+                                        Some(LoopRegion { start_bar: bar, end_bar: end })
+                                    };
+                                });
+                                return;
+                            }
+                            // Click / drag: the edit cursor (seeks while playing).
+                            place_cursor(x, true);
+                            ruler_drag.set(true);
                         },
                         for (gt, gx, tick_h) in ruler_ticks.iter().copied() {
                             div { key: "rt-{gt}", class: "pointer-events-none absolute bottom-0 w-px",
@@ -384,9 +411,11 @@ pub fn Playlist() -> Element {
                                 }
                             }
                         }
-                        div { class: "pointer-events-none absolute top-0 h-full bg-destructive", style: "width: 2px; left: {vx(cursor_tick as f64)}px", title: "Edit cursor" }
+                        // Edit cursor: thin, light, with a handle; playhead: transport accent.
+                        div { class: "pointer-events-none absolute top-0 h-full", style: "left: {cursor_x}px; width: 1px; background: rgba(255,255,255,0.85);" }
+                        div { class: "pointer-events-none absolute top-0", style: "left: {cursor_x - 5.0}px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 7px solid rgba(255,255,255,0.9);" }
                         if let Some(x) = playhead {
-                            div { class: "pointer-events-none absolute top-0 h-full w-px bg-accent", style: "left: {x}px" }
+                            div { class: "pointer-events-none absolute top-0 h-full bg-accent", style: "left: {x - 0.5}px; width: 2px;" }
                         }
                     }
                 }
@@ -715,7 +744,7 @@ pub fn Playlist() -> Element {
                             div { class: "pointer-events-none absolute z-20 border border-accent",
                                 style: "background: rgba(56,189,248,0.15); left: {x0.min(x1) - x_off}px; top: {y0.min(y1) - y_off}px; width: {(x1 - x0).abs()}px; height: {(y1 - y0).abs()}px;" }
                         }
-                        div { class: "pointer-events-none absolute top-0 z-10 h-full w-px bg-destructive", style: "left: {vx(cursor_tick as f64)}px" }
+                        div { class: "pointer-events-none absolute top-0 z-10 h-full", style: "left: {cursor_x}px; width: 1px; background: rgba(255,255,255,0.7);", title: "Edit cursor" }
                         for (ai, a, alabel) in autos.clone() {
                             {
                                 let full_w = (a.length as f64 * ppt).max(6.0);
@@ -800,7 +829,7 @@ pub fn Playlist() -> Element {
                             }
                         }
                         if let Some(x) = playhead {
-                            div { class: "pointer-events-none absolute top-0 h-full w-px bg-accent", style: "left: {x}px" }
+                            div { class: "pointer-events-none absolute top-0 z-10 h-full bg-accent", style: "left: {x - 0.5}px; width: 2px;" }
                         }
                     }
                 }

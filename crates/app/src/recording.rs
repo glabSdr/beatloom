@@ -183,7 +183,7 @@ pub fn toggle_record(s: Studio) {
     if !arm(s) {
         return;
     }
-    let start_tick = s.ui.peek().cursor;
+    let start_tick = s.cursor_tick().round().max(0.0) as u32;
     let (count_in, track) = {
         let r = s.rec.peek();
         (r.count_in.clamp(1, 8), r.track.min(s.project.peek().playlist.tracks.saturating_sub(1)))

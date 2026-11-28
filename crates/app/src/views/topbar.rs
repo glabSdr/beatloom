@@ -165,14 +165,51 @@ fn PlayButton() -> Element {
     }
 }
 
+/// Transport position: the playhead while playing, the edit cursor while stopped. Click it to type
+/// a position ("5", "5.3", "5:3:02" or "12.5s"); Enter jumps there (snapped), Escape cancels.
+/// Invalid input changes nothing.
 #[component]
 fn Position() -> Element {
     let s = studio();
-    let (tick, _) = *s.transport.read();
-    let (bar, beat, six) = bar_beat(tick);
+    let (tick, playing) = *s.transport.read();
+    let bpm = s.project.read().bpm;
+    let shown = if playing { tick } else { s.cursor.read().ticks(bpm) };
+    let (bar, beat, six) = bar_beat(shown);
+    let mut editing = use_signal(|| None::<String>);
+    let mut apply = move |text: String| {
+        editing.set(None);
+        let bpm = s.project.peek().bpm;
+        if let Some(t) = beatloom_core::cursor::parse_position(&text, bpm) {
+            let (end, _) = crate::commands::playlist_content(s);
+            let snap = s.ui.peek().playlist_snap;
+            s.set_cursor(beatloom_core::cursor::EditCursor::place(t, snap, bpm, end), true);
+        }
+    };
     rsx! {
-        div { class: "font-mono text-sm tabular-nums rounded bg-black/40 px-2 py-0.5 text-primary", title: "bar : beat : step",
-            "{bar:>3}:{beat}:{six:02}"
+        if let Some(text) = editing() {
+            input {
+                class: "w-20 rounded bg-black/40 px-2 py-0.5 font-mono text-sm text-primary outline-none",
+                value: "{text}",
+                autofocus: true,
+                title: "Bar, bar.beat, bar:beat:step or seconds (e.g. 12.5s) — Enter: go · Esc: cancel",
+                onmounted: move |e: MountedEvent| { spawn(async move { let _ = e.data().set_focus(true).await; }); },
+                oninput: move |e: FormEvent| editing.set(Some(e.value())),
+                onkeydown: move |e: KeyboardEvent| {
+                    e.stop_propagation();
+                    match e.key() {
+                        Key::Enter => apply(editing.peek().clone().unwrap_or_default()),
+                        Key::Escape => editing.set(None),
+                        _ => {}
+                    }
+                },
+                onblur: move |_| editing.set(None),
+            }
+        } else {
+            div { class: "font-mono text-sm tabular-nums rounded bg-black/40 px-2 py-0.5 text-primary", style: "cursor: text;",
+                title: "bar : beat : step — click to type a position for the edit cursor",
+                onclick: move |_| editing.set(Some(format!("{bar}.{beat}"))),
+                "{bar:>3}:{beat}:{six:02}"
+            }
         }
     }
 }

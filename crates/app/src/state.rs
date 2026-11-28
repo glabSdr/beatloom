@@ -66,8 +66,6 @@ pub struct UiState {
     pub selected_items: Vec<beatloom_core::ItemId>,
     /// Playlist clipboard: deep copies of audio items and pattern clips.
     pub item_clipboard: beatloom_core::clipboard::ItemClipboard,
-    /// Edit cursor in ticks (recording start, split, paste). Ctrl+click the ruler to set it.
-    pub cursor: u32,
 }
 
 impl Default for UiState {
@@ -92,7 +90,6 @@ impl Default for UiState {
             dirty: false,
             selected_items: Vec::new(),
             item_clipboard: Default::default(),
-            cursor: 0,
         }
     }
 }
@@ -209,6 +206,9 @@ pub struct Studio {
     /// Piano-roll note selection (indices into the pattern's notes) and its paste position (ticks).
     pub note_sel: Signal<Vec<usize>>,
     pub note_cursor: Signal<u32>,
+    /// The edit cursor (song timeline, seconds): splits, pastes and recordings happen here; Play
+    /// starts here and Stop returns here. Session state, never saved.
+    pub cursor: Signal<beatloom_core::cursor::EditCursor>,
 }
 
 /// Undo points kept in memory.
@@ -289,6 +289,23 @@ impl Studio {
         let (tick, playing) = *self.transport.peek();
         if rec && song && playing {
             self.edit(|p| p.record_automation(target, tick.max(0.0) as u32, value));
+        }
+    }
+
+    /// The edit cursor in ticks at the current tempo.
+    pub fn cursor_tick(&self) -> f64 {
+        let bpm = self.project.peek().bpm;
+        self.cursor.peek().ticks(bpm)
+    }
+
+    /// Move the edit cursor (already snapped / clamped). While playing, playback seeks there too
+    /// (FL Studio convention); stopped, the engine's playhead follows the cursor anyway.
+    pub fn set_cursor(mut self, c: beatloom_core::cursor::EditCursor, seek: bool) {
+        self.cursor.set(c);
+        let tick = c.ticks(self.project.peek().bpm);
+        let playing = self.transport.peek().1;
+        if seek && playing {
+            self.audio.write().send(Command::Seek(tick));
         }
     }
 
