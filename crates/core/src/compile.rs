@@ -116,6 +116,8 @@ pub struct CompiledSong {
     pub length_ticks: f64,
     /// Automation lanes (song mode only).
     pub automation: Vec<AutoLane>,
+    /// Audio items on audible tracks, sorted by start (song mode only).
+    pub items: Vec<crate::items::ItemRt>,
 }
 
 impl CompiledSong {
@@ -131,6 +133,7 @@ impl CompiledSong {
             looping: true,
             length_ticks: TICKS_PER_BAR as f64,
             automation: Vec::new(),
+            items: Vec::new(),
         }
     }
 }
@@ -304,6 +307,7 @@ pub fn compile(project: &Project, mode: PlayMode, lib: &SampleLibrary) -> Compil
         }
         PlayMode::Song => {
             arrangement_events(project, &mut song.events);
+            song.items = item_runtime(project, lib);
             song.automation = automation_lanes(project);
             // Event-editor controller lanes of every audible clip, placed like its notes.
             let placements: Vec<(&Pattern, f64, f64, f64)> = project
@@ -452,13 +456,23 @@ fn automation_lanes(project: &Project) -> Vec<AutoLane> {
     lanes
 }
 
+/// Audio items on audible tracks whose source is loaded, sorted by start time.
+fn item_runtime(project: &Project, lib: &SampleLibrary) -> Vec<crate::items::ItemRt> {
+    let mut v: Vec<crate::items::ItemRt> = project
+        .playlist
+        .items
+        .iter()
+        .filter(|i| project.playlist.track_audible(i.track))
+        .filter_map(|i| {
+            let a = project.asset(i.source_id).filter(|a| !a.missing)?;
+            lib.get(&a.path).map(|src| crate::items::ItemRt::new(i, src))
+        })
+        .collect();
+    v.sort_by_key(|i| i.start);
+    v
+}
+
 fn arrangement_events(project: &Project, out: &mut Vec<Event>) {
-    // Audio clips: their sampler channel at its root key (native pitch), gated to the clip length.
-    for a in project.playlist.audio_clips.iter().filter(|a| project.playlist.track_audible(a.track)) {
-        if let Some((idx, ch)) = project.channels.iter().enumerate().find(|(_, c)| c.id == a.channel) {
-            out.push(Event::note(a.start as f64, idx as u16, ch.root_note, 1.0, a.length as f32));
-        }
-    }
     let mut scratch = Vec::new();
     for clip in project.playlist.clips.iter().filter(|c| project.playlist.track_audible(c.track)) {
         let Some(pat) = project.pattern(clip.pattern) else { continue };

@@ -69,6 +69,9 @@ pub fn StatusBar() -> Element {
             button { class: "text-muted-foreground hover:text-foreground", title: "Rescan audio devices", onclick: move |_| refresh += 1, "⟳" }
             span { class: "text-muted-foreground truncate max-w-72", title: "{status}", "{status}" }
             span { class: "text-muted-foreground", "{counts}" }
+            if let Some(st) = s.ui.read().import_status.clone() {
+                span { class: "text-accent", "{st}" }
+            }
             div { class: "flex-1" }
             if visible() && !toast.text.is_empty() {
                 span {

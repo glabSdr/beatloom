@@ -11,7 +11,9 @@ An optional AI module can generate whole arrangements from a text prompt.
 
 - **Channel rack.** Synth and sampler channels, each with a step grid of 8, 16 or 32 steps per bar. Every step has on/off and a velocity. Each channel has volume, pan, mute and solo.
 - **Piano roll.** Notes from C0 to B8 with start, length and velocity. Snap is 1/4 to 1/32 (default 1/16), and holding **Alt** turns snap off.
-- **Playlist.** Pattern clips on tracks along a bar timeline. You can repeat clips, clone patterns ("make unique"), set a loop region and switch between pattern and song mode.
+- **Playlist.** Pattern clips and audio items share the same tracks on one timeline. You can repeat clips, clone patterns ("make unique"), set a loop region and switch between pattern and song mode.
+- **Recording.** Records from a microphone, line-in or loopback input (one mono channel or a stereo pair), with a 1–8 bar count-in, overdub over the playing song, optional input monitoring, a peak meter with a clip indicator and an xrun count. Takes are saved as 32-bit float WAV at the project rate.
+- **Audio items (REAPER-style).** Import WAV, MP3, OGG or FLAC files, or record them. Every edit is non-destructive and undoable: split, trim, fade (linear or equal power), gain from −inf to +12 dB, loop source, tape-style rate, normalize, duplicate, copy and paste. Source files are never modified.
 - **Browser.** Points at your sample folder. Clicking a file auditions it, and you can assign it to a channel.
 - **Sampler.** Plays WAV, MP3, OGG or FLAC files. It pitch-shifts in semitones by resampling and has an ADSR envelope, choke groups and a polyphony limit (default 8).
 - **Synth bank.** All sounds are generated procedurally, with no sample files: kick, snare, clap, closed and open hat, tom, bass, pluck/keys and pad/strings. Each preset has three parameters: tune, decay and tone.
@@ -65,6 +67,53 @@ The Tailwind stylesheet is precompiled into `crates/app/assets/tailwind.css` and
 tailwindcss -i crates/app/tailwind.input.css -o crates/app/assets/tailwind.css --minify
 ```
 
+## Recording and audio items
+
+**Record.** Ctrl+click the playlist ruler to put the red **edit cursor** where the take should start.
+Then press **● Rec** in the top bar (or **Ctrl+R**). The metronome counts in (1 bar by default),
+the song starts playing from the cursor (overdub), and capture begins on the downbeat. Press
+**Space**, **Esc** or the button again to stop. The take is saved to `<project>/assets/rec-….wav` and
+placed as an item at the cursor on the chosen track. The top bar then shows the take length and
+how many buffers were dropped (xruns).
+
+Open **Input** next to the meter to choose the device, mono input or stereo pair, count-in (1–8 bars),
+target track and **monitoring** (off by default, because it adds latency; a warning explains this).
+Turn on **Armed** to watch the input level before you record. If the input device runs at a different rate
+from the project (for example 48 kHz into 44.1 kHz), the take is captured at the device rate and
+converted offline after you stop. If the device disappears mid-take, or the disk fills up, the recording stops
+cleanly and keeps what was captured.
+
+Check your hardware from the terminal with `cargo run -p beatloom-core --example record_input`, which
+records 5 s from the default input to `take.wav`.
+
+**Import.** Press on a file in the Browser and drag it onto a playlist track. A chip with the file name and
+length follows the pointer, the lane lights up, and a vertical line shows where the item will start (snapped
+like item moves, 1/16 by default; hold Alt for free placement). Release to drop. The dashed row below the last
+lane creates a new track. **Escape**, or releasing anywhere outside the lanes, cancels without changing anything.
+A plain click still auditions the file. You can also drop files from your file manager. The file is
+**copied** into the project's `assets/` folder; identical content is reused instead of copied again. It is
+referenced by a relative path, so the project folder can be moved to another machine. The status bar shows
+the progress of large copies. One drop is one undo step. A missing asset shows its items as "missing" and the project still opens.
+Unsaved projects keep their assets in a temporary session folder, and the first Save copies them next to the project file.
+
+**Edit** (REAPER model, see `docs/reaper-model.md`). Every edit only changes item data:
+
+| Gesture | Effect |
+|---|---|
+| Click / Shift- or Ctrl-click / right-drag on empty space | Select / add to selection / rubber-band select |
+| Drag an item | Move (snaps to the grid, 1/16 by default; Alt = free); vertical moves change track |
+| Drag the left / right edge | Trim. The audio stays in place; with **⟳ Loop** on, the right edge repeats the source |
+| Drag a top-corner handle | Fade in / out; Ctrl+click the handle switches linear ↔ equal power |
+| Drag the gain label (top right) | Item gain (Shift = fine). Type an exact value in the toolbar |
+| S / G | Split at the edit cursor / at every grid line in the selection |
+| Ctrl+D / Ctrl+C / Ctrl+V / Del | Duplicate to the next grid slot / copy / paste at the cursor / delete |
+| Right-click an item | Delete |
+
+The toolbar for the selected items also has numeric fade lengths and shapes, the tape-style **Rate**
+(0.25–4×, pitch follows), **Normalize** (peak to −0.1 dBFS by setting the gain), loop and split buttons.
+Overlapping items on one track simply sum, with no crossfade. Undo (Ctrl+Z) covers every item operation.
+History is kept in memory only and resets when a project is opened.
+
 ## Audio output device
 
 Pick the output in the **status bar** at the bottom of the window. Click ⟳ to rescan after you plug in a device.
@@ -104,7 +153,12 @@ crates/ai    beatloom-ai    arrangement contract, validation, HTTP client (featu
 - **Timing.** PPQ is 96 and the meter is 4/4. Swing delays odd 16ths by `swing × ½ sixteenth`.
 - **No audio device?** The UI still runs, the status bar shows "no audio device", and export still works.
 
-More in `docs/`: `PLAN.md`, `research.md`, `assumptions.md`, `decisions.md`, `deps.md`.
+More in `docs/`: `PLAN.md`, `research.md`, `assumptions.md`, `decisions.md`, `deps.md`, `reaper-model.md`.
+
+Recording path: input callback → lock-free sample ring (`spsc::SampleRing`) → writer thread → WAV
+(`.part`, renamed on finish). The callback never touches the filesystem. Audio items are mixed by the same
+engine as the voices (fixed-capacity active list, integer "flick" time addressing), so live playback and
+export match exactly.
 
 ## Keyboard & mouse
 
@@ -121,8 +175,12 @@ More in `docs/`: `PLAN.md`, `research.md`, `assumptions.md`, `decisions.md`, `de
 | Step: click / Shift+click / wheel / right-click | Toggle / cycle velocity / fine velocity / clear |
 | Piano roll: click / drag / drag edge / right-click | Add / move / resize / delete (Alt: no snap) |
 | Playlist: click / drag / right-click / double-click | Place pattern / move / delete / edit |
-| Playlist ruler: click / Shift+click | Loop start / loop end |
+| Playlist ruler: click / Shift+click / Ctrl+click | Loop start / loop end / edit cursor |
+| Ctrl+R | Record at the edit cursor / stop |
+| S / G (playlist) | Split items at the cursor / at grid lines |
+| Ctrl+D / Ctrl+C / Ctrl+V / Del / Ctrl+A (playlist) | Duplicate / copy / paste / delete / select all items |
 | Browser: click / double-click | Audition / assign to selected channel |
+| Browser: drag a file onto a playlist lane / the channel rack | Add an audio item at the snapped position / load a sampler channel (Esc cancels) |
 
 ## AI arrangements
 
@@ -154,6 +212,12 @@ Validation rejects the whole response if it has an unknown instrument, a step or
 - unicode and emoji filenames
 - missing samples
 - AI validation and retry logic with a mock transport
+- recording with a synthetic input (no device needed): a 10 s take, 48 kHz → 44.1 kHz at 440 Hz ± 1 %, device loss, disk-full,
+  clipping input, count-in and cancel, overdub over a pattern, recording inside a loop region, a 5-minute streamed take
+  (the 60-minute one is `#[ignore]`d: `cargo test -p beatloom-core --test recording -- --ignored`)
+- audio items: split renders bit-identical, trims leave the source checksum unchanged, fades, −6 dB gain, a 1 s loop ×4,
+  exact undo/redo of every item edit, tape rate, normalize, overlap, 1,000-item render and a 10,000-item drag
+- a counting global allocator that proves the input callback and `Engine::render` (with items, count-in and monitoring) never allocate
 
 To update the goldens after an intended change to the sound, run `BEATLOOM_BLESS=1 cargo test -p beatloom-core --test render`.
 

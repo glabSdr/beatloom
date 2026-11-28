@@ -12,7 +12,7 @@ use crate::compile::{CompiledSong, Event};
 use crate::envelope::{Adsr, EnvState};
 use crate::instrument::{Instrument, NoteCtx, Sampler, VoiceState};
 use crate::sample::SampleData;
-use crate::spsc::{self, Consumer, Producer};
+use crate::spsc::{self, Consumer, Producer, SampleConsumer};
 use crate::synth::sin01;
 use crate::time::{samples_per_tick, PPQ, TICKS_PER_BAR};
 
@@ -33,12 +33,19 @@ pub enum Command {
     /// Browser audition (None stops the preview).
     Audition(Option<Arc<SampleData>>),
     AllNotesOff,
+    /// Start recording at the current playhead: count in `count_in_bars` bars of metronome (0 = none),
+    /// then play the song and open [`Shared::capture_gate`]. Looping is suspended until `Stop`.
+    Record { count_in_bars: u8 },
+    /// Input monitoring: interleaved input samples (`channels` = 1 or 2) mixed into the output.
+    /// `None` switches monitoring off.
+    SetMonitor(Option<(SampleConsumer, u8)>),
 }
 
 /// Audio → UI: objects to be dropped off the audio thread.
 pub enum Garbage {
     Song(Box<CompiledSong>),
     Sample(Arc<SampleData>),
+    Monitor(SampleConsumer),
 }
 
 /// Lock-free telemetry readable from any thread.
@@ -49,6 +56,11 @@ pub struct Shared {
     pub active_voices: AtomicUsize,
     /// Commands that could not be applied (queue overflow on the UI side).
     pub dropped_commands: AtomicUsize,
+    /// Opened by the engine when recorded audio should be kept (after the count-in), closed on stop.
+    /// The recorder's capture sink reads it.
+    pub capture_gate: Arc<AtomicBool>,
+    /// A recording count-in is running.
+    pub counting_in: AtomicBool,
 }
 
 impl Shared {
@@ -156,7 +168,22 @@ pub struct Engine {
     auto_countdown: u32,
     /// Set while firing a porta note: glide even if the channel's porta is off.
     porta_note: bool,
+    /// Timeline position in whole frames (drives audio items with exact integer addressing).
+    frame_pos: i64,
+    /// Next item (by start) not yet activated, and the active item indices (fixed capacity).
+    item_cursor: usize,
+    active_items: Box<[u32]>,
+    n_active: usize,
+    /// Recording: count-in frames left (0 = none), total count-in frames, recording flag.
+    countin_left: u64,
+    countin_total: u64,
+    recording: bool,
+    /// Input monitoring ring and its channel count.
+    monitor: Option<(SampleConsumer, u8)>,
 }
+
+/// Most audio items that can sound at the same instant (further overlapping items are skipped).
+pub const MAX_ACTIVE_ITEMS: usize = 512;
 
 /// Automation is evaluated every this many frames.
 const AUTOMATION_INTERVAL: u32 = 16;
@@ -198,6 +225,14 @@ impl Engine {
             last_pitch: vec![-1i16; MAX_TRACKED_CHANNELS].into_boxed_slice(),
             auto_countdown: 0,
             porta_note: false,
+            frame_pos: 0,
+            item_cursor: 0,
+            active_items: vec![0u32; MAX_ACTIVE_ITEMS].into_boxed_slice(),
+            n_active: 0,
+            countin_left: 0,
+            countin_total: 0,
+            recording: false,
+            monitor: None,
         }
     }
 
@@ -240,15 +275,105 @@ impl Engine {
                 v.active = false;
             }
         }
-        if self.song.looping && (self.tick >= self.song.loop_end || self.tick < 0.0) {
+        if self.song.looping && !self.recording && (self.tick >= self.song.loop_end || self.tick < 0.0) {
             self.tick = self.song.loop_start;
         }
         self.reseek_cursor();
+        self.sync_frame_pos();
+    }
+
+    /// Frame clock from the tick position, and the active item list rebuilt for it.
+    fn sync_frame_pos(&mut self) {
+        self.frame_pos = (self.tick * samples_per_tick(self.song.bpm, self.sr as f64)).round() as i64;
+        self.reseek_items();
+    }
+
+    /// Timeline time (flicks) of the current frame.
+    #[inline]
+    fn time_now(&self) -> u64 {
+        (self.frame_pos.max(0) as u128 * crate::items::TIME_BASE as u128 / self.sr as u128) as u64
+    }
+
+    /// Rebuild the active item list for the current time (no allocation: fixed-capacity slice).
+    fn reseek_items(&mut self) {
+        let t = self.time_now();
+        let items = &self.song.items;
+        self.item_cursor = items.partition_point(|i| i.start <= t);
+        self.n_active = 0;
+        for (k, it) in items.iter().enumerate().take(self.item_cursor) {
+            if it.end > t && self.n_active < MAX_ACTIVE_ITEMS {
+                self.active_items[self.n_active] = k as u32;
+                self.n_active += 1;
+            }
+        }
+    }
+
+    /// Mix every audio item sounding at the current frame.
+    #[inline]
+    fn mix_items(&mut self, acc: &mut [f32; 2]) {
+        let t = self.time_now();
+        let items = &self.song.items;
+        while let Some(it) = items.get(self.item_cursor) {
+            if it.start > t {
+                break;
+            }
+            if it.end > t && self.n_active < MAX_ACTIVE_ITEMS {
+                self.active_items[self.n_active] = self.item_cursor as u32;
+                self.n_active += 1;
+            }
+            self.item_cursor += 1;
+        }
+        let mut i = 0;
+        while i < self.n_active {
+            let Some(it) = items.get(self.active_items[i] as usize) else {
+                self.n_active -= 1;
+                self.active_items[i] = self.active_items[self.n_active];
+                continue;
+            };
+            if t >= it.end {
+                self.n_active -= 1;
+                self.active_items[i] = self.active_items[self.n_active];
+                continue;
+            }
+            let [l, r] = it.sample_at(t);
+            acc[0] += l;
+            acc[1] += r;
+            i += 1;
+        }
+    }
+
+    /// Recording starts now (count-in finished or none): play from the playhead and open the gate.
+    fn begin_recording(&mut self) {
+        self.reseek_cursor_inclusive();
+        self.sync_frame_pos();
+        self.last_beat = -1;
+        self.seed = 0x9E37_79B9;
+        self.last_pitch.fill(-1);
+        self.auto_countdown = 0;
+        self.playing = true;
+        self.shared.counting_in.store(false, Ordering::Relaxed);
+        self.shared.capture_gate.store(true, Ordering::Release);
+    }
+
+    /// Start a recording at the current playhead with an optional count-in.
+    pub fn record(&mut self, count_in_bars: u8) {
+        self.release_all(true);
+        self.recording = true;
+        self.playing = false;
+        let frames = (count_in_bars.min(8) as f64 * TICKS_PER_BAR as f64 * samples_per_tick(self.song.bpm, self.sr as f64)).round() as u64;
+        self.countin_left = frames;
+        self.countin_total = frames;
+        if frames == 0 {
+            self.begin_recording();
+        } else {
+            self.shared.counting_in.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn play(&mut self) {
         self.tick = self.song.start_tick;
         self.reseek_cursor_inclusive();
+        self.sync_frame_pos();
         self.last_beat = -1;
         self.seed = 0x9E37_79B9;
         self.last_pitch.fill(-1);
@@ -258,13 +383,19 @@ impl Engine {
 
     pub fn stop(&mut self) {
         self.playing = false;
+        self.shared.capture_gate.store(false, Ordering::Release);
+        self.shared.counting_in.store(false, Ordering::Relaxed);
+        self.recording = false;
+        self.countin_left = 0;
         self.tick = self.song.start_tick;
         self.release_all(true);
+        self.sync_frame_pos();
     }
 
     pub fn seek(&mut self, tick: f64) {
         self.tick = if tick.is_finite() { tick.max(0.0) } else { 0.0 };
         self.reseek_cursor_inclusive();
+        self.sync_frame_pos();
     }
 
     pub fn set_metronome(&mut self, on: bool) {
@@ -311,6 +442,12 @@ impl Engine {
             Command::AllNotesOff => {
                 self.release_all(true);
                 self.preview.active = false;
+            }
+            Command::Record { count_in_bars } => self.record(count_in_bars),
+            Command::SetMonitor(m) => {
+                if let Some((old, _)) = std::mem::replace(&mut self.monitor, m) {
+                    self.dispose(Garbage::Monitor(old));
+                }
             }
         }
     }
@@ -500,6 +637,23 @@ impl Engine {
 
     #[inline]
     fn next_frame(&mut self, tpsample: f64) -> [f32; 2] {
+        if self.countin_left > 0 {
+            // Count-in: metronome only, the song waits at the playhead.
+            let per_beat = (PPQ as f64 * samples_per_tick(self.song.bpm, self.sr as f64)).max(1.0);
+            let done = self.countin_total - self.countin_left;
+            let beat = (done as f64 / per_beat).floor() as i64;
+            if beat != self.last_beat {
+                self.last_beat = beat;
+                self.click = Click { phase: 0.0, freq: if beat % 4 == 0 { 1760.0 } else { 1320.0 }, amp: 0.35 };
+            }
+            self.countin_left -= 1;
+            if self.countin_left == 0 {
+                self.begin_recording();
+            }
+            let mut acc = [0.0f32; 2];
+            self.add_click_and_monitor(&mut acc);
+            return acc;
+        }
         if self.playing && !self.song.automation.is_empty() {
             if self.auto_countdown == 0 {
                 self.apply_automation();
@@ -523,17 +677,24 @@ impl Engine {
                     self.click = Click { phase: 0.0, freq: if downbeat { 1760.0 } else { 1320.0 }, amp: 0.35 };
                 }
             }
+        }
+        let mut acc = [0.0f32; 2];
+        if self.playing {
+            if !self.song.items.is_empty() {
+                self.mix_items(&mut acc);
+            }
             self.tick += tpsample;
-            if self.song.looping && self.tick >= self.song.loop_end {
+            self.frame_pos += 1;
+            if self.song.looping && !self.recording && self.tick >= self.song.loop_end {
                 let span = (self.song.loop_end - self.song.loop_start).max(1.0);
                 self.tick = self.song.loop_start + (self.tick - self.song.loop_end) % span;
                 let ls = self.song.loop_start;
                 self.cursor = self.song.events.partition_point(|e| e.tick < ls);
                 self.last_beat = -1;
+                self.sync_frame_pos();
             }
         }
 
-        let mut acc = [0.0f32; 2];
         let channels = &self.song.channels;
         for v in self.voices.iter_mut().filter(|v| v.active) {
             let Some(c) = channels.get(v.channel as usize) else {
@@ -617,6 +778,13 @@ impl Engine {
                 }
             }
         }
+        self.add_click_and_monitor(&mut acc);
+        acc
+    }
+
+    /// Metronome click and input monitoring (after the master: neither is ever exported).
+    #[inline]
+    fn add_click_and_monitor(&mut self, acc: &mut [f32; 2]) {
         if self.click.amp > 1e-4 {
             let s = sin01(self.click.phase) * self.click.amp;
             self.click.phase += self.click.freq / self.sr;
@@ -627,7 +795,17 @@ impl Engine {
             acc[0] += s;
             acc[1] += s;
         }
-        acc
+        if let Some((rx, ch)) = &mut self.monitor {
+            let mut f = [0.0f32; 2];
+            let n = (*ch).clamp(1, 2) as usize;
+            if rx.available() >= n && rx.pop_into(&mut f[..n]) == n {
+                if n == 1 {
+                    f[1] = f[0];
+                }
+                acc[0] += f[0];
+                acc[1] += f[1];
+            }
+        }
     }
 }
 

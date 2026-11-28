@@ -3,7 +3,10 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod asyncx;
+mod dnd;
 mod files;
+mod peaks;
+mod recording;
 mod settings;
 mod state;
 mod ui;
@@ -38,14 +41,24 @@ fn main() {
 #[component]
 fn App() -> Element {
     let settings = use_signal(settings::Settings::load);
-    let library = use_signal(SampleLibrary::default);
+    let library = use_signal(|| SampleLibrary::new(Some(files::session_dir())));
     let ui = use_signal(UiState::default);
     let project = use_signal(Project::starter);
     let audio = use_signal(|| AudioBridge::open(settings.peek().output_device.clone()));
     let toast = use_signal(Toast::default);
     let transport = use_signal(|| (0.0f64, false));
     let history = use_signal(|| beatloom_core::model::History::new(state::UNDO_LEVELS));
-    let s = use_context_provider(|| Studio { project, ui, audio, library, settings, toast, transport, history });
+    let rec = use_signal(recording::RecState::default);
+    let peaks = use_signal(peaks::PeakCache::default);
+    let dnd = use_signal(dnd::DndState::default);
+    let s = use_context_provider(|| Studio { project, ui, audio, library, settings, toast, transport, history, rec, peaks, dnd });
+
+    // Waveform peaks for newly loaded assets (background threads).
+    use_effect(move || {
+        let _ = project.read();
+        let _ = library.read();
+        peaks::ensure(s);
+    });
 
     // Reopen the last project once (missing files are reported, never fatal).
     use_hook(move || {
@@ -86,6 +99,7 @@ fn App() -> Element {
             asyncx::sleep(Duration::from_millis(33)).await;
             let ph = audio.peek().playhead();
             audio.write_unchecked().collect_garbage();
+            recording::poll(s);
             if let Some(v) = ph {
                 if *transport.peek() != v {
                     transport.set(v);
@@ -103,6 +117,27 @@ fn App() -> Element {
             tabindex: 0,
             autofocus: true,
             onkeydown: move |e: KeyboardEvent| handle_key(s, e),
+            // Drag state machine: the root sees every pointer move / release (they bubble here
+            // after the drop zones, which handle a release first).
+            onmousemove: move |e: MouseEvent| {
+                let mut d = s.dnd;
+                if !d.peek().is_active() { return; }
+                let cc = e.client_coordinates();
+                let started = d.write().moved(cc.x, cc.y, !e.held_buttons().is_empty());
+                if started {
+                    if let Some(path) = d.peek().dragging().map(|p| p.to_path_buf()) {
+                        spawn(async move {
+                            let p2 = path.clone();
+                            let dur = asyncx::background(move || beatloom_core::sample::probe_duration(&p2)).await;
+                            if d.peek().dragging() == Some(path.as_path()) { d.write().duration = dur; }
+                        });
+                    }
+                }
+            },
+            onmouseup: move |_| {
+                let mut d = s.dnd;
+                if d.peek().is_active() { d.write().cancel(); }
+            },
             views::topbar::TopBar {}
             div { class: "flex flex-1 min-h-0",
                 views::browser::Browser {}
@@ -119,6 +154,7 @@ fn App() -> Element {
                 views::channel_settings::ChannelSettings {}
             }
             views::statusbar::StatusBar {}
+            DragGhost {}
             match modal {
                 Modal::None => rsx! {},
                 Modal::Open => rsx! { views::file_dialogs::OpenDialog {} },
@@ -131,8 +167,46 @@ fn App() -> Element {
     }
 }
 
+/// Chip that follows the pointer while dragging a Browser file: name + duration, red when the
+/// drop is not possible here.
+#[component]
+fn DragGhost() -> Element {
+    let s = studio_ctx();
+    let d = s.dnd.read();
+    let Some(path) = d.dragging() else { return rsx! {} };
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let ok = d.can_drop();
+    let audio = beatloom_core::sample::is_supported(path);
+    let (x, y) = d.pointer;
+    let dur = d.duration.map(|t| if t < 60.0 { format!("{t:.2} s") } else { format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0) });
+    let style = if ok {
+        "background: oklch(0.28 0.05 230); border: 1px solid oklch(0.72 0.12 195); color: oklch(0.95 0.005 265);"
+    } else {
+        "background: oklch(0.25 0.012 265); border: 1px dashed oklch(0.63 0.21 25); color: oklch(0.68 0.015 265); opacity: 0.85;"
+    };
+    rsx! {
+        div { class: "pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md px-2 py-1 text-xs shadow-lg",
+            style: "left: {x + 14.0}px; top: {y + 10.0}px; {style}",
+            span { class: "text-accent", "♪" }
+            span { class: "truncate", style: "max-width: 16rem;", "{name}" }
+            if let Some(t) = dur { span { class: "font-mono text-muted-foreground", "{t}" } }
+            if !audio { span { class: "text-destructive", "not an audio file" } }
+            else if !ok { span { class: "text-destructive", "drop on a track lane" } }
+        }
+    }
+}
+
+fn studio_ctx() -> Studio {
+    state::studio()
+}
+
 fn handle_key(s: Studio, e: KeyboardEvent) {
     let mods = e.modifiers();
+    if e.key() == Key::Escape && s.dnd.peek().is_active() {
+        let mut d = s.dnd;
+        d.write().cancel();
+        return;
+    }
     let ctrl = mods.ctrl() || mods.meta();
     let mut ui = s.ui;
     if ui.peek().modal != Modal::None {
@@ -158,6 +232,10 @@ fn handle_key(s: Studio, e: KeyboardEvent) {
         Key::Character(c) if ctrl && c.eq_ignore_ascii_case("y") => {
             e.prevent_default();
             s.redo();
+        }
+        Key::Character(c) if ctrl && c.eq_ignore_ascii_case("r") => {
+            e.prevent_default();
+            recording::toggle_record(s);
         }
         Key::Character(c) if ctrl && c.eq_ignore_ascii_case("o") => ui.write().modal = Modal::Open,
         Key::Character(c) if ctrl && c.eq_ignore_ascii_case("e") => ui.write().modal = Modal::Export,

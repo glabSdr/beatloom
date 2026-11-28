@@ -196,11 +196,13 @@ pub fn Browser() -> Element {
                                     key: "{full}",
                                     class: if is_sel { "flex w-full items-center gap-2 px-3 py-0.5 text-left bg-primary/20 text-foreground" } else { "flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-secondary" },
                                     title: "{full}",
-                                    draggable: "true",
-                                    onclick: move |_| audition(p1.clone()),
+                                    onmousedown: move |e: MouseEvent| if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
+                                        let cc = e.client_coordinates();
+                                        let mut d = s.dnd;
+                                        d.write().press(p3.clone(), cc.x, cc.y);
+                                    },
+                                    onclick: move |_| { let mut d = s.dnd; if d.write().take_click() { audition(p1.clone()) } },
                                     ondoubleclick: move |_| assign(s, p2.clone(), s.selected_channel()),
-                                    ondragstart: move |_| { let mut ui = s.ui; ui.write().dragged_sample = Some(p3.clone()); },
-                                    ondragend: move |_| { let mut ui = s.ui; ui.write().dragged_sample = None; },
                                     span { class: "text-accent", "♪" }
                                     span { class: "truncate", "{name}" }
                                 }
@@ -229,10 +231,18 @@ pub fn Browser() -> Element {
                                         key: "{e.path.display()}",
                                         class: if is_sel { "flex w-full items-center gap-2 px-3 py-0.5 text-left bg-primary/20 text-foreground" } else { "flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-secondary" },
                                         title: "{e.name}",
+                                        onmousedown: move |ev: MouseEvent| if !e.dir && ev.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
+                                            let cc = ev.client_coordinates();
+                                            let mut d = s.dnd;
+                                            d.write().press(path_drag.clone(), cc.x, cc.y);
+                                        },
                                         onclick: move |_| {
+                                            // A click right after a drag is swallowed (no audition).
+                                            let mut d = s.dnd;
+                                            let click = d.write().take_click();
                                             if e.dir {
                                                 go(path.clone());
-                                            } else {
+                                            } else if click {
                                                 selected.set(Some(path.clone()));
                                                 let p = path.clone();
                                                 spawn(async move {
@@ -244,9 +254,6 @@ pub fn Browser() -> Element {
                                             }
                                         },
                                         ondoubleclick: move |_| if !e.dir { assign(s, path_dbl.clone(), s.selected_channel()) },
-                                        draggable: if e.dir { "false" } else { "true" },
-                                        ondragstart: move |_| { let mut ui = s.ui; ui.write().dragged_sample = Some(path_drag.clone()); },
-                                        ondragend: move |_| { let mut ui = s.ui; ui.write().dragged_sample = None; },
                                         span { class: if e.dir { "text-primary" } else { "text-accent" }, if e.dir { "▸" } else { "♪" } }
                                         span { class: "truncate", "{e.name}" }
                                     }

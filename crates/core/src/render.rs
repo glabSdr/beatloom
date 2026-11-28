@@ -467,8 +467,18 @@ pub fn stem_jobs(project: &Project, dir: &Path, base: &str, include_master: bool
                 o.mute = o.id != c.id;
                 o.solo = false;
             }
+            p.playlist.items.clear();
             jobs.push((dir.join(format!("{base} - {} {}.{ext}", i + 1, safe_name(&c.name))), p));
         }
+    }
+    // Audio items get one stem of their own (they belong to no channel).
+    if project.playlist.items.iter().any(|i| project.playlist.track_audible(i.track)) {
+        let mut p = project.clone();
+        for o in &mut p.channels {
+            o.mute = true;
+            o.solo = false;
+        }
+        jobs.push((dir.join(format!("{base} - Audio items.{ext}")), p));
     }
     jobs
 }

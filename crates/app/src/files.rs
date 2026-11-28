@@ -14,10 +14,105 @@ pub fn default_project_path(name: &str) -> PathBuf {
     documents_dir().join(format!("{safe}.beatloom.json"))
 }
 
+/// Result of importing a file: (relative asset path, display name, decoded audio).
+pub type Imported = (String, String, std::sync::Arc<beatloom_core::sample::SampleData>);
+
+/// Folder that holds `assets/` for a project that has not been saved yet.
+pub fn session_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("beatloom-session-{}", std::process::id()))
+}
+
+/// Folder that asset paths are relative to: the project folder, else the session folder.
+pub fn asset_root(s: Studio) -> PathBuf {
+    s.library.peek().base_dir.clone().unwrap_or_else(session_dir)
+}
+
+/// Bring an audio file into the project's `assets/` folder and decode it — the one import
+/// pipeline used by Browser drops, desktop file drops and recording read-back.
+/// The copy runs on a worker thread (progress in the status bar), identical content already in
+/// `assets/` is reused, and a failure leaves no file behind. The original is never modified.
+pub async fn import_audio(s: Studio, src: PathBuf) -> Result<Imported, String> {
+    use beatloom_core::assets::{import_file, ImportProgress};
+    use std::sync::Arc;
+    let root = asset_root(s);
+    let name = src.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Audio".into());
+    let progress = Arc::new(ImportProgress::default());
+    // Status-bar progress while the copy runs (silent for quick copies).
+    let (p2, label) = (progress.clone(), name.clone());
+    spawn(async move {
+        let mut ui = s.ui;
+        loop {
+            crate::asyncx::sleep(std::time::Duration::from_millis(120)).await;
+            if p2.finished.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            ui.write().import_status = Some(format!("Copying {label}… {:.0}%", p2.fraction() * 100.0));
+        }
+        if ui.peek().import_status.is_some() {
+            ui.write().import_status = None;
+        }
+    });
+    let p3 = progress.clone();
+    let imported = crate::asyncx::background(move || import_file(&root, &src, Some(&p3), None)).await?;
+    let rel = imported.rel_path().to_string();
+    let cached = s.library.peek().get(&rel);
+    let data = match cached {
+        Some(d) => d,
+        None => {
+            let full = asset_root(s).join(&rel);
+            let d = crate::asyncx::background(move || beatloom_core::sample::decode_file(&full)).await.map_err(|e| e.to_string())?;
+            let d = Arc::new(d);
+            let mut lib = s.library;
+            lib.write().insert(&rel, d.clone());
+            d
+        }
+    };
+    Ok((rel, name, data))
+}
+
+/// Write dropped file bytes (a desktop drop without a usable path) to a temporary file, then
+/// import it through the same pipeline.
+pub async fn import_bytes(s: Studio, file_name: String, bytes: Vec<u8>) -> Result<Imported, String> {
+    let dir = session_dir().join("incoming");
+    let tmp = dir.join(&file_name);
+    let tmp2 = tmp.clone();
+    crate::asyncx::background(move || -> Result<(), String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp2, bytes).map_err(|e| e.to_string())
+    })
+    .await?;
+    let r = import_audio(s, tmp.clone()).await;
+    let _ = std::fs::remove_file(tmp);
+    r
+}
+
+/// Drop pipeline for a Browser (or desktop) file released over a playlist lane: import, then
+/// asset + item (+ new track) in ONE undo step; the item is selected, the project marked dirty,
+/// and its peaks are computed by the background peak cache.
+pub fn drop_on_timeline(s: Studio, path: PathBuf, track: u32, tick: u32) {
+    spawn(async move {
+        match import_audio(s, path).await {
+            Ok((rel, name, data)) => {
+                let len = beatloom_core::items::frames_to_flicks(data.frames() as u64, data.sample_rate).max(1);
+                let mut id = 0;
+                s.edit(|p| {
+                    let start = beatloom_core::items::ticks_to_flicks(tick as f64, p.bpm);
+                    id = p.drop_audio(&rel, &name, len, track, start);
+                });
+                let mut ui = s.ui;
+                ui.write().selected_items = vec![id];
+                s.notify(format!("Added {name} to track {}", track + 1), false);
+            }
+            Err(e) => s.notify(e, true),
+        }
+    });
+}
+
 pub fn new_project(s: Studio) {
     let mut s = s;
     s.stop();
-    s.library.set(SampleLibrary::default());
+    crate::recording::disarm(s);
+    s.library.set(SampleLibrary::new(Some(session_dir())));
     s.project.set(Project::empty());
     s.history.write().clear();
     let mut ui = UiState::default();
@@ -58,6 +153,7 @@ pub fn open_project(s: Studio, path: &Path) -> bool {
     match loaded {
         Ok((mut p, base, proj_path)) => {
             s.stop();
+            crate::recording::disarm(s);
             let mut lib = SampleLibrary::new(base);
             let warnings = lib.resolve_project(&mut p);
             let first_pattern = p.patterns.first().map(|p| p.id).unwrap_or(1);
@@ -124,6 +220,28 @@ pub fn save_to(s: Studio, path: &Path) -> bool {
             let abs = s.library.peek().resolve(sp);
             let rel = new_base.as_ref().and_then(|b| abs.strip_prefix(b).ok().map(Path::to_path_buf));
             *sp = rel.unwrap_or(abs).display().to_string();
+        }
+    }
+    // Assets are relative to the project folder: bring them along when it changes
+    // (first save of a new project, Save As elsewhere). Existing files are never overwritten.
+    let old_root = asset_root(s);
+    if let Some(nb) = &new_base {
+        if *nb != old_root {
+            for a in &project.assets {
+                if Path::new(&a.path).is_absolute() {
+                    continue;
+                }
+                let (from, to) = (old_root.join(&a.path), nb.join(&a.path));
+                if from.exists() && !to.exists() {
+                    if let Some(d) = to.parent() {
+                        let _ = std::fs::create_dir_all(d);
+                    }
+                    if let Err(e) = std::fs::copy(&from, &to) {
+                        s.notify(format!("Could not copy {} into the project folder: {e}", a.path), true);
+                        return false;
+                    }
+                }
+            }
         }
     }
     match project.save(path) {

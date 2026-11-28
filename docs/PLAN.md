@@ -51,3 +51,38 @@ Anything else is listed in `deps.md`.
 - **M4**: piano roll UI, synth bank, project save/load.
 - **M5**: `ai` crate + settings UI + generate flow.
 - **M6**: export dialog, polish, README.
+
+## Phase 2: recording and audio items
+
+The spec amendment is recorded in `decisions.md`. The item model and its REAPER mapping are in `reaper-model.md`.
+
+### New and changed modules
+
+```
+core/
+  items.rs      AudioItem, Asset, FadeShape, flick time base; item edits on Project
+                (split, split at grid, trim, fades, gain, loop, duplicate, delete, paste,
+                normalize, rate); ItemRt and the per-sample item DSP (gain, fades, loop, rate)
+  spsc.rs       + SampleRing: lock-free bulk f32 SPSC ring (capture and monitor paths)
+  record.rs     InputSource trait, SineSource (synthetic), Recorder: CaptureSink
+                (callback side), writer thread → WAV (.part → rename), xruns, meter
+  resample.rs   streaming windowed-sinc file resampler (offline, bounded memory)
+  peaks.rs      chunked min/max peak computation
+  compile.rs    + CompiledSong.items (song mode / export)
+  engine.rs     + integer timeline frame counter, active-item mixer, count-in,
+                capture gate, monitor input, loop suspension while recording
+  device.rs     + cpal input: device list, open input (mono channel / stereo pair)
+app/
+  record.rs     record controller: arm, count-in, start/stop, meter, xruns, item creation
+  views/recording.rs  record panel (device, channels, count-in, monitoring, meter, timer)
+  views/playlist.rs   items: waveform, selection, rubber band, move/snap, trim,
+                fades, gain, split, duplicate, loop, normalize, copy/paste
+  peaks.rs      background peak cache
+```
+
+### Milestones
+- **R1 core**: InputSource, synthetic source, recorder → WAV, resample on rate mismatch. Headless tests.
+- **R2 record UX**: arm, count-in, overdub, meter, xruns, item creation.
+- **R3 audio items**: import (drag & drop, Browser), peaks, playlist playback mixed with patterns.
+- **R4 editing**: select, move, snap, split, trim, fades, gain, loop, duplicate, with undo.
+- **R5**: normalize, tape-style rate, polish, README.

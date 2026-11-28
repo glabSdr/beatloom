@@ -18,6 +18,15 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Piano roll: click / drag / edge-drag / right-click", "Add / move / resize / delete note (Alt = no snap)"),
     ("Playlist: click / drag / right- or Shift+click / double-click", "Place pattern / move / delete / edit"),
     ("Playlist ruler: click / Shift+click", "Set loop start / loop end"),
+    ("Playlist ruler: Ctrl+click", "Set the edit cursor (record start, split, paste)"),
+    ("Ctrl+R", "Record at the edit cursor (count-in) / stop recording"),
+    ("Drop audio on a track", "Import WAV / MP3 / OGG / FLAC as an item (copied into assets/)"),
+    ("Item: drag / edges / top corners", "Move (snap; Alt = free) / trim / fade in & out"),
+    ("Item: gain label drag · Ctrl+click fade handle", "Gain (Shift = fine) · switch linear / equal-power"),
+    ("Item: click · Shift/Ctrl+click · right-drag on empty space", "Select · add to selection · rubber-band select"),
+    ("S / G", "Split items at the edit cursor / at grid lines"),
+    ("Ctrl+D / Ctrl+C / Ctrl+V / Del", "Duplicate / copy / paste at cursor / delete items"),
+    ("Ctrl+A (playlist)", "Select all items"),
 ];
 
 #[component]

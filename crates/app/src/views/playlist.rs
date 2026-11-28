@@ -2,6 +2,7 @@
 
 use beatloom_core::model::{Clip, LoopRegion};
 use beatloom_core::time::{bar_beat, snap_tick, PPQ, TICKS_PER_16TH, TICKS_PER_BAR};
+use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 
 use crate::state::{studio, View};
@@ -31,18 +32,6 @@ enum EdgeDrag {
     Left { slip0: u32, len0: u32 },
 }
 
-/// Dragging an audio clip: move (`resize = false`) or right-edge resize.
-#[derive(Clone, Copy, PartialEq)]
-struct AudioDrag {
-    idx: usize,
-    x0: f64,
-    y0: f64,
-    start0: u32,
-    track0: u32,
-    len0: u32,
-    resize: bool,
-}
-
 /// Dragging on an automation clip.
 #[derive(Clone, Copy, PartialEq)]
 enum AutoDrag {
@@ -51,6 +40,9 @@ enum AutoDrag {
     /// A breakpoint; `ox, oy` = client position of the curve area's top-left, `h` its height.
     Point { idx: usize, pi: usize, ox: f64, oy: f64, h: f64 },
 }
+
+/// An audio item ready to draw: (item, name, missing, peaks, selected).
+type ItemView = (beatloom_core::AudioItem, String, bool, Option<std::sync::Arc<beatloom_core::peaks::Peaks>>, bool);
 
 /// Height of the curve area inside an automation clip.
 const AUTO_BODY_H: f64 = TRACK_H - 14.0;
@@ -66,7 +58,11 @@ pub fn Playlist() -> Element {
     let snap = ui.read().playlist_snap;
     let mut drag = use_signal(|| None::<ClipDrag>);
     let mut picker = use_signal(|| false);
-    let mut adrag = use_signal(|| None::<AudioDrag>);
+    let mut idrag = use_signal(|| None::<super::items::ItemDrag>);
+    // Rubber band: (client offset x, y of the track area, start x, y, current x, y) in track-area px.
+    let mut band = use_signal(|| None::<(f64, f64, f64, f64, f64, f64)>);
+    // Horizontal scroll position and viewport width (px), for drawing only visible items.
+    let mut view = use_signal(|| (0.0f64, 2400.0f64));
     let mut autodrag = use_signal(|| None::<AutoDrag>);
     let autos: Vec<(usize, beatloom_core::model::AutomationClip, String)> = {
         let p = s.project.read();
@@ -89,9 +85,40 @@ pub fn Playlist() -> Element {
             }))
             .collect()
     };
-    let audio: Vec<(usize, beatloom_core::model::AudioClip, String)> = {
+    let (dnd_active, dnd_target, dnd_ok) = {
+        let d = s.dnd.read();
+        (d.dragging().is_some(), d.target, d.can_drop())
+    };
+    let lane_tint = if dnd_ok { "rgba(56,189,248,0.14)" } else { "rgba(239,68,68,0.10)" };
+    let line_color = if dnd_ok { "oklch(0.72 0.12 195)" } else { "oklch(0.63 0.21 25)" };
+    let bpm = s.project.read().bpm;
+    let item_ctx = super::items::DragCtx { px_per_tick, snap, track_h: TRACK_H };
+    let selected_items = ui.read().selected_items.clone();
+    let cursor_tick = ui.read().cursor;
+    // Items to draw: inside the visible range (plus a margin), with the drag preview applied.
+    let item_views: Vec<ItemView> = {
         let p = s.project.read();
-        p.playlist.audio_clips.iter().enumerate().map(|(i, a)| (i, *a, p.channel(a.channel).map(|c| c.name.clone()).unwrap_or_default())).collect()
+        let (sl, vw) = view();
+        let t0 = ((sl - 96.0 - 400.0) / px_per_tick).max(0.0);
+        let t1 = (sl + vw + 400.0) / px_per_tick;
+        let (f0, f1) = (beatloom_core::items::ticks_to_flicks(t0, p.bpm), beatloom_core::items::ticks_to_flicks(t1, p.bpm));
+        let moved: std::collections::HashMap<beatloom_core::ItemId, beatloom_core::AudioItem> =
+            idrag().map(|d| super::items::preview(&p, &d, &selected_items, item_ctx)).unwrap_or_default().into_iter().map(|i| (i.id, i)).collect();
+        let sel_set = beatloom_core::items::id_set(&selected_items);
+        let peaks = s.peaks.read();
+        p.playlist
+            .items
+            .iter()
+            .map(|it| moved.get(&it.id).copied().unwrap_or(*it))
+            .filter(|it| it.end_time() >= f0 && it.start_time <= f1)
+            .map(|it| {
+                let a = p.asset(it.source_id);
+                let name = a.map(|a| a.name.clone()).unwrap_or_default();
+                let missing = a.is_none_or(|a| a.missing);
+                let pk = a.and_then(|a| peaks.get(&a.path));
+                (it, name, missing, pk, sel_set.contains(&it.id))
+            })
+            .collect()
     };
     let cur_pat = s.current_pattern();
     let sel_clip = ui.read().selected_clip;
@@ -131,6 +158,11 @@ pub fn Playlist() -> Element {
         div { class: "flex h-full flex-col outline-none",
             tabindex: 0,
             onkeydown: move |e: KeyboardEvent| {
+                if super::items::handle_key(s, &e) {
+                    e.prevent_default();
+                    e.stop_propagation();
+                    return;
+                }
                 if e.modifiers().alt() && matches!(e.key(), Key::Character(ref c) if c.eq_ignore_ascii_case("p")) {
                     e.prevent_default();
                     let v = !picker();
@@ -169,6 +201,7 @@ pub fn Playlist() -> Element {
                             onclick: move |_| { s.edit(|p| { p.remove_clip(idx); }); ui.write().selected_clip = None; }, "Delete" }
                     }
                 }
+                super::items::ItemToolbar {}
                 div { class: "flex-1" }
                 if let Some(r) = loop_region {
                     Badge { variant: BadgeVariant::Secondary, "Loop {r.start_bar + 1}–{r.end_bar}" }
@@ -203,12 +236,16 @@ pub fn Playlist() -> Element {
                     onclick: move |_| { let v = !picker(); picker.set(v) }, "Picker" }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Add a track",
                     onclick: move |_| s.edit(|p| p.playlist.tracks = (p.playlist.tracks + 1).min(64)), "+ Track" }
-                span { class: "min-w-0 truncate text-xs text-muted-foreground", title: "Click: place · Drag: move · Right-click: delete · Double-click: edit · Ruler: click = loop start, Shift+click = loop end", "Click: place · Drag: move · Right-click: delete · Double-click: edit · Ruler: click = loop start, Shift+click = loop end" }
+                span { class: "min-w-0 truncate text-xs text-muted-foreground", title: "Click: place · Drag: move · Right-click: delete · Right-drag: select items · Double-click: edit · Ruler: click = loop start, Shift+click = loop end, Ctrl+click = edit cursor · Items: S split, G split at grid, Ctrl+D duplicate, Del delete", "Click: place · Right-drag: select items · Ruler: Ctrl+click = edit cursor · S split · Ctrl+D duplicate" }
             }
             div { class: "flex min-h-0 flex-1",
             if picker() { PickerPanel {} }
             div { class: "relative flex-1 overflow-auto",
                 tabindex: 0,
+                onscroll: move |e: ScrollEvent| {
+                    let v = (e.scroll_left(), e.client_width() as f64);
+                    if (v.0 - view.peek().0).abs() > 50.0 || v.1 != view.peek().1 { view.set(v); }
+                },
                 div { style: "width: {width + 96.0}px;",
                     // Ruler
                     div { class: "sticky top-0 z-20 flex h-6 border-b bg-card",
@@ -217,6 +254,15 @@ pub fn Playlist() -> Element {
                             class: "relative",
                             style: "width: {width}px",
                             onmousedown: move |e: MouseEvent| {
+                                if e.modifiers().ctrl() || e.modifiers().meta() {
+                                    // Ctrl+click: edit cursor (recording start, split, paste) + playhead.
+                                    let q = if e.modifiers().alt() { 1 } else { snap };
+                                    let t = snap_tick((e.element_coordinates().x / px_per_tick).max(0.0) as u32 + q / 2, q);
+                                    ui.write().cursor = t;
+                                    let mut a = s.audio;
+                                    a.write().send(beatloom_core::engine::Command::Seek(t as f64));
+                                    return;
+                                }
                                 let bar = (e.element_coordinates().x / bar_w).floor().max(0.0) as u32;
                                 if e.modifiers().alt() {
                                     // Alt+click: add a time marker on this bar.
@@ -264,6 +310,7 @@ pub fn Playlist() -> Element {
                                     }
                                 }
                             }
+                            div { class: "pointer-events-none absolute top-0 h-full bg-destructive", style: "width: 2px; left: {cursor_tick as f64 * px_per_tick}px", title: "Edit cursor" }
                             for b in 0..total_bars {
                                 div { key: "{b}", class: "pointer-events-none absolute top-0 text-[10px] text-muted-foreground pl-1",
                                     style: "left: {b as f64 * bar_w}px", if b % 4 == 0 || zoom() > 1.4 { "{b + 1}" } }
@@ -296,28 +343,53 @@ pub fn Playlist() -> Element {
                             ondragover: move |e: DragEvent| e.prevent_default(),
                             ondrop: move |e: DragEvent| {
                                 e.prevent_default();
-                                let dragged = ui.write().dragged_sample.take();
-                                let Some(path) = dragged else { return };
                                 let c = e.element_coordinates();
                                 let q = if e.modifiers().alt() { 1 } else { snap };
                                 let start = snap_tick((c.x / px_per_tick).max(0.0) as u32, q);
                                 let track = ((c.y / TRACK_H).floor().max(0.0) as u32).min(tracks.saturating_sub(1));
+                                // Files dropped from the desktop (Browser drags use the pointer state machine).
+                                let os_files = e.files();
                                 spawn(async move {
-                                    match crate::views::browser::load_sample(s, path.clone()).await {
-                                        Ok(data) => {
-                                            let bpm = s.project.peek().bpm;
-                                            let len = (data.duration_secs() * bpm / 60.0 * PPQ as f64).round().max(1.0) as u32;
-                                            let name = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Audio".into());
-                                            let key = path.display().to_string();
-                                            s.edit(|p| { p.add_audio_clip(&key, &name, track, start, len); });
-                                            s.notify(format!("Audio clip: {name}"), false);
+                                    let mut jobs: Vec<Result<crate::files::Imported, String>> = Vec::new();
+                                    for f in os_files {
+                                        let path = f.path();
+                                        if path.is_file() {
+                                            jobs.push(crate::files::import_audio(s, path).await);
+                                        } else {
+                                            match f.read_bytes().await {
+                                                Ok(b) => jobs.push(crate::files::import_bytes(s, f.name(), b.to_vec()).await),
+                                                Err(err) => jobs.push(Err(format!("cannot read {}: {err}", f.name()))),
+                                            }
                                         }
-                                        Err(err) => s.notify(err, true),
                                     }
+                                    // Several files go one after another on the same track.
+                                    let mut at = { let bpm = s.project.peek().bpm; beatloom_core::items::ticks_to_flicks(start as f64, bpm) };
+                                    let mut new_ids = Vec::new();
+                                    for job in jobs {
+                                        match job {
+                                            Ok((rel, name, data)) => {
+                                                let len = beatloom_core::items::frames_to_flicks(data.frames() as u64, data.sample_rate).max(1);
+                                                let mut id = 0;
+                                                s.edit(|p| id = p.drop_audio(&rel, &name, len, track, at));
+                                                new_ids.push(id);
+                                                at += len;
+                                                s.notify(format!("Imported {name}"), false);
+                                            }
+                                            Err(err) => s.notify(err, true),
+                                        }
+                                    }
+                                    if !new_ids.is_empty() { ui.write().selected_items = new_ids; }
                                 });
                             },
                             onmousedown: move |e: MouseEvent| {
+                                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
+                                    // Right-drag on empty space: rubber-band item selection (REAPER marquee).
+                                    let (ec, cc) = (e.element_coordinates(), e.client_coordinates());
+                                    band.set(Some((cc.x - ec.x, cc.y - ec.y, ec.x, ec.y, ec.x, ec.y)));
+                                    return;
+                                }
                                 if e.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
+                                ui.write().selected_items.clear();
                                 let c = e.element_coordinates();
                                 let q = if e.modifiers().alt() { 1 } else { snap };
                                 let tick = snap_tick((c.x / px_per_tick).max(0.0) as u32, q);
@@ -356,19 +428,18 @@ pub fn Playlist() -> Element {
                                     }
                                     return;
                                 }
-                                if let Some(d) = adrag() {
+                                if let Some(mut d) = idrag() {
                                     let cc = e.client_coordinates();
-                                    let q = if e.modifiers().alt() { 1 } else { snap };
-                                    let dt = (cc.x - d.x0) / px_per_tick;
-                                    let near = |v: f64| snap_tick(v.max(0.0) as u32 + q / 2, q);
-                                    if d.resize {
-                                        let nl = near(d.len0 as f64 + dt).max(1);
-                                        s.edit(|p| if let Some(a) = p.playlist.audio_clips.get_mut(d.idx) { a.length = nl });
-                                    } else {
-                                        let ns = near(d.start0 as f64 + dt);
-                                        let nt = (d.track0 as i64 + ((cc.y - d.y0) / TRACK_H).round() as i64).clamp(0, tracks as i64 - 1) as u32;
-                                        s.edit(|p| if let Some(a) = p.playlist.audio_clips.get_mut(d.idx) { a.start = ns; a.track = nt; });
-                                    }
+                                    d.x = cc.x;
+                                    d.y = cc.y;
+                                    d.alt = e.modifiers().alt();
+                                    d.shift = e.modifiers().shift();
+                                    idrag.set(Some(d));
+                                    return;
+                                }
+                                if let Some((ox, oy, x0, y0, _, _)) = band() {
+                                    let cc = e.client_coordinates();
+                                    band.set(Some((ox, oy, x0, y0, cc.x - ox, cc.y - oy)));
                                     return;
                                 }
                                 let Some(d) = drag() else { return };
@@ -398,8 +469,68 @@ pub fn Playlist() -> Element {
                                     }
                                 }
                             },
-                            onmouseup: move |_| { drag.set(None); adrag.set(None); autodrag.set(None); },
-                            onmouseleave: move |_| { drag.set(None); adrag.set(None); autodrag.set(None); },
+                            onmouseup: move |_| {
+                                drag.set(None);
+                                autodrag.set(None);
+                                if let Some(d) = idrag.take() {
+                                    if d.moved() {
+                                        let sel = ui.peek().selected_items.clone();
+                                        s.edit(|p| super::items::apply_drag(p, &d, &sel, item_ctx));
+                                        // Trims to nothing delete the item: drop it from the selection.
+                                        let live = super::items::live_selection(s);
+                                        ui.write().selected_items = live;
+                                    }
+                                }
+                                if let Some((_, _, x0, y0, x1, y1)) = band.take() {
+                                    let (l, r) = (x0.min(x1), x0.max(x1));
+                                    let (t, b) = (y0.min(y1), y0.max(y1));
+                                    let (bpm, sel): (f64, Vec<beatloom_core::ItemId>) = {
+                                        let p = s.project.peek();
+                                        let sel = p.playlist.items.iter().filter(|it| {
+                                            let x = beatloom_core::items::flicks_to_ticks(it.start_time, p.bpm) * px_per_tick;
+                                            let w = beatloom_core::items::flicks_to_ticks(it.length, p.bpm) * px_per_tick;
+                                            let y = it.track as f64 * TRACK_H;
+                                            x < r && x + w > l && y < b && y + TRACK_H > t
+                                        }).map(|it| it.id).collect();
+                                        (p.bpm, sel)
+                                    };
+                                    let _ = bpm;
+                                    ui.write().selected_items = sel;
+                                }
+                            },
+                            onmouseleave: move |_| { drag.set(None); autodrag.set(None); idrag.set(None); band.set(None); },
+                            if dnd_active {
+                                // Browser drag in progress: this overlay owns the pointer over the lanes
+                                // (and the "new track" row below them) so hit-testing uses one coordinate space.
+                                div { class: "absolute left-0 top-0 z-40", style: "width: {width}px; height: {(tracks + 1) as f64 * TRACK_H}px; cursor: copy;",
+                                    onmousemove: move |e: MouseEvent| {
+                                        let c = e.element_coordinates();
+                                        let g = crate::dnd::LaneGeom { px_per_tick, track_h: TRACK_H, tracks, max_tracks: 64, snap };
+                                        let t = crate::dnd::hit_test(c.x, c.y, &g, e.modifiers().alt());
+                                        let mut d = s.dnd;
+                                        if d.peek().target != t { d.write().hover(t); }
+                                    },
+                                    onmouseleave: move |_| { let mut d = s.dnd; if d.peek().target.is_some() { d.write().hover(None); } },
+                                    onmouseup: move |_| {
+                                        let mut d = s.dnd;
+                                        let dropped = d.write().release_on_lanes();
+                                        if let Some((path, t)) = dropped {
+                                            crate::files::drop_on_timeline(s, path, t.track, t.tick);
+                                        }
+                                    },
+                                    if tracks < 64 {
+                                        div { class: "pointer-events-none absolute left-0 flex items-center px-2 text-xs text-muted-foreground",
+                                            style: "top: {tracks as f64 * TRACK_H}px; height: {TRACK_H}px; width: 100%; border: 1px dashed oklch(0.31 0.014 265);",
+                                            "+ Drop here for a new track" }
+                                    }
+                                    if let Some(t) = dnd_target {
+                                        div { class: "pointer-events-none absolute left-0",
+                                            style: "top: {t.track as f64 * TRACK_H}px; height: {TRACK_H}px; width: 100%; background: {lane_tint};" }
+                                        div { class: "pointer-events-none absolute",
+                                            style: "top: {t.track as f64 * TRACK_H}px; height: {TRACK_H}px; left: {t.tick as f64 * px_per_tick - 1.0}px; width: 2px; background: {line_color};" }
+                                    }
+                                }
+                            }
                             for (idx, clip, name, bars) in clips.clone() {
                                 {
                                     let left = clip.start_tick() as f64 * px_per_tick;
@@ -469,37 +600,14 @@ pub fn Playlist() -> Element {
                                     }
                                 }
                             }
-                            for (ai, a, aname) in audio.clone() {
-                                {
-                                    let dim = if track_state.2.track_audible(a.track) { "" } else { " opacity: 0.35;" };
-                                    rsx! {
-                                        div {
-                                            key: "audio-{ai}",
-                                            class: "absolute overflow-hidden rounded-md border border-black/50 text-[11px] text-foreground",
-                                            style: "left: {a.start as f64 * px_per_tick}px; top: {a.track as f64 * TRACK_H + 2.0}px; width: {(a.length as f64 * px_per_tick - 1.0).max(4.0)}px; height: {TRACK_H - 4.0}px; background: repeating-linear-gradient(90deg, rgba(56,189,248,0.55) 0 3px, rgba(56,189,248,0.35) 3px 6px);{dim}",
-                                            title: "Audio clip: {aname} (drag to move, right edge to resize, right-click to delete)",
-                                            onmousedown: move |e: MouseEvent| {
-                                                e.stop_propagation();
-                                                if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Secondary) {
-                                                    s.edit(|p| { if ai < p.playlist.audio_clips.len() { p.playlist.audio_clips.remove(ai); } });
-                                                    return;
-                                                }
-                                                let cc = e.client_coordinates();
-                                                adrag.set(Some(AudioDrag { idx: ai, x0: cc.x, y0: cc.y, start0: a.start, track0: a.track, len0: a.length, resize: false }));
-                                            },
-                                            oncontextmenu: move |e: MouseEvent| { e.prevent_default(); e.stop_propagation(); },
-                                            span { class: "pointer-events-none px-1 font-medium", "♪ {aname}" }
-                                            div { class: "absolute right-0 top-0 h-full w-1.5 cursor-ew-resize bg-black/20 hover:bg-white/50",
-                                                onmousedown: move |e: MouseEvent| {
-                                                    e.stop_propagation();
-                                                    let cc = e.client_coordinates();
-                                                    adrag.set(Some(AudioDrag { idx: ai, x0: cc.x, y0: cc.y, start0: a.start, track0: a.track, len0: a.length, resize: true }));
-                                                },
-                                            }
-                                        }
-                                    }
-                                }
+                            for (it, iname, missing, pk, is_sel) in item_views.clone() {
+                                {super::items::item_block(it, iname, missing, pk, is_sel, track_state.2.track_audible(it.track), item_ctx, bpm, idrag)}
                             }
+                            if let Some((_, _, x0, y0, x1, y1)) = band() {
+                                div { class: "pointer-events-none absolute z-20 border border-accent",
+                                    style: "background: rgba(56,189,248,0.15); left: {x0.min(x1)}px; top: {y0.min(y1)}px; width: {(x1 - x0).abs()}px; height: {(y1 - y0).abs()}px;" }
+                            }
+                            div { class: "pointer-events-none absolute top-0 z-10 h-full w-px bg-destructive", style: "left: {cursor_tick as f64 * px_per_tick}px" }
                             for (ai, a, alabel) in autos.clone() {
                                 {
                                     let w = (a.length as f64 * px_per_tick).max(6.0);
@@ -595,9 +703,14 @@ fn PickerPanel() -> Element {
     let (pats, unused, audio, autos) = {
         let p = s.project.read();
         let pats: Vec<(u32, String, u32)> = p.patterns.iter().map(|x| (x.id, x.name.clone(), x.clip_hue())).collect();
-        let mut audio: Vec<String> = p.playlist.audio_clips.iter().filter_map(|a| p.channel(a.channel).map(|c| c.name.clone())).collect();
-        audio.sort();
-        audio.dedup();
+        let audio: Vec<String> = p
+            .assets
+            .iter()
+            .map(|a| {
+                let n = p.playlist.items.iter().filter(|i| i.source_id == a.id).count();
+                format!("{}{} · {n} item{}", a.name, if a.missing { " (missing)" } else { "" }, if n == 1 { "" } else { "s" })
+            })
+            .collect();
         let autos: Vec<String> = p
             .playlist
             .automation
@@ -625,7 +738,7 @@ fn PickerPanel() -> Element {
                 }
             }
             if !audio.is_empty() {
-                div { class: "pt-3 pb-1", Label { "Audio clips" } }
+                div { class: "pt-3 pb-1", Label { "Audio sources" } }
                 for a in audio { div { key: "{a}", class: "truncate px-1 py-0.5", "♪ {a}" } }
             }
             if !autos.is_empty() {

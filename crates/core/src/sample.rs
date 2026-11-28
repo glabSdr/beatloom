@@ -146,6 +146,32 @@ fn to_max_stereo(raw: Vec<f32>, ch: usize, sample_rate: u32) -> SampleData {
     SampleData { data, channels: 2, sample_rate }
 }
 
+/// Duration in seconds from the file header only (no decoding): cheap enough for a drag ghost.
+/// `None` when the container does not state it.
+pub fn probe_duration(path: &Path) -> Option<f64> {
+    use symphonia::core::codecs::CODEC_TYPE_NULL;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+    if !is_supported(path) {
+        return None;
+    }
+    if let Ok(r) = hound::WavReader::open(path) {
+        return Some(r.duration() as f64 / r.spec().sample_rate.max(1) as f64);
+    }
+    let file = File::open(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).ok()?;
+    let track = probed.format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL)?;
+    let (frames, sr) = (track.codec_params.n_frames?, track.codec_params.sample_rate?);
+    Some(frames as f64 / sr.max(1) as f64)
+}
+
 fn decode_symphonia(path: &Path, ext: &str) -> Result<SampleData, DecodeError> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};

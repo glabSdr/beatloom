@@ -90,6 +90,7 @@ pub fn TopBar() -> Element {
             // Transport
             div { class: "flex items-center gap-3 rounded-lg border bg-background/50 px-3 py-1",
                 PlayButton {}
+                super::recording::RecordControls {}
                 div { class: "flex rounded-md border overflow-hidden text-xs font-semibold",
                     button {
                         class: if !song_mode { "px-2 py-1 bg-primary text-primary-foreground" } else { "px-2 py-1 hover:bg-secondary" },

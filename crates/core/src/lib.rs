@@ -4,12 +4,17 @@
 
 #![allow(clippy::should_implement_trait)]
 
+pub mod assets;
 pub mod compile;
 pub mod engine;
 pub mod envelope;
 pub mod instrument;
+pub mod items;
 pub mod library;
 pub mod model;
+pub mod peaks;
+pub mod record;
+pub mod resample;
 pub mod render;
 pub mod sample;
 pub mod spsc;
@@ -22,6 +27,7 @@ pub mod device;
 pub use compile::{compile, compile_for_export, CompiledSong, PlayMode};
 pub use engine::{Command, Controller, Engine};
 pub use library::SampleLibrary;
+pub use items::{Asset, AudioItem, FadeShape, ItemId};
 pub use model::*;
 
 /// Opens the default audio output. Always available; without the `device`
@@ -64,4 +70,44 @@ pub struct AudioOutput {
     pub controller: Controller,
     pub sample_rate: u32,
     pub device_name: String,
+}
+
+/// Input devices (empty without the `device` feature).
+#[cfg(feature = "device")]
+pub use device::InputDeviceInfo;
+
+/// Input device description (placeholder without the `device` feature).
+#[cfg(not(feature = "device"))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct InputDeviceInfo {
+    pub name: String,
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub is_default: bool,
+}
+
+/// Available input devices (empty without the `device` feature or with no input hardware).
+pub fn list_input_devices() -> Vec<InputDeviceInfo> {
+    #[cfg(feature = "device")]
+    {
+        device::list_input_devices()
+    }
+    #[cfg(not(feature = "device"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Open an input device (`None` = default) as a recording source: one channel starting at
+/// `first_channel`, or a stereo pair when `stereo`.
+pub fn open_input_source(name: Option<&str>, first_channel: usize, stereo: bool) -> Result<Box<dyn record::InputSource>, String> {
+    #[cfg(feature = "device")]
+    {
+        Ok(Box::new(device::DeviceInputSource::open(name, first_channel, stereo)?))
+    }
+    #[cfg(not(feature = "device"))]
+    {
+        let _ = (name, first_channel, stereo);
+        Err("audio input support not compiled in".into())
+    }
 }

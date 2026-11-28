@@ -1336,8 +1336,8 @@ impl AutomationClip {
     }
 }
 
-/// A sample placed directly on the playlist (FL "Audio Clips - Playlist"). It plays its
-/// sampler channel's sample at native pitch from `start` for `length` ticks.
+/// Legacy (gap 50) channel-based audio clip. Read from old files only: `sanitize` migrates
+/// each one into an [`crate::items::AudioItem`] and the field is never written again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioClip {
     pub channel: ChannelId,
@@ -1363,9 +1363,12 @@ pub struct Playlist {
     pub loop_region: Option<LoopRegion>,
     #[serde(default = "default_tracks")]
     pub tracks: u32,
-    /// Audio clips (samples placed on the playlist).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Legacy audio clips (migrated to `items` on load; never serialised).
+    #[serde(default, skip_serializing)]
     pub audio_clips: Vec<AudioClip>,
+    /// Audio items (REAPER-style clips) on the same tracks as pattern clips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<crate::items::AudioItem>,
     /// Automation clips.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automation: Vec<AutomationClip>,
@@ -1401,9 +1404,9 @@ impl Playlist {
         self.markers.iter().rev().find(|m| m.tick < tick)
     }
 
-    /// True when nothing is arranged (no pattern clips and no audio clips).
+    /// True when nothing is arranged (no pattern clips and no audio items).
     pub fn is_empty(&self) -> bool {
-        self.clips.is_empty() && self.audio_clips.is_empty()
+        self.clips.is_empty() && self.audio_clips.is_empty() && self.items.is_empty()
     }
 
     pub fn track_muted(&self, t: u32) -> bool {
@@ -1434,7 +1437,7 @@ fn default_tracks() -> u32 {
 
 impl Default for Playlist {
     fn default() -> Self {
-        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), automation: Vec::new(), markers: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default() }
+        Playlist { clips: Vec::new(), loop_region: None, tracks: default_tracks(), audio_clips: Vec::new(), items: Vec::new(), automation: Vec::new(), markers: Vec::new(), muted_tracks: Default::default(), solo_tracks: Default::default() }
     }
 }
 
@@ -1458,6 +1461,16 @@ pub struct Project {
     pub playlist: Playlist,
     #[serde(default)]
     pub browser_folder: Option<String>,
+    /// Project sample rate: recordings are stored at this rate.
+    #[serde(default = "default_project_rate")]
+    pub sample_rate: u32,
+    /// Audio files referenced by audio items (relative to the project folder).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<crate::items::Asset>,
+}
+
+fn default_project_rate() -> u32 {
+    44_100
 }
 
 fn fmt_version() -> u32 {
@@ -1509,6 +1522,8 @@ impl Project {
             patterns: vec![Pattern::new(1, "Pattern 1")],
             playlist: Playlist::default(),
             browser_folder: None,
+            sample_rate: default_project_rate(),
+            assets: Vec::new(),
         }
     }
 
@@ -1706,18 +1721,13 @@ impl Project {
         a.points.insert(at, AutoPoint { tick: rel, value: value.clamp(0.0, 1.0) });
     }
 
-    /// Place a sample on the playlist as an audio clip (FL: drag a sample onto the Playlist).
-    /// Reuses a sampler channel already playing `path`, else creates one. Returns its id.
-    pub fn add_audio_clip(&mut self, path: &str, name: &str, track: u32, start: u32, length: u32) -> ChannelId {
-        let id = match self.channels.iter().find(|c| c.sample_path() == Some(path)) {
-            Some(c) => c.id,
-            None => {
-                let n = self.unique_channel_name(name);
-                self.add_channel(|id| Channel::sampler(id, n, path))
-            }
-        };
-        self.playlist.audio_clips.push(AudioClip { channel: id, track, start, length: length.max(1) });
-        id
+    /// Place a sample file on the playlist as an audio item playing the whole file
+    /// (`length` in ticks). Registers the file as an asset. Returns the item id.
+    pub fn add_audio_clip(&mut self, path: &str, name: &str, track: u32, start: u32, length: u32) -> crate::items::ItemId {
+        use crate::items::ticks_to_flicks;
+        let len = ticks_to_flicks(length as f64, self.bpm).max(1);
+        let src = self.add_asset(path, name, 0);
+        self.add_item(src, track, ticks_to_flicks(start as f64, self.bpm), len)
     }
 
     /// Slice clip `idx` at absolute tick `at` (FL Playlist "Slicing Clips"): the clip ends at
@@ -1788,7 +1798,7 @@ impl Project {
             .clips
             .iter()
             .filter_map(|c| self.pattern(c.pattern).map(|p| (c.start_tick() + c.len_ticks(p.bars())).div_ceil(TICKS_PER_BAR)))
-            .chain(self.playlist.audio_clips.iter().map(|a| (a.start + a.length).div_ceil(TICKS_PER_BAR)))
+            .chain(self.playlist.items.iter().map(|i| (crate::items::flicks_to_ticks(i.end_time(), self.bpm).ceil() as u32).div_ceil(TICKS_PER_BAR)))
             .chain(self.playlist.automation.iter().map(|a| (a.start + a.length).div_ceil(TICKS_PER_BAR)))
             .max()
             .unwrap_or(0)
@@ -1859,6 +1869,10 @@ impl Project {
                 self.playlist.loop_region = None;
             }
         }
+        if !crate::render::EXPORT_RATES.contains(&self.sample_rate) {
+            self.sample_rate = default_project_rate();
+        }
+        self.sanitize_items();
     }
 
     pub fn to_json(&self) -> String {

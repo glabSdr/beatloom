@@ -9,6 +9,7 @@ pub fn Select(
     options: Vec<(String, String)>,
     #[props(into, optional)] class: Option<String>,
     #[props(into, optional)] title: Option<String>,
+    #[props(optional)] disabled: Option<bool>,
     onchange: EventHandler<String>,
 ) -> Element {
     let merged = cn(&[
@@ -20,6 +21,7 @@ pub fn Select(
             "data-name": "Select",
             class: "{merged}",
             title: title.unwrap_or_default(),
+            disabled: disabled.unwrap_or(false),
             onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
             onchange: move |e: FormEvent| onchange.call(e.value()),
             for (v, l) in options {

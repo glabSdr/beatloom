@@ -44,13 +44,19 @@ pub struct UiState {
     pub rack_group: beatloom_core::model::GroupFilter,
     /// Piano-roll clipboard (Ctrl+C / Ctrl+V), starts relative to the first note.
     pub note_clipboard: Vec<beatloom_core::model::Note>,
-    /// Playlist snap grid in ticks (384 = bar).
+    /// Playlist snap grid in ticks (24 = 1/16, the default; 384 = bar).
     pub playlist_snap: u32,
-    /// Browser file currently being dragged (drag-and-drop onto the channel rack).
-    pub dragged_sample: Option<PathBuf>,
+    /// Status-bar progress of a file being copied into the project ("Copying x… 42%").
+    pub import_status: Option<String>,
     pub modal: Modal,
     pub project_path: Option<PathBuf>,
     pub dirty: bool,
+    /// Selected audio items (playlist).
+    pub selected_items: Vec<beatloom_core::ItemId>,
+    /// Copied audio items (start times relative to the first).
+    pub item_clipboard: Vec<beatloom_core::AudioItem>,
+    /// Edit cursor in ticks (recording start, split, paste). Ctrl+click the ruler to set it.
+    pub cursor: u32,
 }
 
 impl Default for UiState {
@@ -64,14 +70,17 @@ impl Default for UiState {
             snap: 24,
             new_note_velocity: 0.8,
             selected_clip: None,
-            dragged_sample: None,
-            playlist_snap: beatloom_core::time::TICKS_PER_BAR,
+            import_status: None,
+            playlist_snap: beatloom_core::time::TICKS_PER_16TH,
             note_clipboard: Vec::new(),
             rack_group: Default::default(),
             rec_automation: false,
             modal: Modal::None,
             project_path: None,
             dirty: false,
+            selected_items: Vec::new(),
+            item_clipboard: Vec::new(),
+            cursor: 0,
         }
     }
 }
@@ -135,6 +144,21 @@ impl AudioBridge {
         }
     }
 
+    /// The engine's capture gate (opened after the count-in), when a device is open.
+    pub fn capture_gate(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.output.as_ref().map(|o| o.controller.shared.capture_gate.clone())
+    }
+
+    /// Output device sample rate.
+    pub fn sample_rate(&self) -> Option<u32> {
+        self.output.as_ref().map(|o| o.sample_rate)
+    }
+
+    /// A recording count-in is running.
+    pub fn counting_in(&self) -> bool {
+        self.output.as_ref().is_some_and(|o| o.controller.shared.counting_in.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     pub fn playhead(&self) -> Option<(f64, bool)> {
         self.output.as_ref().map(|o| {
             let s = &o.controller.shared;
@@ -156,6 +180,12 @@ pub struct Studio {
     pub transport: Signal<(f64, bool)>,
     /// Undo / redo snapshots of the project.
     pub history: Signal<History<Project>>,
+    /// Recording: input settings, armed recorder, meter.
+    pub rec: Signal<crate::recording::RecState>,
+    /// Waveform peaks per asset path (session cache, computed in the background).
+    pub peaks: Signal<crate::peaks::PeakCache>,
+    /// Browser → playlist / rack drag state machine.
+    pub dnd: Signal<crate::dnd::DndState>,
 }
 
 /// Undo points kept in memory.
@@ -283,6 +313,10 @@ impl Studio {
     }
 
     pub fn toggle_play(mut self) {
+        if self.rec.peek().is_recording() {
+            crate::recording::stop_recording(self);
+            return;
+        }
         let playing = self.transport.peek().1;
         let mut a = self.audio.write();
         if playing {
@@ -296,6 +330,10 @@ impl Studio {
     }
 
     pub fn stop(mut self) {
+        if self.rec.peek().is_recording() {
+            crate::recording::stop_recording(self);
+            return;
+        }
         self.audio.write().send(Command::Stop);
         self.transport.write().1 = false;
     }

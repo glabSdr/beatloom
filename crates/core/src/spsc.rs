@@ -103,6 +103,91 @@ impl<T: Send> Consumer<T> {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Bulk f32 ring for audio capture / monitoring: whole callback blocks in and out with two atomic
+// operations per call. Never allocates, locks or blocks after creation.
+
+struct SampleBuf {
+    buf: Box<[UnsafeCell<f32>]>,
+    mask: usize,
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+
+// SAFETY: as `Ring`: exactly one writer and one reader; [head, tail) belongs to the reader and the
+// rest to the writer, handed over with acquire/release on head/tail.
+unsafe impl Sync for SampleBuf {}
+unsafe impl Send for SampleBuf {}
+
+/// Writing half of a [`sample_ring`].
+pub struct SampleProducer {
+    ring: Arc<SampleBuf>,
+}
+
+/// Reading half of a [`sample_ring`].
+pub struct SampleConsumer {
+    ring: Arc<SampleBuf>,
+}
+
+/// A ring of at least `capacity` samples (rounded up to a power of two).
+pub fn sample_ring(capacity: usize) -> (SampleProducer, SampleConsumer) {
+    let cap = capacity.max(2).next_power_of_two();
+    let buf: Box<[UnsafeCell<f32>]> = (0..cap).map(|_| UnsafeCell::new(0.0)).collect();
+    let ring = Arc::new(SampleBuf { buf, mask: cap - 1, head: AtomicUsize::new(0), tail: AtomicUsize::new(0) });
+    (SampleProducer { ring: ring.clone() }, SampleConsumer { ring })
+}
+
+impl SampleProducer {
+    /// Free space in samples.
+    pub fn free(&self) -> usize {
+        let r = &*self.ring;
+        r.mask + 1 - r.tail.load(Ordering::Relaxed).wrapping_sub(r.head.load(Ordering::Acquire))
+    }
+
+    /// Write all of `data`, or nothing if it does not fit. Returns whether it was written.
+    pub fn push_all(&mut self, data: &[f32]) -> bool {
+        if data.len() > self.free() {
+            return false;
+        }
+        let r = &*self.ring;
+        let tail = r.tail.load(Ordering::Relaxed);
+        for (k, v) in data.iter().enumerate() {
+            // SAFETY: these slots are outside [head, tail): owned by the producer.
+            unsafe { *r.buf[tail.wrapping_add(k) & r.mask].get() = *v };
+        }
+        r.tail.store(tail.wrapping_add(data.len()), Ordering::Release);
+        true
+    }
+}
+
+impl SampleConsumer {
+    /// Samples available to read.
+    pub fn available(&self) -> usize {
+        let r = &*self.ring;
+        r.tail.load(Ordering::Acquire).wrapping_sub(r.head.load(Ordering::Relaxed))
+    }
+
+    /// Read up to `out.len()` samples; returns how many were read.
+    pub fn pop_into(&mut self, out: &mut [f32]) -> usize {
+        let n = out.len().min(self.available());
+        let r = &*self.ring;
+        let head = r.head.load(Ordering::Relaxed);
+        for (k, o) in out.iter_mut().take(n).enumerate() {
+            // SAFETY: slots in [head, tail) were published by the producer.
+            *o = unsafe { *r.buf[head.wrapping_add(k) & r.mask].get() };
+        }
+        r.head.store(head.wrapping_add(n), Ordering::Release);
+        n
+    }
+
+    /// Discard everything currently buffered.
+    pub fn clear(&mut self) {
+        let n = self.available();
+        let r = &*self.ring;
+        r.head.store(r.head.load(Ordering::Relaxed).wrapping_add(n), Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +239,35 @@ mod tests {
             assert_eq!(Arc::strong_count(&marker), 3);
         }
         assert_eq!(Arc::strong_count(&marker), 1);
+    }
+
+    #[test]
+    fn sample_ring_bulk_all_or_nothing_and_threaded() {
+        let (mut tx, mut rx) = sample_ring(8);
+        assert!(tx.push_all(&[1.0, 2.0, 3.0]));
+        assert!(!tx.push_all(&[0.0; 6]), "does not fit: nothing written");
+        let mut out = [0.0; 4];
+        assert_eq!(rx.pop_into(&mut out), 3);
+        assert_eq!(&out[..3], &[1.0, 2.0, 3.0]);
+        // Threaded: every sample arrives in order.
+        let (mut tx, mut rx) = sample_ring(1024);
+        let h = std::thread::spawn(move || {
+            let mut i = 0u32;
+            while i < 100_000 {
+                let blk: Vec<f32> = (i..i + 64).map(|x| x as f32).collect();
+                if tx.push_all(&blk) { i += 64 } else { std::thread::yield_now() }
+            }
+        });
+        let mut next = 0u32;
+        let mut buf = [0.0f32; 100];
+        while next < 100_032 {
+            let n = rx.pop_into(&mut buf);
+            for v in &buf[..n] {
+                assert_eq!(*v, next as f32);
+                next += 1;
+            }
+            if n == 0 { std::thread::yield_now() }
+        }
+        h.join().unwrap();
     }
 }

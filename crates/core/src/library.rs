@@ -87,6 +87,19 @@ impl SampleLibrary {
                 }
             }
         }
+        for a in &mut project.assets {
+            let path = a.path.clone();
+            match self.load(&path) {
+                Ok(data) => {
+                    a.missing = false;
+                    a.length = crate::items::frames_to_flicks(data.frames() as u64, data.sample_rate);
+                }
+                Err(e) => {
+                    a.missing = true;
+                    warnings.push(format!("{} (audio item source): {e}", a.name));
+                }
+            }
+        }
         warnings
     }
 }
@@ -239,6 +252,27 @@ pub fn save_project_zip(project: &Project, lib: &SampleLibrary, path: &Path) -> 
                 *sp = name;
             }
             Err(e) => warnings.push(format!("{}: {e} (not included)", ch.name)),
+        }
+    }
+    // Audio item sources keep their relative `assets/…` path inside the archive.
+    for a in &mut p.assets {
+        let full = lib.resolve(&a.path);
+        let rel = Path::new(&a.path);
+        let name = if rel.is_relative() && !a.path.contains("..") {
+            a.path.replace('\\', "/")
+        } else {
+            format!("assets/{}", full.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "audio".into()))
+        };
+        if files.iter().any(|(f, _)| *f == name) {
+            a.path = name;
+            continue;
+        }
+        match std::fs::read(&full) {
+            Ok(bytes) => {
+                files.push((name.clone(), bytes));
+                a.path = name;
+            }
+            Err(e) => warnings.push(format!("{}: {e} (not included)", a.name)),
         }
     }
     let json = p.to_json();

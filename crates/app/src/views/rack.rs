@@ -25,12 +25,11 @@ pub fn Rack() -> Element {
     let presets: Vec<(String, String)> = std::iter::once(("".to_string(), "+ Synth…".to_string()))
         .chain(SynthPreset::ALL.iter().map(|p| (p.id().to_string(), p.label().to_string())))
         .collect();
-    // Drop a browser file on empty rack space → new sampler channel.
-    let drop_new = move |e: DragEvent| {
-        e.prevent_default();
-        let mut ui = s.ui;
-        let dragged = ui.write().dragged_sample.take();
-        if let Some(path) = dragged {
+    // Drop a browser file on empty rack space → new sampler channel (pointer drag, see dnd.rs).
+    let drop_new = move |_e: MouseEvent| {
+        let mut d = s.dnd;
+        let dropped = if d.peek().dragging().is_some() { d.write().release_on_rack() } else { None };
+        if let Some(path) = dropped {
             crate::views::browser::assign(s, path, None);
         }
     };
@@ -46,8 +45,7 @@ pub fn Rack() -> Element {
                     ui.write().rack_group = all_filters[i].clone();
                 }
             },
-            ondragover: move |e: DragEvent| e.prevent_default(),
-            ondrop: drop_new,
+            onmouseup: drop_new,
             div { class: "flex items-center gap-2 pb-2 text-xs",
                 Label { "Show" }
                 Select { class: "h-7 w-40", value: filter_value, options: group_options,
@@ -148,13 +146,12 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
         div {
             class: if selected { "flex items-center gap-2 rounded-md bg-secondary/70 px-2 py-1 ring-1 ring-primary/40" } else { "flex items-center gap-2 rounded-md bg-card px-2 py-1" },
             title: "Drop a sample from the browser here to load it into {ch.name}",
-            ondragover: move |e: DragEvent| e.prevent_default(),
-            // Drop a browser file on a row → load it into that channel.
-            ondrop: move |e: DragEvent| {
-                e.prevent_default();
+            onmouseup: move |e: MouseEvent| {
+                let mut d = s.dnd;
+                if d.peek().dragging().is_none() { return; }
                 e.stop_propagation();
-                let dragged = ui.write().dragged_sample.take();
-                if let Some(path) = dragged {
+                let dropped = d.write().release_on_rack();
+                if let Some(path) = dropped {
                     crate::views::browser::assign(s, path, Some(id));
                 }
             },
