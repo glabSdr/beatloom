@@ -69,7 +69,7 @@ tailwindcss -i crates/app/tailwind.input.css -o crates/app/assets/tailwind.css -
 
 ## Recording and audio items
 
-**Record.** Ctrl+click the playlist ruler to put the red **edit cursor** where the take should start.
+**Record.** Click the playlist ruler to put the **edit cursor** (the thin white line) where the take should start.
 Then press **● Rec** in the top bar (or **Ctrl+R**). The metronome counts in (1 bar by default),
 the song starts playing from the cursor (overdub), and capture begins on the downbeat. Press
 **Space**, **Esc** or the button again to stop. The take is saved to `<project>/assets/rec-….wav` and
@@ -113,6 +113,22 @@ The toolbar for the selected items also has numeric fade lengths and shapes, the
 (0.25–4×, pitch follows), **Normalize** (peak to −0.1 dBFS by setting the gain), loop and split buttons.
 Overlapping items on one track simply sum, with no crossfade. Undo (Ctrl+Z) covers every item operation.
 History is kept in memory only and resets when a project is opened.
+
+## Edit cursor and splitting
+
+Beatloom uses REAPER's two-cursor model:
+
+- **Edit cursor** (thin white line, with a handle in the ruler). Click or drag in the ruler to place it, use ←/→ (snap step) or
+  Ctrl+←/→ (bar), Home/End, or click the position readout and type a position. Splits, pastes and recordings
+  always happen here, never at the playhead.
+- **Playhead** (accent colour). Shown only while playing. **Play starts at the edit cursor, and Stop returns to it.**
+  Clicking the ruler while playing moves both: playback jumps there.
+
+**S** splits at the edit cursor: the selected items and clips that cross it, or, with nothing selected, every
+item and pattern clip on every track that crosses it. Nothing crossing the cursor means nothing happens. One S is one undo
+step, however many items it splits. Halves render exactly like the original. That includes looped items and pattern clips,
+which can be split at any 1/16 point. A cursor less than 1 ms (items) or one step (clips) from an edge
+leaves that item alone, so no sliver is created.
 
 ## Track FX
 
@@ -217,7 +233,7 @@ the text instead, and no DAW shortcut fires. Space is always play / stop.
 | Middle-button drag | Pan in both directions |
 | Ctrl+= / Ctrl+− | Zoom in / out at the view centre |
 | Ctrl+0 / Ctrl+1 | Default zoom / fit the whole project (pattern) |
-| Home / End | Jump to the start / the end |
+| Home / End | Jump to the start / the end (playlist: the edit cursor too) |
 | PageUp / PageDown | One screen earlier / later |
 
 **Selection and clipboard (Playlist: audio items and pattern clips; Piano Roll: notes)**
@@ -228,10 +244,10 @@ the text instead, and no DAW shortcut fires. Space is always play / stop.
 | Right-drag on empty space (playlist), Ctrl+drag (piano roll) | Rubber-band select (piano roll: time × pitch box) |
 | Ctrl+A | Select all in the editor |
 | Ctrl+C / Ctrl+X | Copy / cut (cut is one undo step) |
-| Ctrl+V | Paste at the playhead (stopped: at the edit cursor), same tracks, same spacing |
+| Ctrl+V | Paste at the edit cursor, same tracks, same spacing |
 | Ctrl+D | Duplicate right after the selection |
 | Del / Backspace | Delete the selection |
-| S / G (playlist) | Split items and selected clips at the edit cursor / split items at grid lines |
+| S / G (playlist) | Split at the edit cursor (the selection, or everything crossing it) / split items at grid lines |
 
 **Mouse**
 
@@ -240,7 +256,10 @@ the text instead, and no DAW shortcut fires. Space is always play / stop.
 | Step: click / Shift+click / wheel / right-click | Toggle / cycle velocity / fine velocity / clear |
 | Piano roll: click / drag / drag edge / right-click | Add / move / resize / delete (Alt: no snap); Shift+drag copies |
 | Playlist: click / drag / right-click / double-click | Place pattern / move / delete / edit |
-| Playlist ruler: click / Shift+click / Ctrl+click / Alt+click | Loop start / loop end / edit cursor / marker |
+| Playlist ruler: click or drag / Ctrl+click / Shift+click / Alt+click | Edit cursor (seeks while playing) / loop start / loop end / marker |
+| ← / → (playlist) | Edit cursor one snap step back / forward |
+| Ctrl+← / Ctrl+→ (playlist) | Edit cursor one bar back / forward |
+| Click the position readout | Type a position: `5`, `5.3` (bar.beat), `5:3:02` or `12.5s`; Enter jumps, Esc cancels |
 | Browser: click / double-click | Audition / assign to selected channel |
 | Browser: drag a file onto a playlist lane / the channel rack | Add an audio item at the snapped position / load a sampler channel (Esc cancels) |
 
