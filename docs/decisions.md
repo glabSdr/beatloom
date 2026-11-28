@@ -156,3 +156,29 @@
 - **Pattern clips split anywhere on the grid, not just at bar lines.** The sequencer already plays a clip from any offset into its looping pattern: `Clip.slip`, gap 49, with `#[serde(default)]`. The brief's `start_offset` is therefore the existing `slip` field, reused rather than duplicated. **Unit: ticks** (96 per beat, 24 per 1/16 step), not steps. Ticks express the 1/32 and 1/8 pattern resolutions too, and because they are musical, a BPM change after a split keeps the musical position. An offset larger than the pattern wraps, because the pattern loops inside the clip (that was already the semantics). The left part plays the pattern's opening portion; the right continues from the split point. Projects saved before this phase load unchanged, and unsplit clips write no new fields. A clip split less than one pattern step from its edge is left alone.
 - **Seeking while recording** is allowed: playback jumps, the capture continues uninterrupted, and the take stays at the position where recording started.
 
+## Design tokens (2026-11-28)
+
+- **One source of truth.** `crates/app/assets/tokens.css` defines exactly the brief's tokens, prefixed `--bl-*` because the shadcn theme already uses the names `--accent` and `--border`. It also re-points every Tailwind/shadcn theme variable at them: `--primary`, `--accent` and `--warning` → accent; `--success` → signal; `--destructive` → record; `--radius` → radius-md, which makes `rounded-lg` 5 px and `rounded-md` 3 px; `--font-weight-semibold`/`bold` → 500; `--font-mono` → the system sans with tabular numerals. The app loads it after the precompiled `tailwind.css`, and `tailwind.input.css` imports it, so a future regeneration produces the same result. The precompiled stylesheet could not be regenerated here (no Tailwind CLI, see the earlier stale-CSS note). Only the token sheet's own classes (`.bl-btn*`, `.bl-tab*`, `.bl-led*`, `.bl-row*`, `.bl-step*`, `.bl-bar*`, `.bl-label`, `.bl-value`, `.bl-status`, the slider and switch styles) and existing compiled utilities are used.
+- **text-muted is #63636F, not #62626E.** The brief's value gives 2.998:1 on bg-panel, just under the required 3:1. The rule is "adjust the token, never the assertion", so it moved one step lighter with the same blue tint (3.04:1).
+- **"Filled accent only on Play"** applies to controls. Play/Stop (the `Play` button variant) is the only filled-accent control. Data marks are filled with the accent because the brief asks for it: step cells (70–100 % opacity by velocity), graph-editor and event-lane bars, piano-roll notes, the export progress fill, and the level meter. Toggled states (picker, loop, armed input, FX lit, M/S, segmented PAT/SONG and the export options) use the active style (accent-dim border + accent text) or the tab underline.
+- **Role colours.** Green appears only as `.bl-led-signal` 8 px dots: the channel mute LED and the audio-status LED. Red appears only in record UI: the record button and timer, the clip indicator, and the "● Auto" automation-record toggle. Error and warning text, which used red, now uses the accent family (`text-warning`). The design-audit test enforces both rules.
+- **User data colours are kept, muted.** Pattern colours (clips, picker swatches) and note colour groups are user data, not chrome. They keep their hue, blended into `bg-hover` with `color-mix` (70 % / 60 %), so no saturated hue remains.
+- **Spacing.** Every off-grid utility (`0.5`, `1.5`, `2.5`, `p-5`, `gap-[3px]`) moved to the nearest grid step, so a few controls changed by 2–4 px. The graph editor's `padding-left: 22.375rem` alignment offset became a fixed-width spacer, reduced by the new 4 px gap so the bars still line up with the steps. Panels share 12 px padding (`p-3`) and the solid `bg-panel` background.
+- **One button height.** All `Button` sizes are 24 px. The 16 px chips in the playlist track header (M, S, FX, ⏻) are a separate dense control, because the 34 px track rows have no room for 24 px buttons without changing the layout. They use the same button classes.
+- **Audit = tests.** `crates/app/src/design_audit.rs` checks, with proof:
+  - no hex colours outside `tokens.css`;
+  - border radii only as tokens (3 / 5 px / 50 %);
+  - padding, margin and gap only on {0, 4, 8, 12, 16, 24} px (classes and inline styles);
+  - WCAG contrast of the four token pairs;
+  - the colour token set and its order;
+  - green and red only in their roles;
+  - Play as the only filled-accent control;
+  - one button height.
+
+  A self-test feeds each checker known violations. The generated `tailwind.css` is not audited, because its colours, radii and weights resolve through the re-pointed variables.
+- **NEEDS-MANUAL-CHECK** (the human judges "restrained and consistent"; no screenshots could be taken here):
+  - D-M1. Take a screenshot of each view (rack, piano roll, playlist, FX dialog, export dialog) on the commit before `style(tokens)` (`e3559a3`) and on this one. Put them side by side.
+  - D-M2. Check that only Play/Stop is a solid amber block; that green appears only as small round LEDs; and that red appears only on the record controls.
+  - D-M3. Drag a slider: its thumb turns amber only while held. Toggle a switch: the knob turns amber, the track only gets an amber outline.
+  - D-M4. Click through the view tabs: the active one is underlined in amber, the others grey.
+

@@ -59,6 +59,10 @@ Install the MSVC build tools ("Desktop development with C++") and the WebView2 r
 
 ### Styling (optional)
 
+All visual values (colors, radii, spacing, type) are design tokens in `crates/app/assets/tokens.css`, loaded after
+the compiled Tailwind stylesheet. `cargo test -p beatloom design_audit` checks that the rest of the UI uses only
+those tokens: no stray hex colors, radii of 3 px / 5 px / 50 % only, spacing on the 4 px grid, and WCAG contrast.
+
 The Tailwind stylesheet is precompiled into `crates/app/assets/tailwind.css` and embedded with
 `include_str!`, so a normal build needs neither Node nor `dx`. Regenerate it only if you change classes. Use the
 [standalone Tailwind v4 CLI](https://github.com/tailwindlabs/tailwindcss/releases):

@@ -147,11 +147,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 
 /* Sliders: 4px track, 12px round thumb, accent only while dragging. */
 input[type="range"][data-name="Slider"] { -webkit-appearance: none; appearance: none; background: transparent; height: 12px; }
+/* The track is as tall as the thumb (12px) and draws its 4px rail (1px border + raised fill) in
+   the middle, so the thumb is centred without offsets. */
 input[type="range"][data-name="Slider"]::-webkit-slider-runnable-track {
-  height: 4px; background: var(--bl-bg-raised); border: 1px solid var(--bl-border); border-radius: var(--bl-radius-sm);
+  height: 12px;
+  background: linear-gradient(to bottom, transparent 4px, var(--bl-border) 4px 5px, var(--bl-bg-raised) 5px 7px, var(--bl-border) 7px 8px, transparent 8px);
 }
 input[type="range"][data-name="Slider"]::-webkit-slider-thumb {
-  -webkit-appearance: none; appearance: none; width: 12px; height: 12px; margin-top: -5px;
+  -webkit-appearance: none; appearance: none; width: 12px; height: 12px;
   border-radius: var(--bl-radius-round); background: var(--bl-text-secondary); border: 1px solid var(--bl-border);
 }
 input[type="range"][data-name="Slider"]:active::-webkit-slider-thumb { background: var(--bl-accent); border-color: var(--bl-accent-dim); }

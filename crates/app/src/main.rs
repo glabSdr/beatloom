@@ -5,6 +5,8 @@
 mod asyncx;
 mod dnd;
 mod commands;
+#[cfg(test)]
+mod design_audit;
 mod files;
 mod keys;
 mod peaks;
