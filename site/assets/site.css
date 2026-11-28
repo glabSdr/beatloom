@@ -1,0 +1,84 @@
+/* Beatloom site. Consumes the app's design tokens (tokens.css, copied from
+   crates/app/assets/tokens.css at build time): same palette, radii and 4px spacing grid.
+   No hex colours here; every visual value is a token. */
+
+html, body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+html { scroll-behavior: smooth; }
+body { margin: 0; overflow: auto; user-select: auto; -webkit-user-select: auto; font-size: 14px; line-height: 1.6; }
+.wrap { max-width: 960px; margin: 0 auto; padding: 0 var(--bl-space-4); }
+.row { display: flex; align-items: center; gap: var(--bl-space-3); }
+.grow { flex: 1; }
+a { color: var(--bl-accent); text-decoration: none; }
+a:hover { color: var(--bl-accent-hover); text-decoration: underline; }
+a:focus-visible, .btn:focus-visible { outline: 2px solid var(--bl-accent-dim); outline-offset: 2px; border-radius: var(--bl-radius-sm); }
+h1, h2, h3 { font-weight: var(--bl-weight-max); color: var(--bl-text-primary); margin: 0 0 var(--bl-space-3); line-height: 1.25; }
+h1 { font-size: 32px; }
+h2 { font-size: 20px; }
+h3 { font-size: 14px; }
+p { margin: 0 0 var(--bl-space-3); color: var(--bl-text-secondary); }
+strong { color: var(--bl-text-primary); font-weight: var(--bl-weight-max); }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+code { color: var(--bl-text-primary); background: var(--bl-bg-raised); border: 1px solid var(--bl-border-subtle); border-radius: var(--bl-radius-sm); padding: 0 var(--bl-space-1); }
+pre { background: var(--bl-bg-panel); border: 1px solid var(--bl-border-subtle); border-radius: var(--bl-radius-md); padding: var(--bl-space-3); overflow-x: auto; margin: 0 0 var(--bl-space-4); }
+pre code { background: none; border: 0; padding: 0; }
+
+.skip { position: absolute; left: -9999px; }
+.skip:focus { left: var(--bl-space-4); top: var(--bl-space-2); background: var(--bl-bg-raised); padding: var(--bl-space-2); z-index: 10; }
+
+header.top { position: sticky; top: 0; z-index: 5; background: var(--bl-bg-panel); border-bottom: 1px solid var(--bl-border-subtle); }
+header.top .row { height: 48px; }
+.wordmark { display: inline-flex; align-items: center; gap: var(--bl-space-2); color: var(--bl-text-primary); font-weight: var(--bl-weight-max); }
+.wordmark:hover { color: var(--bl-text-primary); text-decoration: none; }
+nav { display: flex; gap: var(--bl-space-4); }
+nav a { color: var(--bl-text-secondary); font-size: 13px; }
+nav a:hover { color: var(--bl-text-primary); }
+.badge { font-size: var(--bl-label-size); letter-spacing: 0.05em; text-transform: uppercase; color: var(--bl-accent); border: 1px solid var(--bl-accent-dim); border-radius: var(--bl-radius-sm); padding: 0 var(--bl-space-1); font-variant-numeric: tabular-nums; }
+
+section { padding: var(--bl-space-6) 0; border-bottom: 1px solid var(--bl-border-subtle); }
+.hero { background: var(--bl-bg-panel); }
+.hero h1 { max-width: 720px; }
+.lede { max-width: 720px; font-size: 16px; }
+.actions { display: flex; flex-wrap: wrap; gap: var(--bl-space-2); margin: var(--bl-space-4) 0 var(--bl-space-3); }
+.hint { font-size: var(--bl-label-size); color: var(--bl-text-muted); }
+
+/* Buttons: the hero download is the site's one filled-accent control (like Play in the app). */
+.btn { display: inline-flex; align-items: center; height: 36px; padding: 0 var(--bl-space-4); border-radius: var(--bl-radius-sm); border: 1px solid var(--bl-border); background: var(--bl-bg-raised); color: var(--bl-text-primary); font-weight: var(--bl-weight-max); }
+.btn:hover { background: var(--bl-bg-hover); color: var(--bl-text-primary); text-decoration: none; }
+.btn-primary { background: var(--bl-accent); border-color: var(--bl-accent); color: var(--bl-bg-base); }
+.btn-primary:hover { background: var(--bl-accent-hover); border-color: var(--bl-accent-hover); color: var(--bl-bg-base); }
+
+.cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--bl-space-3); }
+.card { background: var(--bl-bg-panel); border: 1px solid var(--bl-border-subtle); border-radius: var(--bl-radius-md); padding: var(--bl-space-4); }
+.card h3 { margin: var(--bl-space-2) 0 var(--bl-space-1); }
+.card p { margin: 0; font-size: 13px; }
+.icon { width: 24px; height: 24px; fill: none; stroke: var(--bl-accent); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+.facts { margin: 0; padding-left: var(--bl-space-4); color: var(--bl-text-secondary); }
+.facts li { margin-bottom: var(--bl-space-2); }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--bl-border-subtle); border-radius: var(--bl-radius-md); margin-bottom: var(--bl-space-4); }
+table.downloads { width: 100%; border-collapse: collapse; font-size: 13px; }
+.downloads th { text-align: left; font-size: var(--bl-label-size); letter-spacing: 0.05em; text-transform: uppercase; color: var(--bl-text-secondary); font-weight: var(--bl-weight-max); background: var(--bl-bg-panel); }
+.downloads th, .downloads td { padding: var(--bl-space-2) var(--bl-space-3); border-bottom: 1px solid var(--bl-border-subtle); white-space: nowrap; }
+.downloads tr:last-child td { border-bottom: 0; }
+.downloads td { color: var(--bl-text-primary); }
+.downloads .size, .downloads .sha { font-variant-numeric: tabular-nums; color: var(--bl-text-secondary); }
+.downloads .sha { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+/* The detected platform: raised row with an accent-dim left edge, like the selected row in the app. */
+.downloads tr.detected td { background: var(--bl-bg-raised); }
+.downloads tr.detected td:first-child { box-shadow: inset 2px 0 0 var(--bl-accent-dim); }
+.notes { background: var(--bl-bg-panel); border: 1px solid var(--bl-border-subtle); border-radius: var(--bl-radius-md); padding: var(--bl-space-4); }
+.notes p { font-size: 13px; }
+
+.shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--bl-space-3); margin: 0; }
+.shots figure { margin: 0; background: var(--bl-bg-panel); border: 1px solid var(--bl-border); border-radius: var(--bl-radius-md); padding: var(--bl-space-2); }
+.shots img { display: block; width: 100%; height: auto; border-radius: var(--bl-radius-sm); }
+.shots figcaption { font-size: var(--bl-label-size); color: var(--bl-text-secondary); padding-top: var(--bl-space-2); }
+
+footer.bottom { padding: var(--bl-space-6) 0; color: var(--bl-text-muted); font-size: 12px; }
+footer.bottom a { color: var(--bl-text-secondary); }
+
+@media (max-width: 640px) {
+  nav a:not(:last-child) { display: none; }
+  h1 { font-size: 24px; }
+}
