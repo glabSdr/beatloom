@@ -64,7 +64,7 @@ class Versions(unittest.TestCase):
     def test_tags(self):
         self.assertEqual(version_from_tag("v0.1.0"), "0.1.0")
         self.assertEqual(version_from_tag("refs/tags/v0.2.0-beta.1"), "0.2.0-beta.1")
-        for bad in ["0.1.0", "v1", "v1.2", "v01.2.3", "release-1.0.0", "v1.2.3+meta"]:
+        for bad in ["0.1.0", "v1", "v1.2", "v01.2.3", "release-1.0.0", "v1.2.3+meta", "v0.1.0-local.1", "refs/tags/v0.3.0-LOCAL.2"]:
             with self.assertRaises(ValueError, msg=bad):
                 version_from_tag(bad)
         self.assertTrue(is_prerelease("0.2.0-beta.1"))

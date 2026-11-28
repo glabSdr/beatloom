@@ -79,6 +79,9 @@ def version_from_tag(tag: str) -> str:
     t = tag.rsplit("/", 1)[-1]
     if not t.startswith("v") or not _SEMVER.match(t[1:]):
         raise ValueError(f"not a release tag: {tag!r} (expected v<major>.<minor>.<patch>[-pre])")
+    if "local" in t.lower():
+        # scripts/dev/build-local.sh names test builds <version>-local.N; they are never released.
+        raise ValueError(f"not a release tag: {tag!r} (\"local\" marks a local test build)")
     return t[1:]
 
 
