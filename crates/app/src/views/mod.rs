@@ -11,6 +11,7 @@ pub mod playlist;
 pub mod rack;
 pub mod recording;
 pub mod statusbar;
+pub mod synth;
 pub mod tabs;
 pub mod topbar;
 

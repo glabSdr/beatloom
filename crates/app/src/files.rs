@@ -155,7 +155,12 @@ pub fn open_project(s: Studio, path: &Path) -> bool {
             s.stop();
             crate::recording::disarm(s);
             let mut lib = SampleLibrary::new(base);
-            let warnings = lib.resolve_project(&mut p);
+            let mut warnings = lib.resolve_project(&mut p);
+            // Poly-synth preset references: resolve against the user's presets too.
+            beatloom_core::polysynth::presets::resolve_project(&mut p, &crate::views::synth::user_presets());
+            for c in p.channels.iter().filter(|c| c.missing && c.synth_patch().is_none() && matches!(c.kind, beatloom_core::ChannelKind::PolySynth { .. })) {
+                warnings.push(format!("{}: preset not found — playing INIT", c.name));
+            }
             let first_pattern = p.patterns.first().map(|p| p.id).unwrap_or(1);
             let first_channel = p.channels.first().map(|c| c.id);
             if let Some(folder) = &p.browser_folder {

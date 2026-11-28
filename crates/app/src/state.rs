@@ -27,6 +27,8 @@ pub enum Modal {
     Help,
     /// FX chain editor for a track or the master.
     Fx(FxTarget),
+    /// Poly-synth patch editor for a channel.
+    Synth(ChannelId),
 }
 
 /// Whose effect chain.

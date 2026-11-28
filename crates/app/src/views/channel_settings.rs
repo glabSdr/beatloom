@@ -86,6 +86,8 @@ pub fn ChannelSettings() -> Element {
         ChannelKind::PolySynth { .. } => rsx! {
             Label { "Poly synth" }
             p { class: "text-xs text-muted-foreground", "Subtractive synth: 3 oscillators, noise, filter, two envelopes, LFO." }
+            Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, title: "Open the patch editor",
+                onclick: move |_| { let mut ui = s.ui; ui.write().modal = crate::state::Modal::Synth(id); }, "Edit patch…" }
         },
         ChannelKind::Sampler { path } => {
             let shown = if path.is_empty() { "— no sample —".to_string() } else { path.clone() };

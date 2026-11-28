@@ -191,6 +191,7 @@ fn App() -> Element {
                 Modal::Help => rsx! { views::help::HelpDialog {} },
                 Modal::Ai => views::ai_panel(),
                 Modal::Fx(t) => rsx! { views::fx::FxDialog { target: t } },
+                Modal::Synth(c) => rsx! { views::synth::SynthDialog { channel: c } },
             }
         }
     }
