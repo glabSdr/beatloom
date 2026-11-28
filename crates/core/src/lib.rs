@@ -12,6 +12,7 @@ pub mod instrument;
 pub mod items;
 pub mod library;
 pub mod model;
+pub mod nav;
 pub mod peaks;
 pub mod record;
 pub mod resample;
