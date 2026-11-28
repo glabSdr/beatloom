@@ -1,0 +1,187 @@
+# Tag v* → build all seven installers, publish them under /releases/<version>/, move
+# /releases/latest.json (stable releases only), verify everything over HTTP, redeploy the site.
+# Tags are the ONLY release trigger. Configuration: see site.yml, plus the optional variable
+# WINDOWS_ARM_RUNNER (default windows-11-arm).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# Releases (and site deploys) run one at a time, in order; none is cancelled half-way.
+concurrency:
+  group: s3-publish
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Version from the tag (must equal the Cargo.toml version)
+        run: |
+          v="$(python3 scripts/release/release_lib.py version-from-tag "$GITHUB_REF_NAME")"
+          ws="$(python3 scripts/release/release_lib.py workspace-version)"
+          if [ "$v" != "$ws" ]; then echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $ws"; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: meta
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { runner: ubuntu-latest, deb: amd64, rpm: x86_64 }
+          - { runner: ubuntu-24.04-arm, deb: arm64, rpm: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System packages (WebKitGTK, ALSA, packaging tools)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libasound2-dev pkg-config build-essential dpkg-dev rpm
+      - name: Test
+        run: |
+          cargo test --workspace --locked
+          python3 -m unittest discover -s scripts/release/tests
+      - name: Build
+        run: cargo build --release --locked -p beatloom --features ai
+      - name: Package .deb and .rpm
+        run: |
+          scripts/release/package-deb.sh "${{ needs.meta.outputs.version }}" ${{ matrix.deb }} target/release/beatloom dist/out
+          scripts/release/package-rpm.sh "${{ needs.meta.outputs.version }}" ${{ matrix.rpm }} target/release/beatloom dist/out
+      - name: Checksums
+        run: (cd dist/out && sha256sum * | tee -a "$GITHUB_STEP_SUMMARY")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.deb }}
+          path: dist/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: meta
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { runner: windows-latest, arch: x64, target: x86_64-pc-windows-msvc }
+          - { runner: "${{ vars.WINDOWS_ARM_RUNNER || 'windows-11-arm' }}", arch: arm64, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    env:
+      PY: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Rust (installed with rustup if the image has none)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $init = if ("${{ matrix.arch }}" -eq "arm64") { "https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe" } else { "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe" }
+            Invoke-WebRequest $init -OutFile rustup-init.exe
+            .\rustup-init.exe -y --default-toolchain stable --profile minimal
+            "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          }
+      - name: Toolchain target, LLVM (ring on ARM64 needs clang), NSIS
+        shell: pwsh
+        run: |
+          rustup target add ${{ matrix.target }}
+          if ("${{ matrix.arch }}" -eq "arm64" -and -not (Get-Command clang -ErrorAction SilentlyContinue)) { choco install llvm -y --no-progress; "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append }
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Build
+        run: cargo build --release --locked -p beatloom --features ai --target ${{ matrix.target }}
+      - name: Installer
+        shell: bash
+        run: scripts/release/package-windows.sh "${{ needs.meta.outputs.version }}" ${{ matrix.arch }} "target/${{ matrix.target }}/release/beatloom.exe" dist/out
+      - name: Checksums
+        shell: bash
+        run: (cd dist/out && sha256sum * | tee -a "$GITHUB_STEP_SUMMARY")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - name: Build both architectures
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          cargo build --release --locked -p beatloom --features ai --target x86_64-apple-darwin
+          cargo build --release --locked -p beatloom --features ai --target aarch64-apple-darwin
+      - name: Universal app + dmg
+        run: scripts/release/package-macos.sh "${{ needs.meta.outputs.version }}" target/x86_64-apple-darwin/release/beatloom target/aarch64-apple-darwin/release/beatloom dist/out
+      - name: Checksums
+        run: (cd dist/out && shasum -a 256 * | tee -a "$GITHUB_STEP_SUMMARY")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: dist/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Runs only when EVERY artifact job succeeded: a partial release is never published.
+  publish:
+    needs: [meta, linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/artifacts
+          merge-multiple: true
+      - id: manifest
+        name: SHA256SUMS + latest.json (exactly seven artifacts)
+        run: |
+          python3 scripts/release/manifest.py --version "${{ needs.meta.outputs.version }}" --dir dist/artifacts \
+            --base-url "${{ vars.SITE_URL }}" --out dist/publish --current "${{ vars.SITE_URL }}/releases/latest.json"
+          cat dist/publish/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Publish (immutable version dir, atomic manifest) and verify over HTTP
+        env:
+          BUCKET: ${{ vars.S3_BUCKET }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PROMOTE: ${{ steps.manifest.outputs.promote }}
+        run: scripts/release/publish.sh dist/artifacts dist/publish
+
+  site:
+    needs: [meta, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build site from the published manifest
+        run: python3 scripts/release/build_site.py --manifest "${{ vars.SITE_URL }}/releases/latest.json"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Deploy
+        env:
+          BUCKET: ${{ vars.S3_BUCKET }}
+        run: scripts/release/deploy_site.sh dist/site

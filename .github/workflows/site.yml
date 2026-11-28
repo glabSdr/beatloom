@@ -1,0 +1,42 @@
+# Push to main → rebuild and deploy the website only (no binaries).
+# Configuration (repository settings): secrets AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY;
+# variables AWS_REGION, S3_BUCKET, SITE_URL (the bucket's public website URL, no trailing slash).
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "scripts/release/**"
+      - "crates/app/assets/tokens.css"
+      - "Cargo.toml"
+      - ".github/workflows/site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Shares the group with the release workflow: deploys never interleave with a release.
+concurrency:
+  group: s3-publish
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release script tests
+        run: python3 -m unittest discover -s scripts/release/tests
+      - name: Build site (baked from the published manifest; falls back to Cargo.toml)
+        run: python3 scripts/release/build_site.py --manifest "${{ vars.SITE_URL }}/releases/latest.json"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Deploy
+        env:
+          BUCKET: ${{ vars.S3_BUCKET }}
+        run: scripts/release/deploy_site.sh dist/site
