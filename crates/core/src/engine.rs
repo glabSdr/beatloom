@@ -241,6 +241,8 @@ pub struct Engine {
     cursor: usize,
     age: u64,
     seed: u32,
+    /// Frames rendered since Play / record start (plucked-string excitation seeds).
+    clock: u64,
     metronome: bool,
     last_beat: i64,
     click: Click,
@@ -321,6 +323,7 @@ impl Engine {
             cursor: 0,
             age: 0,
             seed: 0x9E37_79B9,
+            clock: 0,
             metronome: false,
             last_beat: -1,
             click: Click::default(),
@@ -560,6 +563,7 @@ impl Engine {
         self.sync_frame_pos();
         self.last_beat = -1;
         self.seed = 0x9E37_79B9;
+        self.clock = 0;
         self.last_pitch.fill(-1);
         self.auto_countdown = 0;
         self.playing = true;
@@ -603,6 +607,7 @@ impl Engine {
         self.sync_frame_pos();
         self.last_beat = -1;
         self.seed = 0x9E37_79B9;
+        self.clock = 0;
         self.last_pitch.fill(-1);
         self.auto_countdown = 0;
         self.playing = true;
@@ -688,7 +693,7 @@ impl Engine {
         }
         self.preview.active = false;
         if let Some(sampler) = &self.preview.sampler {
-            let ctx = NoteCtx { pitch: 60, velocity: 0.9, sample_rate: self.sr, transpose: 0.0, adsr: Adsr::default(), seed: 1 };
+            let ctx = NoteCtx { pitch: 60, velocity: 0.9, sample_rate: self.sr, transpose: 0.0, adsr: Adsr::default(), seed: 1, excite_seed: 1 };
             sampler.start(&mut self.preview.state, &ctx);
             self.preview.active = true;
         }
@@ -779,6 +784,7 @@ impl Engine {
             transpose: ch.transpose + if detune.is_finite() { detune } else { 0.0 },
             adsr,
             seed: self.seed,
+            excite_seed: crate::polysynth::string::excite_seed(self.clock, pitch, ch.id),
         };
         let (pan_l, pan_r) = crate::compile::pan_gains(1.0, if pan.is_finite() { pan } else { 0.0 });
         // Porta: start at the channel's previous pitch and glide over the slide time.
@@ -932,6 +938,7 @@ impl Engine {
 
     #[inline]
     fn next_frame(&mut self, tpsample: f64) -> [f32; 2] {
+        self.clock = self.clock.wrapping_add(1);
         if self.countin_left > 0 {
             // Count-in: metronome only, the song waits at the playhead.
             let per_beat = (PPQ as f64 * samples_per_tick(self.song.bpm, self.sr as f64)).max(1.0);

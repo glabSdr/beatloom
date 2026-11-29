@@ -259,7 +259,7 @@ mod tests {
     fn render(preset: SynthPreset, max: usize, release_at: Option<usize>) -> Vec<f32> {
         let inst = SynthInstrument { preset, params: SynthParams::default() };
         let mut v = VoiceState::default();
-        inst.start(&mut v, &NoteCtx { pitch: 60, velocity: 1.0, sample_rate: 44_100.0, transpose: 0.0, adsr: preset.default_adsr(), seed: 7 });
+        inst.start(&mut v, &NoteCtx { pitch: 60, velocity: 1.0, sample_rate: 44_100.0, transpose: 0.0, adsr: preset.default_adsr(), seed: 7, excite_seed: 1 });
         let mut out = Vec::new();
         let mut f = [0.0; 2];
         for i in 0..max {
@@ -306,7 +306,7 @@ mod tests {
     fn render_p(preset: SynthPreset, params: SynthParams, max: usize, release_at: Option<usize>) -> Vec<f32> {
         let inst = SynthInstrument { preset, params };
         let mut v = VoiceState::default();
-        inst.start(&mut v, &NoteCtx { pitch: 60, velocity: 1.0, sample_rate: 44_100.0, transpose: 0.0, adsr: preset.default_adsr(), seed: 7 });
+        inst.start(&mut v, &NoteCtx { pitch: 60, velocity: 1.0, sample_rate: 44_100.0, transpose: 0.0, adsr: preset.default_adsr(), seed: 7, excite_seed: 1 });
         let mut out = Vec::new();
         let mut f = [0.0; 2];
         for i in 0..max {
@@ -347,7 +347,7 @@ mod tests {
         // The oscillator / band frequency set at note start doubles at +12 st on every preset.
         let freq = |preset: SynthPreset, tune: f32| {
             let mut v = VoiceState::default();
-            let ctx = NoteCtx { pitch: 60, velocity: 1.0, sample_rate: 44_100.0, transpose: 0.0, adsr: preset.default_adsr(), seed: 7 };
+            let ctx = NoteCtx { pitch: 60, velocity: 1.0, sample_rate: 44_100.0, transpose: 0.0, adsr: preset.default_adsr(), seed: 7, excite_seed: 1 };
             SynthInstrument { preset, params: with(tune, 0.5, 0.5) }.start(&mut v, &ctx);
             v.freq
         };

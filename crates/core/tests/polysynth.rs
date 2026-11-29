@@ -34,7 +34,7 @@ fn freq(note: f64) -> f64 {
 fn voice(patch: &SynthPatch, pitch: u8, velocity: f32, secs: f64, off: Option<f64>, sr: u32) -> Vec<f32> {
     let inst = PolySynth::new(patch.clone());
     let mut v = VoiceState::default();
-    inst.start(&mut v, &NoteCtx { pitch, velocity, sample_rate: sr as f32, transpose: 0.0, adsr: Adsr::default(), seed: 7 });
+    inst.start(&mut v, &NoteCtx { pitch, velocity, sample_rate: sr as f32, transpose: 0.0, adsr: Adsr::default(), seed: 7, excite_seed: 1 });
     let n = (secs * sr as f64) as usize;
     let off = off.map(|s| (s * sr as f64) as usize);
     let mut out = Vec::with_capacity(n);
@@ -271,7 +271,7 @@ fn maximum_resonance_stays_bounded_and_never_self_oscillates() {
     silent.noise_level = 0.0;
     let b = PolySynth::new(silent);
     let mut v = VoiceState::default();
-    a.start(&mut v, &NoteCtx { pitch: 60, velocity: 1.0, sample_rate: SR as f32, transpose: 0.0, adsr: Adsr::default(), seed: 3 });
+    a.start(&mut v, &NoteCtx { pitch: 60, velocity: 1.0, sample_rate: SR as f32, transpose: 0.0, adsr: Adsr::default(), seed: 3, excite_seed: 1 });
     let mut f = [0.0f32; 2];
     for _ in 0..SR / 2 {
         a.next(&mut v, &mut f);
@@ -611,7 +611,9 @@ fn legacy_synth_projects_render_bit_identical_to_the_pre_phase_engine() {
 fn poly_project() -> Project {
     let mut p = Project::empty();
     p.bpm = 110.0;
-    for (i, preset) in beatloom_core::polysynth::presets::factory().iter().enumerate() {
+    // The original eight presets only: the golden below was recorded with them (presets added
+    // later have their own goldens).
+    for (i, preset) in beatloom_core::polysynth::presets::factory().iter().take(8).enumerate() {
         let id = p.add_user_channel(|id| Channel::poly_synth(id, preset.name.clone(), preset.patch.clone(), Some(preset.id.clone())));
         for k in 0..3u32 {
             p.patterns[0].notes.push(beatloom_core::model::Note { channel: id, pitch: 45 + i as u8 * 2 + k as u8 * 4, start: k * 96 + i as u32 * 6, length: 60 + 12 * k, velocity: 0.5 + 0.1 * k as f32, ..Default::default() });

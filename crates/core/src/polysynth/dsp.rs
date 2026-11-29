@@ -13,6 +13,9 @@
 //!   LFO depth) ramp linearly over `fx::RAMP_SECS` (5 ms) to new targets when a patch edit
 //!   arrives during a note (the engine swaps in the recompiled instrument; the voice keeps its
 //!   state and ramps).
+//! * `Pluck` slots are Karplus–Strong strings ([`super::string`]): excited on the voice's first
+//!   sample (so a glide's start pitch is known), retuned every [`CONTROL_INTERVAL`] samples (the
+//!   delay follows glide, legato and the LFO), then mixed like an oscillator.
 //! * Guards: denormals are flushed by the biquad, a non-finite sample resets the filter and
 //!   outputs silence, and the output is clamped to ±[`OUT_LIMIT`].
 
@@ -21,6 +24,7 @@ use crate::fx::dsp::Biquad;
 use crate::fx::Ramp;
 use crate::instrument::{Instrument, NoteCtx, VoiceState};
 
+use super::string::KsString;
 use super::{FilterKind, LfoTarget, SynthPatch, Wave, LFO_CUTOFF_OCT, LFO_PITCH_CENTS};
 
 /// Shortest attack, decay and release (s): faster settings are clamped here so no envelope
@@ -117,7 +121,7 @@ pub fn poly_blep4(t: f64, dt: f64) -> f64 {
 #[inline]
 pub fn osc_sample(wave: Wave, t: f64, dt: f64) -> f64 {
     match wave {
-        Wave::Sine => sin_tau(t),
+        Wave::Sine | Wave::Pluck => sin_tau(t),
         // Starts at 0 going up, like the sine: exact, continuous (only its slope breaks).
         Wave::Triangle => {
             let u = t + 0.25;
@@ -139,7 +143,7 @@ pub fn osc_sample(wave: Wave, t: f64, dt: f64) -> f64 {
 #[inline]
 fn lfo_sample(wave: Wave, t: f64) -> f64 {
     match wave {
-        Wave::Sine => sin_tau(t),
+        Wave::Sine | Wave::Pluck => sin_tau(t),
         Wave::Triangle => osc_sample(Wave::Triangle, t, 0.0),
         Wave::Saw => {
             let u = t + 0.5;
@@ -280,6 +284,10 @@ pub struct PolyVoice {
     pub countdown: u32,
     /// The voice has already seen its note-off.
     pub released: bool,
+    /// `Pluck` slots' strings, their excitation seed, and whether the burst is still to load.
+    pub strings: [KsString; 3],
+    pub excite_seed: u32,
+    pub excite_pending: bool,
 }
 
 /// The poly-synth instrument: an immutable, sanitized patch snapshot (one per compile).
@@ -331,6 +339,8 @@ impl Instrument for PolySynth {
         ps.rng = ctx.seed | 1;
         ps.countdown = 0;
         ps.released = false;
+        ps.excite_seed = ctx.excite_seed;
+        ps.excite_pending = true;
     }
 
     fn legato(&self, v: &mut VoiceState, pitch: u8, transpose: f32) {
@@ -378,10 +388,24 @@ impl Instrument for PolySynth {
         let base = 440.0 * (((note - 69.0) / 12.0) as f64).exp2();
         let nyq = 0.45 * sr;
         // Oscillators + noise → mixer.
+        let control = ps.countdown == 0;
         let mut mix = 0.0f64;
         for k in 0..3 {
             let level = r(R_LEVEL + k);
             let f = base * ((r(R_DETUNE + k) / 12.0) as f64).exp2();
+            if p.osc[k].wave == Wave::Pluck {
+                let sp = p.pluck[k].params();
+                if control {
+                    ps.strings[k].tune(f, sr, &sp);
+                }
+                if ps.excite_pending {
+                    // Each slot gets its own burst (layered strings are not phase-locked).
+                    let seed = ps.excite_seed ^ (k as u32).wrapping_mul(0x9E37_79B9);
+                    ps.strings[k].excite(seed, sr, &sp);
+                }
+                mix += ps.strings[k].next() * level as f64;
+                continue;
+            }
             let dt = f / sr;
             if level > 0.0 && f < nyq {
                 mix += osc_sample(p.osc[k].wave, ps.phase[k], dt) * level as f64;
@@ -389,6 +413,7 @@ impl Instrument for PolySynth {
             ps.phase[k] += dt;
             ps.phase[k] -= ps.phase[k].floor();
         }
+        ps.excite_pending = false;
         if r(R_NOISE) > 0.0 {
             mix += noise(&mut ps.rng) * r(R_NOISE) as f64;
         }

@@ -30,14 +30,54 @@ pub enum Wave {
     Triangle,
     Saw,
     Square,
+    /// Oscillator slots only: a Karplus–Strong plucked string tuned to the note
+    /// ([`string`], parameters in [`SynthPatch::pluck`]). Not an LFO shape.
+    Pluck,
 }
 
 impl Wave {
-    pub const ALL: [Wave; 4] = [Wave::Sine, Wave::Triangle, Wave::Saw, Wave::Square];
-    pub const LABELS: &'static [&'static str] = &["Sine", "Triangle", "Saw", "Square"];
-    fn from_index(i: f32) -> Wave {
-        Wave::ALL[(i.round().clamp(0.0, 3.0)) as usize]
+    /// Oscillator waves (editor order = index).
+    pub const OSC: [Wave; 5] = [Wave::Sine, Wave::Triangle, Wave::Saw, Wave::Square, Wave::Pluck];
+    pub const OSC_LABELS: &'static [&'static str] = &["Sine", "Triangle", "Saw", "Square", "Pluck"];
+    /// LFO shapes.
+    pub const LFO: [Wave; 4] = [Wave::Sine, Wave::Triangle, Wave::Saw, Wave::Square];
+    pub const LFO_LABELS: &'static [&'static str] = &["Sine", "Triangle", "Saw", "Square"];
+    fn osc_from_index(i: f32) -> Wave {
+        Wave::OSC[(i.round().clamp(0.0, 4.0)) as usize]
     }
+    fn lfo_from_index(i: f32) -> Wave {
+        Wave::LFO[(i.round().clamp(0.0, 3.0)) as usize]
+    }
+}
+
+/// A `Pluck` slot's string (see [`string`] for the exact definitions).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluckSpec {
+    /// Time for the fundamental to fall 60 dB, 0.03..=8 s.
+    pub decay_s: f32,
+    /// Loop low-pass corner, 500..=16 000 Hz (higher partials die faster when lower).
+    pub brightness_hz: f32,
+    /// Burst low-pass corner, 1000..=16 000 Hz (soft → hard pick).
+    pub hardness_hz: f32,
+    /// Pick position as a fraction of the string, 0..=0.5 (0 = off: no comb).
+    pub position: f32,
+}
+
+impl Default for PluckSpec {
+    fn default() -> Self {
+        PluckSpec { decay_s: 3.0, brightness_hz: 6000.0, hardness_hz: 8000.0, position: 0.12 }
+    }
+}
+
+impl PluckSpec {
+    pub fn params(&self) -> string::StringParams {
+        string::StringParams { decay_s: self.decay_s, brightness_hz: self.brightness_hz, hardness_hz: self.hardness_hz, position: self.position }
+    }
+}
+
+fn pluck_is_default(p: &[PluckSpec; 3]) -> bool {
+    p.iter().all(|s| *s == PluckSpec::default())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,6 +189,11 @@ pub struct SynthPatch {
     /// 0..=1: at 1 the amplitude follows velocity linearly, at 0 it ignores it.
     #[serde(default = "one")]
     pub velocity_sensitivity: f32,
+    /// String parameters per oscillator slot (used when that slot's wave is `Pluck`). Omitted
+    /// from the file while all three are at their defaults, so patches without strings are
+    /// saved exactly as before this field existed.
+    #[serde(default, skip_serializing_if = "pluck_is_default")]
+    pub pluck: [PluckSpec; 3],
 }
 
 fn one() -> f32 {
@@ -178,6 +223,7 @@ impl SynthPatch {
             mono: false,
             legato: false,
             velocity_sensitivity: 1.0,
+            pluck: [PluckSpec::default(); 3],
         }
     }
 
@@ -278,8 +324,17 @@ impl Section {
     }
 }
 
+/// When the editor shows a parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    Always,
+    /// Only while oscillator slot `n` is a `Pluck` string.
+    Pluck(usize),
+}
+
 /// One editable patch parameter.
 pub struct PatchParam {
+    pub when: When,
     pub section: Section,
     /// Stable key (tests, accessibility labels).
     pub key: &'static str,
@@ -299,6 +354,13 @@ impl PatchParam {
     pub fn apply(&self, patch: &mut SynthPatch, v: f32) {
         (self.set)(patch, self.clamp(v));
     }
+    /// Whether the editor shows this parameter for `patch` (hidden ones keep their values).
+    pub fn visible(&self, patch: &SynthPatch) -> bool {
+        match self.when {
+            When::Always => true,
+            When::Pluck(n) => patch.osc[n].wave == Wave::Pluck,
+        }
+    }
 }
 
 const ONOFF: &[&str] = &["Off", "On"];
@@ -307,11 +369,22 @@ const FILTER_KINDS: &[&str] = &["Low-pass", "High-pass"];
 macro_rules! osc_params {
     ($sec:expr, $i:literal, $p:literal) => {
         [
-            PatchParam { section: $sec, key: concat!($p, ".wave"), spec: ParamSpec::choice("Wave", Wave::LABELS, 2), step: 1.0, get: |p| p.osc[$i].wave as u8 as f32, set: |p, v| p.osc[$i].wave = Wave::from_index(v) },
-            PatchParam { section: $sec, key: concat!($p, ".octave"), spec: ParamSpec::lin("Octave", -2.0, 2.0, 0.0, "oct"), step: 1.0, get: |p| p.osc[$i].octave as f32, set: |p, v| p.osc[$i].octave = v as i8 },
-            PatchParam { section: $sec, key: concat!($p, ".semitone"), spec: ParamSpec::lin("Semitone", -12.0, 12.0, 0.0, "st"), step: 1.0, get: |p| p.osc[$i].semitone as f32, set: |p, v| p.osc[$i].semitone = v as i8 },
-            PatchParam { section: $sec, key: concat!($p, ".fine"), spec: ParamSpec::lin("Fine", -100.0, 100.0, 0.0, "ct"), step: 0.0, get: |p| p.osc[$i].fine, set: |p, v| p.osc[$i].fine = v },
-            PatchParam { section: $sec, key: concat!($p, ".level"), spec: ParamSpec::lin("Level", 0.0, 1.0, 0.0, ""), step: 0.0, get: |p| p.osc[$i].level, set: |p, v| p.osc[$i].level = v },
+            PatchParam { when: When::Always, section: $sec, key: concat!($p, ".wave"), spec: ParamSpec::choice("Wave", Wave::OSC_LABELS, 2), step: 1.0, get: |p| p.osc[$i].wave as u8 as f32, set: |p, v| p.osc[$i].wave = Wave::osc_from_index(v) },
+            PatchParam { when: When::Always, section: $sec, key: concat!($p, ".octave"), spec: ParamSpec::lin("Octave", -2.0, 2.0, 0.0, "oct"), step: 1.0, get: |p| p.osc[$i].octave as f32, set: |p, v| p.osc[$i].octave = v as i8 },
+            PatchParam { when: When::Always, section: $sec, key: concat!($p, ".semitone"), spec: ParamSpec::lin("Semitone", -12.0, 12.0, 0.0, "st"), step: 1.0, get: |p| p.osc[$i].semitone as f32, set: |p, v| p.osc[$i].semitone = v as i8 },
+            PatchParam { when: When::Always, section: $sec, key: concat!($p, ".fine"), spec: ParamSpec::lin("Fine", -100.0, 100.0, 0.0, "ct"), step: 0.0, get: |p| p.osc[$i].fine, set: |p, v| p.osc[$i].fine = v },
+            PatchParam { when: When::Always, section: $sec, key: concat!($p, ".level"), spec: ParamSpec::lin("Level", 0.0, 1.0, 0.0, ""), step: 0.0, get: |p| p.osc[$i].level, set: |p, v| p.osc[$i].level = v },
+        ]
+    };
+}
+
+macro_rules! pluck_params {
+    ($sec:expr, $i:literal, $p:literal) => {
+        [
+            PatchParam { when: When::Pluck($i), section: $sec, key: concat!($p, ".pluck.decay"), spec: ParamSpec::log("Decay", 30.0, 8000.0, 3000.0, "ms"), step: 0.0, get: |p| p.pluck[$i].decay_s * 1000.0, set: |p, v| p.pluck[$i].decay_s = v / 1000.0 },
+            PatchParam { when: When::Pluck($i), section: $sec, key: concat!($p, ".pluck.brightness"), spec: ParamSpec::log("Brightness", 500.0, 16_000.0, 6000.0, "Hz"), step: 0.0, get: |p| p.pluck[$i].brightness_hz, set: |p, v| p.pluck[$i].brightness_hz = v },
+            PatchParam { when: When::Pluck($i), section: $sec, key: concat!($p, ".pluck.hardness"), spec: ParamSpec::log("Pick hardness", 1000.0, 16_000.0, 8000.0, "Hz"), step: 0.0, get: |p| p.pluck[$i].hardness_hz, set: |p, v| p.pluck[$i].hardness_hz = v },
+            PatchParam { when: When::Pluck($i), section: $sec, key: concat!($p, ".pluck.position"), spec: ParamSpec::lin("Pick position", 0.0, 0.5, 0.12, ""), step: 0.0, get: |p| p.pluck[$i].position, set: |p, v| p.pluck[$i].position = v },
         ]
     };
 }
@@ -319,10 +392,10 @@ macro_rules! osc_params {
 macro_rules! env_params {
     ($sec:expr, $f:ident, $p:literal) => {
         [
-            PatchParam { section: $sec, key: concat!($p, ".attack"), spec: ParamSpec::log("Attack", 1.0, 10_000.0, 1.0, "ms"), step: 0.0, get: |p| p.$f.attack * 1000.0, set: |p, v| p.$f.attack = v / 1000.0 },
-            PatchParam { section: $sec, key: concat!($p, ".decay"), spec: ParamSpec::log("Decay", 1.0, 10_000.0, 300.0, "ms"), step: 0.0, get: |p| p.$f.decay * 1000.0, set: |p, v| p.$f.decay = v / 1000.0 },
-            PatchParam { section: $sec, key: concat!($p, ".sustain"), spec: ParamSpec::lin("Sustain", 0.0, 1.0, 1.0, ""), step: 0.0, get: |p| p.$f.sustain, set: |p, v| p.$f.sustain = v },
-            PatchParam { section: $sec, key: concat!($p, ".release"), spec: ParamSpec::log("Release", 1.0, 10_000.0, 250.0, "ms"), step: 0.0, get: |p| p.$f.release * 1000.0, set: |p, v| p.$f.release = v / 1000.0 },
+            PatchParam { when: When::Always, section: $sec, key: concat!($p, ".attack"), spec: ParamSpec::log("Attack", 1.0, 10_000.0, 1.0, "ms"), step: 0.0, get: |p| p.$f.attack * 1000.0, set: |p, v| p.$f.attack = v / 1000.0 },
+            PatchParam { when: When::Always, section: $sec, key: concat!($p, ".decay"), spec: ParamSpec::log("Decay", 1.0, 10_000.0, 300.0, "ms"), step: 0.0, get: |p| p.$f.decay * 1000.0, set: |p, v| p.$f.decay = v / 1000.0 },
+            PatchParam { when: When::Always, section: $sec, key: concat!($p, ".sustain"), spec: ParamSpec::lin("Sustain", 0.0, 1.0, 1.0, ""), step: 0.0, get: |p| p.$f.sustain, set: |p, v| p.$f.sustain = v },
+            PatchParam { when: When::Always, section: $sec, key: concat!($p, ".release"), spec: ParamSpec::log("Release", 1.0, 10_000.0, 250.0, "ms"), step: 0.0, get: |p| p.$f.release * 1000.0, set: |p, v| p.$f.release = v / 1000.0 },
         ]
     };
 }
@@ -330,34 +403,43 @@ macro_rules! env_params {
 static OSC1: [PatchParam; 5] = osc_params!(Section::Osc1, 0, "osc1");
 static OSC2: [PatchParam; 5] = osc_params!(Section::Osc2, 1, "osc2");
 static OSC3: [PatchParam; 5] = osc_params!(Section::Osc3, 2, "osc3");
+static PLUCK1: [PatchParam; 4] = pluck_params!(Section::Osc1, 0, "osc1");
+static PLUCK2: [PatchParam; 4] = pluck_params!(Section::Osc2, 1, "osc2");
+static PLUCK3: [PatchParam; 4] = pluck_params!(Section::Osc3, 2, "osc3");
 static AMP_ENV: [PatchParam; 4] = env_params!(Section::AmpEnv, amp_env, "amp_env");
 static FILTER_ENV: [PatchParam; 4] = env_params!(Section::FilterEnv, filter_env, "filter_env");
 static OTHER: [PatchParam; 15] = [
-    PatchParam { section: Section::Noise, key: "noise.level", spec: ParamSpec::lin("Level", 0.0, 1.0, 0.0, ""), step: 0.0, get: |p| p.noise_level, set: |p, v| p.noise_level = v },
-    PatchParam { section: Section::Filter, key: "filter.kind", spec: ParamSpec::choice("Type", FILTER_KINDS, 0), step: 1.0, get: |p| p.filter.kind as u8 as f32, set: |p, v| p.filter.kind = if v >= 0.5 { FilterKind::HighPass } else { FilterKind::LowPass } },
-    PatchParam { section: Section::Filter, key: "filter.cutoff", spec: ParamSpec::log("Cutoff", 20.0, 20_000.0, 20_000.0, "Hz"), step: 0.0, get: |p| p.filter.cutoff_hz, set: |p, v| p.filter.cutoff_hz = v },
-    PatchParam { section: Section::Filter, key: "filter.q", spec: ParamSpec::lin("Resonance", 0.0, 1.0, 0.0, ""), step: 0.0, get: |p| p.filter.q, set: |p, v| p.filter.q = v },
-    PatchParam { section: Section::Filter, key: "filter.env_amount", spec: ParamSpec::lin("Env amount", -8.0, 8.0, 0.0, "oct"), step: 0.0, get: |p| p.filter.env_amount, set: |p, v| p.filter.env_amount = v },
-    PatchParam { section: Section::Filter, key: "filter.key_track", spec: ParamSpec::lin("Key track", 0.0, 100.0, 0.0, "%"), step: 0.0, get: |p| p.filter.key_track * 100.0, set: |p, v| p.filter.key_track = v / 100.0 },
-    PatchParam { section: Section::Lfo, key: "lfo.wave", spec: ParamSpec::choice("Wave", Wave::LABELS, 0), step: 1.0, get: |p| p.lfo.wave as u8 as f32, set: |p, v| p.lfo.wave = Wave::from_index(v) },
-    PatchParam { section: Section::Lfo, key: "lfo.rate", spec: ParamSpec::log("Rate", 0.01, 20.0, 5.0, "Hz"), step: 0.0, get: |p| p.lfo.rate_hz, set: |p, v| p.lfo.rate_hz = v },
-    PatchParam { section: Section::Lfo, key: "lfo.depth", spec: ParamSpec::lin("Depth", 0.0, 1.0, 0.0, ""), step: 0.0, get: |p| p.lfo.depth, set: |p, v| p.lfo.depth = v },
-    PatchParam { section: Section::Lfo, key: "lfo.target", spec: ParamSpec::choice("Target", LfoTarget::LABELS, 0), step: 1.0, get: |p| p.lfo.target as u8 as f32, set: |p, v| p.lfo.target = LfoTarget::ALL[(v.round().clamp(0.0, 2.0)) as usize] },
-    PatchParam { section: Section::Voice, key: "voice.polyphony", spec: ParamSpec::lin("Voices", 1.0, 16.0, 8.0, ""), step: 1.0, get: |p| p.polyphony as f32, set: |p, v| p.polyphony = v as u8 },
-    PatchParam { section: Section::Voice, key: "voice.mono", spec: ParamSpec::choice("Mono", ONOFF, 0), step: 1.0, get: |p| p.mono as u8 as f32, set: |p, v| p.mono = v >= 0.5 },
-    PatchParam { section: Section::Voice, key: "voice.legato", spec: ParamSpec::choice("Legato", ONOFF, 0), step: 1.0, get: |p| p.legato as u8 as f32, set: |p, v| p.legato = v >= 0.5 },
-    PatchParam { section: Section::Voice, key: "voice.glide", spec: ParamSpec::lin("Glide", 0.0, 2000.0, 0.0, "ms"), step: 0.0, get: |p| p.glide_ms, set: |p, v| p.glide_ms = v },
-    PatchParam { section: Section::Voice, key: "voice.velocity", spec: ParamSpec::lin("Velocity", 0.0, 100.0, 100.0, "%"), step: 0.0, get: |p| p.velocity_sensitivity * 100.0, set: |p, v| p.velocity_sensitivity = v / 100.0 },
+    PatchParam { when: When::Always, section: Section::Noise, key: "noise.level", spec: ParamSpec::lin("Level", 0.0, 1.0, 0.0, ""), step: 0.0, get: |p| p.noise_level, set: |p, v| p.noise_level = v },
+    PatchParam { when: When::Always, section: Section::Filter, key: "filter.kind", spec: ParamSpec::choice("Type", FILTER_KINDS, 0), step: 1.0, get: |p| p.filter.kind as u8 as f32, set: |p, v| p.filter.kind = if v >= 0.5 { FilterKind::HighPass } else { FilterKind::LowPass } },
+    PatchParam { when: When::Always, section: Section::Filter, key: "filter.cutoff", spec: ParamSpec::log("Cutoff", 20.0, 20_000.0, 20_000.0, "Hz"), step: 0.0, get: |p| p.filter.cutoff_hz, set: |p, v| p.filter.cutoff_hz = v },
+    PatchParam { when: When::Always, section: Section::Filter, key: "filter.q", spec: ParamSpec::lin("Resonance", 0.0, 1.0, 0.0, ""), step: 0.0, get: |p| p.filter.q, set: |p, v| p.filter.q = v },
+    PatchParam { when: When::Always, section: Section::Filter, key: "filter.env_amount", spec: ParamSpec::lin("Env amount", -8.0, 8.0, 0.0, "oct"), step: 0.0, get: |p| p.filter.env_amount, set: |p, v| p.filter.env_amount = v },
+    PatchParam { when: When::Always, section: Section::Filter, key: "filter.key_track", spec: ParamSpec::lin("Key track", 0.0, 100.0, 0.0, "%"), step: 0.0, get: |p| p.filter.key_track * 100.0, set: |p, v| p.filter.key_track = v / 100.0 },
+    PatchParam { when: When::Always, section: Section::Lfo, key: "lfo.wave", spec: ParamSpec::choice("Wave", Wave::LFO_LABELS, 0), step: 1.0, get: |p| p.lfo.wave as u8 as f32, set: |p, v| p.lfo.wave = Wave::lfo_from_index(v) },
+    PatchParam { when: When::Always, section: Section::Lfo, key: "lfo.rate", spec: ParamSpec::log("Rate", 0.01, 20.0, 5.0, "Hz"), step: 0.0, get: |p| p.lfo.rate_hz, set: |p, v| p.lfo.rate_hz = v },
+    PatchParam { when: When::Always, section: Section::Lfo, key: "lfo.depth", spec: ParamSpec::lin("Depth", 0.0, 1.0, 0.0, ""), step: 0.0, get: |p| p.lfo.depth, set: |p, v| p.lfo.depth = v },
+    PatchParam { when: When::Always, section: Section::Lfo, key: "lfo.target", spec: ParamSpec::choice("Target", LfoTarget::LABELS, 0), step: 1.0, get: |p| p.lfo.target as u8 as f32, set: |p, v| p.lfo.target = LfoTarget::ALL[(v.round().clamp(0.0, 2.0)) as usize] },
+    PatchParam { when: When::Always, section: Section::Voice, key: "voice.polyphony", spec: ParamSpec::lin("Voices", 1.0, 16.0, 8.0, ""), step: 1.0, get: |p| p.polyphony as f32, set: |p, v| p.polyphony = v as u8 },
+    PatchParam { when: When::Always, section: Section::Voice, key: "voice.mono", spec: ParamSpec::choice("Mono", ONOFF, 0), step: 1.0, get: |p| p.mono as u8 as f32, set: |p, v| p.mono = v >= 0.5 },
+    PatchParam { when: When::Always, section: Section::Voice, key: "voice.legato", spec: ParamSpec::choice("Legato", ONOFF, 0), step: 1.0, get: |p| p.legato as u8 as f32, set: |p, v| p.legato = v >= 0.5 },
+    PatchParam { when: When::Always, section: Section::Voice, key: "voice.glide", spec: ParamSpec::lin("Glide", 0.0, 2000.0, 0.0, "ms"), step: 0.0, get: |p| p.glide_ms, set: |p, v| p.glide_ms = v },
+    PatchParam { when: When::Always, section: Section::Voice, key: "voice.velocity", spec: ParamSpec::lin("Velocity", 0.0, 100.0, 100.0, "%"), step: 0.0, get: |p| p.velocity_sensitivity * 100.0, set: |p, v| p.velocity_sensitivity = v / 100.0 },
 ];
 
 /// Every patch parameter, in editor order.
 pub fn registry() -> impl Iterator<Item = &'static PatchParam> {
-    OSC1.iter().chain(&OSC2).chain(&OSC3).chain(OTHER.iter().filter(|p| p.section == Section::Noise)).chain(OTHER.iter().filter(|p| p.section == Section::Filter)).chain(&FILTER_ENV).chain(&AMP_ENV).chain(OTHER.iter().filter(|p| !matches!(p.section, Section::Noise | Section::Filter)))
+    OSC1.iter().chain(&PLUCK1).chain(&OSC2).chain(&PLUCK2).chain(&OSC3).chain(&PLUCK3).chain(OTHER.iter().filter(|p| p.section == Section::Noise)).chain(OTHER.iter().filter(|p| p.section == Section::Filter)).chain(&FILTER_ENV).chain(&AMP_ENV).chain(OTHER.iter().filter(|p| !matches!(p.section, Section::Noise | Section::Filter)))
 }
 
 /// The parameters of one editor section.
 pub fn section_params(s: Section) -> impl Iterator<Item = &'static PatchParam> {
     registry().filter(move |p| p.section == s)
+}
+
+/// The parameters of one editor section that `patch` shows (string controls only for `Pluck`
+/// slots).
+pub fn visible_params(s: Section, patch: &SynthPatch) -> impl Iterator<Item = &'static PatchParam> + '_ {
+    section_params(s).filter(move |p| p.visible(patch))
 }
 
 pub fn param(key: &str) -> Option<&'static PatchParam> {

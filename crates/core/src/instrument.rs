@@ -21,6 +21,9 @@ pub struct NoteCtx {
     pub adsr: Adsr,
     /// Deterministic noise seed.
     pub seed: u32,
+    /// Plucked-string excitation seed, from (note-on frame since Play, note, channel id); only
+    /// the poly-synth's `Pluck` slots read it.
+    pub excite_seed: u32,
 }
 
 /// Plain-data voice state shared by all instruments (fixed size, `Copy`).
@@ -321,7 +324,7 @@ mod tests {
     use super::*;
 
     fn ctx(pitch: u8, transpose: f32, sr: f32) -> NoteCtx {
-        NoteCtx { pitch, velocity: 1.0, sample_rate: sr, transpose, adsr: Adsr { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.0 }, seed: 1 }
+        NoteCtx { pitch, velocity: 1.0, sample_rate: sr, transpose, adsr: Adsr { attack: 0.0, decay: 0.0, sustain: 1.0, release: 0.0 }, seed: 1, excite_seed: 1 }
     }
 
     fn run(s: &Sampler, c: NoteCtx) -> Vec<f32> {

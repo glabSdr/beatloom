@@ -5,7 +5,7 @@
 use beatloom_core::engine::Command;
 use beatloom_core::model::{ChannelId, ChannelKind, Project};
 use beatloom_core::polysynth::presets::{self, Preset};
-use beatloom_core::polysynth::{is_choice, section_params, PatchField, PatchParam, Section, SynthPatch};
+use beatloom_core::polysynth::{is_choice, visible_params, PatchField, PatchParam, Section, SynthPatch};
 use dioxus::prelude::*;
 
 use super::fx::{slider_pos, slider_value, ParamDrag};
@@ -155,7 +155,8 @@ pub fn SynthDialog(channel: ChannelId) -> Element {
                     div { key: "{sec:?}", class: "rounded-lg border bg-card p-3",
                         div { class: "bl-label pb-1", "{sec.label()}" }
                         div { class: "grid gap-1", style: "grid-template-columns: 5.5rem 1fr 3.5rem; align-items: center;",
-                            for param in section_params(sec) {
+                            // String controls appear only while the slot's wave is Pluck.
+                            for param in visible_params(sec, &patch) {
                                 {
                                     let v = (param.get)(&patch);
                                     let spec = param.spec;
@@ -232,8 +233,25 @@ mod tests {
         }
         // Each section renders at least one control; no section is empty.
         for s in Section::ALL {
-            assert!(section_params(s).count() >= 1);
+            assert!(visible_params(s, &SynthPatch::init()).count() >= 1);
         }
+    }
+
+    #[test]
+    fn choosing_pluck_reveals_the_string_controls_for_that_slot_only() {
+        let mut p = Project::empty();
+        let id = p.add_user_channel(|id| Channel::poly_synth(id, "P", SynthPatch::init(), None));
+        let shown = |p: &Project, s: Section| visible_params(s, p.channel(id).unwrap().synth_patch().unwrap()).filter(|x| x.key.contains(".pluck.")).count();
+        assert_eq!(shown(&p, Section::Osc2), 0);
+        set_param(&mut p, id, param("osc2.wave").unwrap(), 4.0); // Pluck
+        assert_eq!(shown(&p, Section::Osc2), 4);
+        assert_eq!((shown(&p, Section::Osc1), shown(&p, Section::Osc3)), (0, 0));
+        set_param(&mut p, id, param("osc2.pluck.decay").unwrap(), 250.0);
+        assert_eq!(p.channel(id).unwrap().synth_patch().unwrap().pluck[1].decay_s, 0.25);
+        // Back to Saw: the controls hide, the values stay (switching back restores them).
+        set_param(&mut p, id, param("osc2.wave").unwrap(), 2.0);
+        assert_eq!(shown(&p, Section::Osc2), 0);
+        assert_eq!(p.channel(id).unwrap().synth_patch().unwrap().pluck[1].decay_s, 0.25);
     }
 
     #[test]
