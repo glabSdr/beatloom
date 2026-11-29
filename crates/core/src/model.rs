@@ -379,6 +379,10 @@ pub enum LayerMode {
     Random,
 }
 
+// The poly-synth variant carries its whole patch inline (a few hundred bytes since the kick
+// slots). A project has tens of channels and the audio thread never sees this type, so boxing
+// it would only add indirection to every patch edit.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChannelKind {

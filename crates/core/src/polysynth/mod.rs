@@ -11,6 +11,7 @@
 //! the preset bank; `dsp` holds the realtime voice.
 
 pub mod dsp;
+pub mod kick;
 pub mod presets;
 pub mod string;
 
@@ -33,17 +34,20 @@ pub enum Wave {
     /// Oscillator slots only: a Karplus–Strong plucked string tuned to the note
     /// ([`string`], parameters in [`SynthPatch::pluck`]). Not an LFO shape.
     Pluck,
+    /// Oscillator slots only: a bass drum — pitch-swept sine with click and drive ([`kick`],
+    /// parameters in [`SynthPatch::kick`]). Not an LFO shape.
+    Kick,
 }
 
 impl Wave {
     /// Oscillator waves (editor order = index).
-    pub const OSC: [Wave; 5] = [Wave::Sine, Wave::Triangle, Wave::Saw, Wave::Square, Wave::Pluck];
-    pub const OSC_LABELS: &'static [&'static str] = &["Sine", "Triangle", "Saw", "Square", "Pluck"];
+    pub const OSC: [Wave; 6] = [Wave::Sine, Wave::Triangle, Wave::Saw, Wave::Square, Wave::Pluck, Wave::Kick];
+    pub const OSC_LABELS: &'static [&'static str] = &["Sine", "Triangle", "Saw", "Square", "Pluck", "Kick"];
     /// LFO shapes.
     pub const LFO: [Wave; 4] = [Wave::Sine, Wave::Triangle, Wave::Saw, Wave::Square];
     pub const LFO_LABELS: &'static [&'static str] = &["Sine", "Triangle", "Saw", "Square"];
     fn osc_from_index(i: f32) -> Wave {
-        Wave::OSC[(i.round().clamp(0.0, 4.0)) as usize]
+        Wave::OSC[(i.round().clamp(0.0, 5.0)) as usize]
     }
     fn lfo_from_index(i: f32) -> Wave {
         Wave::LFO[(i.round().clamp(0.0, 3.0)) as usize]
@@ -78,6 +82,63 @@ impl PluckSpec {
 
 fn pluck_is_default(p: &[PluckSpec; 3]) -> bool {
     p.iter().all(|s| *s == PluckSpec::default())
+}
+
+/// MIDI note of C0 (the lowest TUNE) and of B8 (the highest).
+pub const KICK_TUNE_MIN: u8 = 12;
+pub const KICK_TUNE_MAX: u8 = 119;
+/// The played note at which a key-tracked kick sounds exactly at TUNE (the default step note).
+pub const KICK_KEY_ROOT: u8 = crate::time::ROOT_PITCH;
+
+/// A `Kick` slot's drum (see [`kick`] for the exact definitions).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KickSpec {
+    /// Fundamental as a MIDI note, C0 (12) ..= B8 (119).
+    pub tune: u8,
+    /// On: the played note offsets TUNE ([`KICK_KEY_ROOT`] plays TUNE). Off: every hit is TUNE.
+    pub key_track: bool,
+    /// Where the pitch sweep starts, 0.5..=4 octaves above the fundamental.
+    pub pitch_start_oct: f32,
+    /// Sweep time, 1..=150 ms (see [`kick::LAND_CENTS`]).
+    pub pitch_time_ms: f32,
+    /// Click burst level, 0..=1.
+    pub click: f32,
+    /// Soft-clip amount, 0..=1 (0 = pure sine).
+    pub drive: f32,
+}
+
+impl Default for KickSpec {
+    fn default() -> Self {
+        // F1 ≈ 43.65 Hz.
+        KickSpec { tune: 29, key_track: true, pitch_start_oct: 2.5, pitch_time_ms: 60.0, click: 0.2, drive: 0.25 }
+    }
+}
+
+impl KickSpec {
+    pub fn params(&self) -> kick::KickParams {
+        kick::KickParams { start_oct: self.pitch_start_oct, time_ms: self.pitch_time_ms, click: self.click }
+    }
+    /// Fundamental (Hz) at TUNE.
+    pub fn tune_hz(&self) -> f64 {
+        440.0 * ((self.tune as f64 - 69.0) / 12.0).exp2()
+    }
+}
+
+fn kick_is_default(p: &[KickSpec; 3]) -> bool {
+    p.iter().all(|s| *s == KickSpec::default())
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,6 +255,19 @@ pub struct SynthPatch {
     /// saved exactly as before this field existed.
     #[serde(default, skip_serializing_if = "pluck_is_default")]
     pub pluck: [PluckSpec; 3],
+    /// Drum parameters per oscillator slot (used when that slot's wave is `Kick`); omitted from
+    /// the file while at their defaults, like `pluck`.
+    #[serde(default, skip_serializing_if = "kick_is_default")]
+    pub kick: [KickSpec; 3],
+    /// Patches with a `Kick` slot: a new note cuts this channel's ringing voices (drum-machine
+    /// behaviour). Off = polyphonic tails.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub kick_choke: bool,
+    /// Patches with a `Kick` slot: off (the default) = one-shot, the amp envelope always runs
+    /// its full decay to silence (sustain counts as 0, note length is ignored); on = the note
+    /// length holds the tone at the amp sustain and note-off starts the release (an 808 bass).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kick_hold: bool,
 }
 
 fn one() -> f32 {
@@ -224,6 +298,9 @@ impl SynthPatch {
             legato: false,
             velocity_sensitivity: 1.0,
             pluck: [PluckSpec::default(); 3],
+            kick: [KickSpec::default(); 3],
+            kick_choke: true,
+            kick_hold: false,
         }
     }
 
@@ -238,6 +315,21 @@ impl SynthPatch {
     pub fn sanitized(mut self) -> Self {
         self.sanitize();
         self
+    }
+
+    /// Whether any oscillator slot is a `Kick`.
+    pub fn has_kick(&self) -> bool {
+        self.osc.iter().any(|o| o.wave == Wave::Kick)
+    }
+
+    /// One-shot drum voice: a kick patch without HOLD ignores note-off and sustain.
+    pub fn one_shot(&self) -> bool {
+        self.has_kick() && !self.kick_hold
+    }
+
+    /// Cut this channel's sounding voices on a new note (kick patches with SELF-CHOKE on).
+    pub fn self_choke(&self) -> bool {
+        self.has_kick() && self.kick_choke
     }
 
     /// Voices this patch may use (mono = 1).
@@ -330,6 +422,10 @@ pub enum When {
     Always,
     /// Only while oscillator slot `n` is a `Pluck` string.
     Pluck(usize),
+    /// Only while oscillator slot `n` is a `Kick`.
+    Kick(usize),
+    /// Only while any oscillator slot is a `Kick`.
+    AnyKick,
 }
 
 /// One editable patch parameter.
@@ -359,6 +455,8 @@ impl PatchParam {
         match self.when {
             When::Always => true,
             When::Pluck(n) => patch.osc[n].wave == Wave::Pluck,
+            When::Kick(n) => patch.osc[n].wave == Wave::Kick,
+            When::AnyKick => patch.has_kick(),
         }
     }
 }
@@ -389,6 +487,24 @@ macro_rules! pluck_params {
     };
 }
 
+/// TUNE choices: index 0 = C0 (MIDI 12) … 107 = B8 (MIDI 119).
+const NOTE_NAMES: &[&str] = &[
+    "C0", "C#0", "D0", "D#0", "E0", "F0", "F#0", "G0", "G#0", "A0", "A#0", "B0", "C1", "C#1", "D1", "D#1", "E1", "F1", "F#1", "G1", "G#1", "A1", "A#1", "B1", "C2", "C#2", "D2", "D#2", "E2", "F2", "F#2", "G2", "G#2", "A2", "A#2", "B2", "C3", "C#3", "D3", "D#3", "E3", "F3", "F#3", "G3", "G#3", "A3", "A#3", "B3", "C4", "C#4", "D4", "D#4", "E4", "F4", "F#4", "G4", "G#4", "A4", "A#4", "B4", "C5", "C#5", "D5", "D#5", "E5", "F5", "F#5", "G5", "G#5", "A5", "A#5", "B5", "C6", "C#6", "D6", "D#6", "E6", "F6", "F#6", "G6", "G#6", "A6", "A#6", "B6", "C7", "C#7", "D7", "D#7", "E7", "F7", "F#7", "G7", "G#7", "A7", "A#7", "B7", "C8", "C#8", "D8", "D#8", "E8", "F8", "F#8", "G8", "G#8", "A8", "A#8", "B8",
+];
+
+macro_rules! kick_params {
+    ($sec:expr, $i:literal, $p:literal) => {
+        [
+            PatchParam { when: When::Kick($i), section: $sec, key: concat!($p, ".kick.tune"), spec: ParamSpec::choice("Tune", NOTE_NAMES, 17), step: 1.0, get: |p| p.kick[$i].tune as f32 - KICK_TUNE_MIN as f32, set: |p, v| p.kick[$i].tune = KICK_TUNE_MIN + v as u8 },
+            PatchParam { when: When::Kick($i), section: $sec, key: concat!($p, ".kick.key_track"), spec: ParamSpec::choice("Key track", ONOFF, 1), step: 1.0, get: |p| p.kick[$i].key_track as u8 as f32, set: |p, v| p.kick[$i].key_track = v >= 0.5 },
+            PatchParam { when: When::Kick($i), section: $sec, key: concat!($p, ".kick.pitch_start"), spec: ParamSpec::lin("Pitch start", 0.5, 4.0, 2.5, "oct"), step: 0.0, get: |p| p.kick[$i].pitch_start_oct, set: |p, v| p.kick[$i].pitch_start_oct = v },
+            PatchParam { when: When::Kick($i), section: $sec, key: concat!($p, ".kick.pitch_time"), spec: ParamSpec::log("Pitch time", 1.0, 150.0, 60.0, "ms"), step: 0.0, get: |p| p.kick[$i].pitch_time_ms, set: |p, v| p.kick[$i].pitch_time_ms = v },
+            PatchParam { when: When::Kick($i), section: $sec, key: concat!($p, ".kick.click"), spec: ParamSpec::lin("Click", 0.0, 100.0, 20.0, "%"), step: 0.0, get: |p| p.kick[$i].click * 100.0, set: |p, v| p.kick[$i].click = v / 100.0 },
+            PatchParam { when: When::Kick($i), section: $sec, key: concat!($p, ".kick.drive"), spec: ParamSpec::lin("Drive", 0.0, 100.0, 25.0, "%"), step: 0.0, get: |p| p.kick[$i].drive * 100.0, set: |p, v| p.kick[$i].drive = v / 100.0 },
+        ]
+    };
+}
+
 macro_rules! env_params {
     ($sec:expr, $f:ident, $p:literal) => {
         [
@@ -406,6 +522,13 @@ static OSC3: [PatchParam; 5] = osc_params!(Section::Osc3, 2, "osc3");
 static PLUCK1: [PatchParam; 4] = pluck_params!(Section::Osc1, 0, "osc1");
 static PLUCK2: [PatchParam; 4] = pluck_params!(Section::Osc2, 1, "osc2");
 static PLUCK3: [PatchParam; 4] = pluck_params!(Section::Osc3, 2, "osc3");
+static KICK1: [PatchParam; 6] = kick_params!(Section::Osc1, 0, "osc1");
+static KICK2: [PatchParam; 6] = kick_params!(Section::Osc2, 1, "osc2");
+static KICK3: [PatchParam; 6] = kick_params!(Section::Osc3, 2, "osc3");
+static KICK_VOICE: [PatchParam; 2] = [
+    PatchParam { when: When::AnyKick, section: Section::Voice, key: "voice.kick_choke", spec: ParamSpec::choice("Self-choke", ONOFF, 1), step: 1.0, get: |p| p.kick_choke as u8 as f32, set: |p, v| p.kick_choke = v >= 0.5 },
+    PatchParam { when: When::AnyKick, section: Section::Voice, key: "voice.kick_hold", spec: ParamSpec::choice("Hold", ONOFF, 0), step: 1.0, get: |p| p.kick_hold as u8 as f32, set: |p, v| p.kick_hold = v >= 0.5 },
+];
 static AMP_ENV: [PatchParam; 4] = env_params!(Section::AmpEnv, amp_env, "amp_env");
 static FILTER_ENV: [PatchParam; 4] = env_params!(Section::FilterEnv, filter_env, "filter_env");
 static OTHER: [PatchParam; 15] = [
@@ -428,7 +551,21 @@ static OTHER: [PatchParam; 15] = [
 
 /// Every patch parameter, in editor order.
 pub fn registry() -> impl Iterator<Item = &'static PatchParam> {
-    OSC1.iter().chain(&PLUCK1).chain(&OSC2).chain(&PLUCK2).chain(&OSC3).chain(&PLUCK3).chain(OTHER.iter().filter(|p| p.section == Section::Noise)).chain(OTHER.iter().filter(|p| p.section == Section::Filter)).chain(&FILTER_ENV).chain(&AMP_ENV).chain(OTHER.iter().filter(|p| !matches!(p.section, Section::Noise | Section::Filter)))
+    OSC1.iter()
+        .chain(&PLUCK1)
+        .chain(&KICK1)
+        .chain(&OSC2)
+        .chain(&PLUCK2)
+        .chain(&KICK2)
+        .chain(&OSC3)
+        .chain(&PLUCK3)
+        .chain(&KICK3)
+        .chain(OTHER.iter().filter(|p| p.section == Section::Noise))
+        .chain(OTHER.iter().filter(|p| p.section == Section::Filter))
+        .chain(&FILTER_ENV)
+        .chain(&AMP_ENV)
+        .chain(OTHER.iter().filter(|p| !matches!(p.section, Section::Noise | Section::Filter)))
+        .chain(&KICK_VOICE)
 }
 
 /// The parameters of one editor section.
@@ -437,7 +574,7 @@ pub fn section_params(s: Section) -> impl Iterator<Item = &'static PatchParam> {
 }
 
 /// The parameters of one editor section that `patch` shows (string controls only for `Pluck`
-/// slots).
+/// slots, drum controls only for `Kick` slots).
 pub fn visible_params(s: Section, patch: &SynthPatch) -> impl Iterator<Item = &'static PatchParam> + '_ {
     section_params(s).filter(move |p| p.visible(patch))
 }

@@ -16,6 +16,12 @@
 //! * `Pluck` slots are Karplus–Strong strings ([`super::string`]): excited on the voice's first
 //!   sample (so a glide's start pitch is known), retuned every [`CONTROL_INTERVAL`] samples (the
 //!   delay follows glide, legato and the LFO), then mixed like an oscillator.
+//! * `Kick` slots are bass drums ([`super::kick`]): a phase-accumulated exponential pitch
+//!   sweep (TUNE + the slot's offsets; the played note only with key track on), a seeded click
+//!   and drive. TUNE rides on the slot's detune ramp and drive has its own ramp, so edits
+//!   during a hit are smoothed like every other continuous parameter. A patch with a kick slot
+//!   and HOLD off is a one-shot: its amp envelope decays to silence (sustain counts as 0) and
+//!   note-off is ignored.
 //! * Guards: denormals are flushed by the biquad, a non-finite sample resets the filter and
 //!   outputs silence, and the output is clamped to ±[`OUT_LIMIT`].
 
@@ -24,8 +30,9 @@ use crate::fx::dsp::Biquad;
 use crate::fx::Ramp;
 use crate::instrument::{Instrument, NoteCtx, VoiceState};
 
+use super::kick::KickOsc;
 use super::string::KsString;
-use super::{FilterKind, LfoTarget, SynthPatch, Wave, LFO_CUTOFF_OCT, LFO_PITCH_CENTS};
+use super::{FilterKind, LfoTarget, SynthPatch, Wave, KICK_KEY_ROOT, LFO_CUTOFF_OCT, LFO_PITCH_CENTS};
 
 /// Shortest attack, decay and release (s): faster settings are clamped here so no envelope
 /// stage can produce a step (a click).
@@ -121,7 +128,7 @@ pub fn poly_blep4(t: f64, dt: f64) -> f64 {
 #[inline]
 pub fn osc_sample(wave: Wave, t: f64, dt: f64) -> f64 {
     match wave {
-        Wave::Sine | Wave::Pluck => sin_tau(t),
+        Wave::Sine | Wave::Pluck | Wave::Kick => sin_tau(t),
         // Starts at 0 going up, like the sine: exact, continuous (only its slope breaks).
         Wave::Triangle => {
             let u = t + 0.25;
@@ -143,7 +150,7 @@ pub fn osc_sample(wave: Wave, t: f64, dt: f64) -> f64 {
 #[inline]
 fn lfo_sample(wave: Wave, t: f64) -> f64 {
     match wave {
-        Wave::Sine | Wave::Pluck => sin_tau(t),
+        Wave::Sine | Wave::Pluck | Wave::Kick => sin_tau(t),
         Wave::Triangle => osc_sample(Wave::Triangle, t, 0.0),
         Wave::Saw => {
             let u = t + 0.5;
@@ -248,7 +255,14 @@ const R_Q: usize = 8;
 const R_ENV_AMT: usize = 9;
 const R_KEYTRACK: usize = 10;
 const R_LFO_DEPTH: usize = 11;
-const N_RAMPS: usize = 12;
+const R_DRIVE: usize = 12; // 12..15 kick drive per slot
+const N_RAMPS: usize = 15;
+
+/// A slot's pitch offset in semitones: a kick slot adds TUNE relative to [`KICK_KEY_ROOT`].
+fn slot_offset(p: &SynthPatch, k: usize) -> f32 {
+    let o = p.osc[k].offset();
+    if p.osc[k].wave == Wave::Kick { o + p.kick[k].tune as f32 - KICK_KEY_ROOT as f32 } else { o }
+}
 
 fn targets(p: &SynthPatch) -> [f32; N_RAMPS] {
     [
@@ -256,14 +270,17 @@ fn targets(p: &SynthPatch) -> [f32; N_RAMPS] {
         p.osc[1].level,
         p.osc[2].level,
         p.noise_level,
-        p.osc[0].offset(),
-        p.osc[1].offset(),
-        p.osc[2].offset(),
+        slot_offset(p, 0),
+        slot_offset(p, 1),
+        slot_offset(p, 2),
         p.filter.cutoff_hz.max(1.0).log2(),
         p.filter.q,
         p.filter.env_amount,
         p.filter.key_track,
         p.lfo.depth,
+        p.kick[0].drive,
+        p.kick[1].drive,
+        p.kick[2].drive,
     ]
 }
 
@@ -288,6 +305,8 @@ pub struct PolyVoice {
     pub strings: [KsString; 3],
     pub excite_seed: u32,
     pub excite_pending: bool,
+    /// `Kick` slots' drums.
+    pub kicks: [KickOsc; 3],
 }
 
 /// The poly-synth instrument: an immutable, sanitized patch snapshot (one per compile).
@@ -326,7 +345,9 @@ impl Instrument for PolySynth {
         ps.note = ctx.pitch as f32 + ctx.transpose;
         ps.phase = [0.0; 3];
         ps.lfo_phase = 0.0;
-        ps.amp.start(&p.amp_env, sr);
+        // One-shot kick: the amp envelope always decays to silence.
+        let amp = if p.one_shot() { Adsr { sustain: 0.0, ..p.amp_env } } else { p.amp_env };
+        ps.amp.start(&amp, sr);
         ps.fenv.start(&p.filter_env, sr);
         ps.filter = Biquad::default();
         let t = targets(p);
@@ -355,7 +376,7 @@ impl Instrument for PolySynth {
         // Note-off from the engine (gate envelope left its open stages).
         let gate_open = matches!(v.env.stage, Stage::Attack | Stage::Decay | Stage::Sustain);
         let ps = &mut v.ps;
-        if !gate_open && !ps.released {
+        if !gate_open && !ps.released && !p.one_shot() {
             ps.released = true;
             ps.amp.release();
             ps.fenv.release();
@@ -404,6 +425,24 @@ impl Instrument for PolySynth {
                     ps.strings[k].excite(seed, sr, &sp);
                 }
                 mix += ps.strings[k].next() * level as f64;
+                continue;
+            }
+            if p.osc[k].wave == Wave::Kick {
+                let ks = &p.kick[k];
+                if ps.excite_pending {
+                    let seed = ps.excite_seed ^ (k as u32).wrapping_mul(0x9E37_79B9);
+                    ps.kicks[k].start(seed, sr, &ks.params());
+                    ps.kicks[k].prime(r(R_DRIVE + k) as f64);
+                }
+                // Key track off: every hit is TUNE (the played note is replaced by the root;
+                // bends and the LFO still apply).
+                let f = if ks.key_track {
+                    f
+                } else {
+                    let n = KICK_KEY_ROOT as f32 + (note - ps.note);
+                    440.0 * (((n - 69.0) / 12.0) as f64).exp2() * ((r(R_DETUNE + k) / 12.0) as f64).exp2()
+                };
+                mix += ps.kicks[k].next(f, r(R_DRIVE + k) as f64, sr) * level as f64;
                 continue;
             }
             let dt = f / sr;
