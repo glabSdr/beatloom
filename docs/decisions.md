@@ -271,3 +271,39 @@
   - Running the exe is the human's part (`TEST-CHECKLIST.md`).
 - **Linux runtime libraries.** The binary links WebKitGTK 4.1, GTK 3, libsoup 3, ALSA and **libxdo**. libxdo is often not installed by default, so README-TEST says how to install it. The .deb/.rpm handle this through their dependency lists.
 - **Out of scope:** Windows ARM64, Linux ARM64 and macOS test builds (the release pipeline owns them), and deb/rpm/AppImage in `dist/`. `dist/release/` from the distribution pass already has a .deb.
+
+## Guitar: plucked strings (2026-11-29)
+
+- **A new oscillator wave, `pluck`** (`Wave::Pluck`, `polysynth/string.rs`), not a new channel kind. A Karplus–Strong string replaces the oscillator in that slot and goes through the same mixer, VCF and VCA. Old patches can never select it: the four existing waves keep their indices, and the LFO's wave list deliberately leaves it out (`Wave::LFO`).
+- **Determinism (the trap).**
+  - The burst comes from a per-voice xorshift32. The engine seeds it from (frames since Play or record start, note number, channel id) with a splitmix64 finalizer: `string::excite_seed`, passed in the new `NoteCtx::excite_seed`.
+  - The frame clock (`Engine::clock`) resets with Play, like the existing noise seed, so an export always starts from the same state.
+  - Looped pattern passes get new bursts, because the clock keeps running across loops while the timeline position does not. That is why the seed uses the clock rather than the timeline frame.
+  - Two identical notes on the same channel at the same frame get the same burst, which is the same as two phase-reset oscillators.
+  - Each slot XORs in its index, so layered strings are not phase-locked.
+  - Tests: `the_same_note_at_two_times_gets_different_bursts_and_still_renders_reproducibly` and `the_same_guitar_project_renders_bit_identical_wavs` (a new golden, `guitar_bit_identity.json`).
+- **Tuning.** The read delay is `D = sr/f − τ_lp(ω₀) − τ_dc(ω₀) − (τ_interp(ω₀) − d)`, using the exact phase delays of the loop's one-pole low-pass, its DC blocker and the linear interpolator at the fundamental. The measured error is ≤ 0.25 cent (the test's resolution) from A1 to E8 at 44.1 and 48 kHz. Linear interpolation was kept: allpass interpolation tunes no better here and rings when the delay moves (glide).
+- **Decay mapping, documented formula.** Decay is the time for the fundamental to fall 60 dB. Per period the loop must lose `10^(−3/(t·f))`, so `g = 10^(−3/(t·f)) / (|H_lp(ω₀)|·|H_dc(ω₀)|·|H_interp(ω₀)|)`, capped at 0.99999 so the loop can never grow.
+  - When the brightness filter alone loses more than that per period (dark settings on high notes), the cap wins and the note dies sooner than set. Real strings behave the same way.
+  - Measured: decay 3 s gives −60 dB at 3.05 s; palm-mute 250 ms passes within ±20 %.
+- **Excitation shape.** One period of noise, then:
+  - pick hardness: a one-pole low-pass on the burst;
+  - pick position: a comb `x[n] − x[n − round(β·P)]`, where β = 0 is off;
+  - the mean is removed and the burst is normalized to peak 1.
+  **Velocity** scales the voice after the string through the existing velocity sensitivity. The string is linear, so this equals "excitation amplitude = velocity" (`layered_strings_pluck_plus_sub_and_velocity` checks 0.25 → exactly ×0.25).
+- **Retrigger** (a new note-on, including mono non-legato) gets a fresh voice: the string is silenced and plucked again with a burst seeded from the new note-on. **Legato** keeps the string and bends it. The burst loads on the voice's first sample rather than in `start()`, so a glide's start pitch sets its length.
+- **Glide: kept for pluck voices.** The delay follows the pitch every 8 samples (the control interval) and the string bends naturally. `glide_across_a_fifth_bends_the_string_and_stays_stable` shows it stays bounded and lands within 10 cents of the target, so there was no reason to disable it.
+- **Memory.** The delay line is a fixed 4096-sample `f32` array per slot inside the voice: 3 slots, about 48 KB per voice, about 6 MB for the 128-voice pool. Nothing allocates on the audio thread. The engine re-initialises a voice in place on note-on, which now zeroes about 48 KB: a memset, not an allocation. The only performance evidence is the test that renders 16 pluck voices for 60 s, which took 6.7 s in a debug build (limit 15 s). The lowest string is `sr/4092` (10.8 Hz at 44.1 kHz, 23.5 Hz at 96 kHz); lower notes clamp to it and play sharp. Pitches above 0.45·sr mute, like the oscillators. C0 and B8 are tested (`edge_settings_lfo_release_zero_extremes_and_a_flood`).
+- **Guards.** A DC blocker sits in the loop (5 Hz corner, compensated in tuning and gain), so a held E1 for 10 s has a mean below 1e-4. Values below 1e-30 flush to 0, and a non-finite sample silences the string.
+- **Patch format.**
+  - `SynthPatch.pluck: [PluckSpec; 3]`, one entry per slot, is left out of the JSON while all three are at their defaults. Patches without strings therefore save byte-identically to before (`a_pluck_patch_round_trips_exactly_and_old_patches_save_unchanged`).
+  - Slot parameters keep their values while the slot is another wave.
+  - An app from before this phase meets `"wave": "pluck"` as an unknown value. It keeps the patch verbatim, marks the channel missing and plays INIT: the existing policy.
+  - Such an app silently drops a non-default `pluck` block on a slot that is not a string. Only string patches need the new app anyway.
+- **Conditional visibility.** `PatchParam.when` is `Always` or `Pluck(slot)`. `visible_params(section, patch)` is what the editor renders. Sanitize still clamps hidden parameters.
+- **Presets.** The factory bank grows from 8 to 12: Electric Guitar, Bass Guitar, and the stretch presets Electric Guitar (Palm) and Bass Guitar (Mute). They are appended, and the poly-synth golden fixture is pinned to the first eight, so its fingerprint is unchanged. The values follow the brief, with these choices:
+  - "pick hard-ish" is hardness 10 kHz; "soft" is 2 kHz;
+  - amp decay "0" is the 1 ms minimum;
+  - the bass's sub sine is at the same pitch, at level 0.25 (−12 dB).
+  Bass Guitar's amp sustain is 1.0 as specified, so the sub sine holds for as long as a note is held, after the string has rung out. This is noted in the README.
+- **Amp half.** No amp or cabinet effect was added. The README's "Guitar sounds" section gives track FX chains (EQ → drive → EQ as cabinet → compressor → time effects) using the FX phase's effects.

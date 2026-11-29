@@ -45,6 +45,12 @@ pub const FACTORY_SOURCES: &[(&str, &str)] = &[
     ("detuned-pad", include_str!("../../presets/factory/detuned-pad.json")),
     ("soft-keys", include_str!("../../presets/factory/soft-keys.json")),
     ("brass-stab", include_str!("../../presets/factory/brass-stab.json")),
+    // Guitar phase: plucked strings (Karplus–Strong `pluck` slots). Appended, so the first eight
+    // keep their order (the poly-synth golden render iterates them).
+    ("electric-guitar", include_str!("../../presets/factory/electric-guitar.json")),
+    ("bass-guitar", include_str!("../../presets/factory/bass-guitar.json")),
+    ("electric-guitar-palm", include_str!("../../presets/factory/electric-guitar-palm.json")),
+    ("bass-guitar-mute", include_str!("../../presets/factory/bass-guitar-mute.json")),
 ];
 
 /// Parse preset sources; unreadable ones are skipped and described in the error list.
@@ -160,9 +166,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn factory_bank_has_the_eight_presets_and_init_is_init() {
+    fn factory_bank_has_every_preset_and_init_is_init() {
         let names: Vec<&str> = factory().iter().map(|p| p.name.as_str()).collect();
-        for want in ["Init", "Deep Bass", "Sub Bass", "Pluck", "Saw Lead", "Detuned Pad", "Soft Keys", "Brass Stab"] {
+        for want in ["Init", "Deep Bass", "Sub Bass", "Pluck", "Saw Lead", "Detuned Pad", "Soft Keys", "Brass Stab", "Electric Guitar", "Bass Guitar", "Electric Guitar (Palm)", "Bass Guitar (Mute)"] {
             assert!(names.contains(&want), "{want} in {names:?}");
         }
         assert!(factory().iter().all(|p| p.factory && p.id.starts_with(FACTORY_PREFIX)));

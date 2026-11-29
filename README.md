@@ -192,7 +192,7 @@ OSC 1 + OSC 2 + OSC 3 + NOISE → mixer → filter (12 dB/oct LP / HP) → amp �
 
 | Section | Controls |
 |---|---|
-| Osc 1–3 | wave (sine, triangle, saw, square), octave −2…+2, semitone ±12, fine ±100 cents, level |
+| Osc 1–3 | wave (sine, triangle, saw, square, **pluck**), octave −2…+2, semitone ±12, fine ±100 cents, level; a Pluck slot adds decay, brightness, pick hardness and pick position |
 | Noise | level (white noise) |
 | Filter | low-pass / high-pass, cutoff 20 Hz…20 kHz, resonance, filter-env amount ±8 octaves, key track 0…100 % |
 | Filter env / Amp env | attack, decay, sustain, release |
@@ -207,8 +207,8 @@ OSC 1 + OSC 2 + OSC 3 + NOISE → mixer → filter (12 dB/oct LP / HP) → amp �
   glide slides between notes. With **legato**, a note played while another is held changes pitch without
   restarting the envelopes.
 - **Presets.**
-  - The **preset bar** loads presets. The eight factory presets (Init, Deep Bass, Sub Bass, Pluck, Saw Lead,
-    Detuned Pad, Soft Keys, Brass Stab) are read-only: change one and use **Save As…**.
+  - The **preset bar** loads presets. The twelve factory presets (Init, Deep Bass, Sub Bass, Pluck, Saw Lead,
+    Detuned Pad, Soft Keys, Brass Stab, and the guitars below) are read-only: change one and use **Save As…**.
   - **User presets** are files in `presets/` inside Beatloom's settings folder (`~/.config/beatloom` on Linux,
     `~/Library/Application Support/beatloom` on macOS, `%APPDATA%\beatloom` on Windows).
   - Loading a preset copies its sound into the channel. Editing the channel never changes the preset or other
@@ -219,6 +219,46 @@ OSC 1 + OSC 2 + OSC 3 + NOISE → mixer → filter (12 dB/oct LP / HP) → amp �
   plays the INIT sound. The project still opens.
 - Projects made before the poly synth sound exactly as they did: the old presets are a separate code path,
   checked bit for bit by `tests/polysynth.rs`.
+
+## Guitar sounds
+
+Oscillator slots have a fifth wave, **Pluck**: a plucked string instead of a waveform. The slot becomes a
+Karplus–Strong string tuned to the note (octave, semitone and fine still shift it; level sets its volume).
+Each note plucks the string with a short burst of noise, and the string rings and fades on its own. Four
+string controls appear in the slot when its wave is Pluck:
+
+| Control | Range | What it does |
+|---|---|---|
+| Decay | 30 ms … 8 s | time for the note's fundamental to fall 60 dB |
+| Brightness | 500 Hz … 16 kHz | how long the upper partials ring: lower is darker and more muted |
+| Pick hardness | 1 … 16 kHz | the attack: low is a soft thumb, high is a hard plectrum |
+| Pick position | 0 … 0.5 | where along the string it is plucked: near 0.5 is hollow, small values are bright and twangy; 0 = off |
+
+Factory presets: **Electric Guitar**, **Bass Guitar** (string plus a sine at −12 dB for weight),
+**Electric Guitar (Palm)** (250 ms palm-mute) and **Bass Guitar (Mute)**.
+
+- Every pluck is a new burst, so repeated notes don't sound like a machine gun. The bursts come from a seed made
+  from the note's position since Play, its pitch and the channel, so an export is still identical every time.
+- Strings are tuned with fractional delays: from A1 to E8, at 44.1 and 48 kHz, the measured pitch is within 0.25 cent
+  (the test's resolution).
+- Release, voice stealing, glide (the string bends) and legato work as for the other waves. Strings below about
+  11 Hz at 44.1 kHz (23 Hz at 96 kHz) play at that lowest pitch; see `docs/decisions.md`.
+- **Bass Guitar's sub sine** holds as long as the note is held (sustain 1.0, like the string's VCA). For very
+  long notes, lower its Osc 2 level or the amp sustain.
+
+**The amp is half the sound.** The channel makes the string; a playlist **track** makes the amplifier. Put the
+guitar's clips on their own track, click **FX**, and build this chain (top to bottom):
+
+| # | Effect | Electric (crunch) | Electric (clean) | Bass |
+|---|---|---|---|---|
+| 1 | EQ (3-band) | low 100 Hz −3 dB, mid 800 Hz Q 1 +4 dB, high 8 kHz −2 dB | low 100 Hz −2 dB, mid 2 kHz Q 1 +2 dB | low 80 Hz +3 dB, mid 700 Hz Q 1 −3 dB, high 5 kHz −6 dB |
+| 2 | Overdrive / Distortion | Distortion drive 0.6, tone 0.5, mix 1 (or Overdrive 0.7 for blues) | Overdrive drive 0.15, tone 0.7 | Overdrive drive 0.25, tone 0.4, mix 0.5 |
+| 3 | EQ (3-band) ("cabinet") | high 5 kHz −12 dB, low 80 Hz −6 dB | high 6 kHz −8 dB | high 4 kHz −8 dB |
+| 4 | Compressor | — | threshold −20 dB, ratio 3:1, attack 10 ms | threshold −18 dB, ratio 4:1, attack 20 ms |
+| 5 | Chorus / Delay / Reverb | Delay 1/8, feedback 0.25, mix 0.2 | Chorus mix 0.3 → Reverb size 0.5, mix 0.2 | — |
+
+The second EQ stands in for a speaker cabinet: real amp speakers roll off steeply above about 5 kHz, and that cut
+is most of the difference between "fizzy" and "amp". Distortion before the cabinet EQ, never after.
 
 ## Mixer
 

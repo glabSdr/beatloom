@@ -141,3 +141,16 @@ scripts/dev/TEST-CHECKLIST.md    template for dist/TEST-CHECKLIST.md (manual pro
 ```
 
 Milestones: L1 Linux build + smoke + checksums · L2 Windows cross build + zip · L3 checklist, README-TEST, docs.
+
+## Guitar (plucked strings)
+
+```
+crates/core/src/polysynth/string.rs   Karplus–Strong string: fractional delay, tuning/decay maths, seeded burst
+crates/core/src/polysynth/mod.rs      Wave::Pluck, PluckSpec per slot, PatchParam.when + visible_params
+crates/core/src/polysynth/dsp.rs      Pluck slots in the voice (excite on first sample, retune per block)
+crates/core/src/engine.rs             frame clock → NoteCtx::excite_seed
+crates/core/presets/factory/          electric-guitar, bass-guitar, electric-guitar-palm, bass-guitar-mute
+crates/core/tests/guitar.rs           tuning, decay, determinism, lifecycle, serialization
+```
+
+Milestones: G1 KS core · G2 integration (wave, registry visibility, voice, engine seed, editor) · G3 presets, README "Guitar sounds", gap rows.

@@ -675,3 +675,34 @@ Manual checks for sound character and editor feel:
 - SYN-M9. Change a factory preset: "(modified)" appears and **Save** stays disabled. **Save As…** "Мой бас": it appears under User in the list. Change it again and press **Save**. Restart Beatloom: the user preset is still there.
 - SYN-M10. Save the project, delete the user preset file from `<config>/beatloom/presets`, reopen: the channel still plays its saved sound (inline patch). Edit the JSON to remove the channel's `patch` and keep only `"preset": "user:…"`: it opens with a "preset not found" warning, a **missing** badge, and plays Init.
 
+
+## Guitar: plucked strings (2026-11-29)
+
+No row tracked string or guitar sounds. Evidence by acceptance criterion (tests in `crates/core/tests/guitar.rs` unless noted):
+
+| Criterion | Status | Test |
+|---|---|---|
+| Electric Guitar A4 and E5, Bass Guitar E1 tuned ±10 cents | IMPLEMENTED (measured 0.00 ct) | `electric_guitar_a4_and_e5_and_bass_e1_are_in_tune_within_10_cents`, `strings_stay_in_tune_across_the_range_and_at_48khz` (≤ 0.25 ct, A1…E8, 44.1/48 kHz) |
+| Decay 3 s → −60 dB at about 3 s (±20 %) | IMPLEMENTED (3.05 s, fundamental-based definition) | `decay_3s_reaches_minus_60db_at_3s` |
+| Same project twice → bit-identical WAVs | IMPLEMENTED | `the_same_guitar_project_renders_bit_identical_wavs` (golden `guitar_bit_identity.json`), `same_seed_renders_identically_and_other_seeds_differ`, `polysynth::string::tests::same_seed_same_string_other_seed_other_burst` |
+| The same note at two times → different bursts, still reproducible | IMPLEMENTED | `the_same_note_at_two_times_gets_different_bursts_and_still_renders_reproducibly` |
+| Brightness 2.5 vs 6 kHz → partials ≥ 4× f0 at least 6 dB quieter | IMPLEMENTED | `darker_brightness_makes_partials_from_the_4th_up_at_least_6db_quieter` |
+| Palm mute 250 ms → −60 dB within about 250 ms | IMPLEMENTED | `palm_mute_250ms_reaches_minus_60db_within_250ms` |
+| Pre-phase project golden bit-identical | IMPLEMENTED (goldens not re-blessed) | `polysynth.rs`: `legacy_synth_projects_render_bit_identical_to_the_pre_phase_engine`, `the_same_poly_synth_project_renders_bit_identical_wavs`; `mixer.rs` goldens; `projects_from_before_this_phase_render_as_recorded` |
+| 16 pluck voices, 60 s, under 4× realtime | IMPLEMENTED (6.7 s, debug build) | `sixteen_pluck_voices_render_60s_under_4x_realtime` |
+| E1 held 10 s: no DC drift, no NaN | IMPLEMENTED | `bass_e1_held_10s_has_no_dc_drift_and_no_nan` |
+| Note-off during the ring: VCA release, no click | IMPLEMENTED | `note_off_during_the_ring_hands_over_to_the_release_without_a_click` |
+| Steal a ringing string: ramped out, no click | IMPLEMENTED | `stealing_a_ringing_string_ramps_it_out_without_a_click` |
+| Pluck patch save/load exact; old app falls back | IMPLEMENTED | `a_pluck_patch_round_trips_exactly_and_old_patches_save_unchanged`, `polysynth.rs` `missing_presets_and_unknown_waves_load_as_missing_and_play_init` |
+| String params shown only for pluck slots | IMPLEMENTED | `string_controls_show_only_for_pluck_slots`, app `views::synth::tests::choosing_pluck_reveals_the_string_controls_for_that_slot_only` |
+| Edge cases: retrigger, glide a fifth, poly 1, layered strings, pluck + sub, 48 kHz, C0/B8, velocity 0.25, LFO→cutoff, release 0, 100 note-ons | IMPLEMENTED | `retrigger_mid_ring_restarts_the_string_with_a_new_burst`, `glide_across_a_fifth_bends_the_string_and_stays_stable`, `stealing_a_ringing_string_…` (poly 1), `layered_strings_pluck_plus_sub_and_velocity`, `strings_stay_in_tune_…`, `edge_settings_lfo_release_zero_extremes_and_a_flood`, `polysynth::string::tests::extremes_are_clamped_or_muted_never_unstable` |
+
+NEEDS-MANUAL-CHECK (string feel; numbered steps):
+- GTR-M1. Add a poly synth and pick **Factory · Electric Guitar**. Play single notes from E2 to E5 in the piano roll. Each should sound plucked, with a bright attack that mellows as it rings, not like a decaying synth tone. Repeated eighth notes on one pitch should each sound slightly different (no machine gun).
+- GTR-M2. Play an open-position chord (E2 B2 E3 G#3 B3 E4) with notes 20 ms apart: a strum with no beating or out-of-tune notes against a tuner or a reference sine.
+- GTR-M3. Put the channel's clips on a track. Add the README's crunch chain (EQ → Distortion 0.6 → EQ high 5 kHz −12 dB → Delay). It should sound like an amp, and fizz should only appear when the cabinet EQ is removed.
+- GTR-M4. Pick **Electric Guitar (Palm)** and play a chugging 16th-note riff on E2: tight, muted, percussive.
+- GTR-M5. Pick **Bass Guitar** and play a bass line from E1 to E3: round, with a clear pitch at E1 on headphones or monitors. Hold a note for 8 s: the string rings out and the sub sine keeps holding (documented). Then pick **Bass Guitar (Mute)**: short, thumpy notes.
+- GTR-M6. In the editor, set Osc 1 to Pluck. Decay, Brightness, Pick hardness and Pick position should appear only on that slot. Sweep each while auditioning: decay changes the length, brightness the darkness of the tail, hardness the attack, position the tone colour (0.5 is hollow).
+- GTR-M7. Mono + Legato + Glide 200 ms on Electric Guitar: overlapping notes bend the string like a slide, with no zipper noise or pitch jumps.
+- GTR-M8. Open the project in a build from before this phase (for example the `local.2` test build): pluck channels show **missing** and play Init, and other channels are unaffected.

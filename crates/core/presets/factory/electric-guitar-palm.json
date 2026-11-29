@@ -1,0 +1,79 @@
+{
+  "name": "Electric Guitar (Palm)",
+  "patch": {
+    "osc": [
+      {
+        "wave": "pluck",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.9
+      },
+      {
+        "wave": "saw",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.0
+      },
+      {
+        "wave": "saw",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.0
+      }
+    ],
+    "noise_level": 0.0,
+    "filter": {
+      "kind": "low_pass",
+      "cutoff_hz": 20000.0,
+      "q": 0.0,
+      "env_amount": 0.0,
+      "key_track": 0.0
+    },
+    "amp_env": {
+      "attack": 0.001,
+      "decay": 0.001,
+      "sustain": 1.0,
+      "release": 0.12
+    },
+    "filter_env": {
+      "attack": 0.001,
+      "decay": 0.3,
+      "sustain": 0.0,
+      "release": 0.25
+    },
+    "lfo": {
+      "wave": "sine",
+      "rate_hz": 5.0,
+      "depth": 0.0,
+      "target": "pitch"
+    },
+    "glide_ms": 0.0,
+    "polyphony": 8,
+    "mono": false,
+    "legato": false,
+    "velocity_sensitivity": 0.6,
+    "pluck": [
+      {
+        "decay_s": 0.25,
+        "brightness_hz": 3000.0,
+        "hardness_hz": 8000.0,
+        "position": 0.12
+      },
+      {
+        "decay_s": 3.0,
+        "brightness_hz": 6000.0,
+        "hardness_hz": 8000.0,
+        "position": 0.12
+      },
+      {
+        "decay_s": 3.0,
+        "brightness_hz": 6000.0,
+        "hardness_hz": 8000.0,
+        "position": 0.12
+      }
+    ]
+  }
+}
