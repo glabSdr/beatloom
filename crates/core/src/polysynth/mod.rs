@@ -12,6 +12,7 @@
 
 pub mod dsp;
 pub mod presets;
+pub mod string;
 
 use serde::{Deserialize, Serialize};
 
