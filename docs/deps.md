@@ -43,3 +43,5 @@ counting `#[global_allocator]` from `std` only.
 The PowerShell fallback needs rustup and the Visual Studio Build Tools on the Windows machine.
 
 **Guitar: no new dependencies.** The Karplus–Strong string (delay line, one-pole filters, comb, DC blocker, xorshift, splitmix seed) and the test helpers (Goertzel peak search, Hann window) are hand-written.
+
+**Kick: no new dependencies.** The swept-sine integrator, exponential sweep multiplier, one-pole click filter, tanh shaper, DC blocker and xorshift are hand-written; the tests reuse the hand-written Goertzel and Hann helpers.

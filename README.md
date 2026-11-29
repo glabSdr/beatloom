@@ -192,12 +192,12 @@ OSC 1 + OSC 2 + OSC 3 + NOISE → mixer → filter (12 dB/oct LP / HP) → amp �
 
 | Section | Controls |
 |---|---|
-| Osc 1–3 | wave (sine, triangle, saw, square, **pluck**), octave −2…+2, semitone ±12, fine ±100 cents, level; a Pluck slot adds decay, brightness, pick hardness and pick position |
+| Osc 1–3 | wave (sine, triangle, saw, square, **pluck**, **kick**), octave −2…+2, semitone ±12, fine ±100 cents, level; a Pluck slot adds decay, brightness, pick hardness and pick position; a Kick slot adds tune, key track, pitch start, pitch time, click and drive |
 | Noise | level (white noise) |
 | Filter | low-pass / high-pass, cutoff 20 Hz…20 kHz, resonance, filter-env amount ±8 octaves, key track 0…100 % |
 | Filter env / Amp env | attack, decay, sustain, release |
 | LFO | wave, rate 0.01…20 Hz, depth, target: pitch (±100 cents), cutoff (±2 octaves) or amp (tremolo) |
-| Voice | voices 1…16, mono, legato, glide (ms), velocity sensitivity |
+| Voice | voices 1…16, mono, legato, glide (ms), velocity sensitivity; with a Kick slot also self-choke and hold |
 
 - **Envelopes.** The attack is a straight line. Decay and release are exponential: each takes its set time to fall
   60 dB. A note released mid-attack fades from wherever it is, without a click. Times are at least 1 ms.
@@ -207,8 +207,8 @@ OSC 1 + OSC 2 + OSC 3 + NOISE → mixer → filter (12 dB/oct LP / HP) → amp �
   glide slides between notes. With **legato**, a note played while another is held changes pitch without
   restarting the envelopes.
 - **Presets.**
-  - The **preset bar** loads presets. The twelve factory presets (Init, Deep Bass, Sub Bass, Pluck, Saw Lead,
-    Detuned Pad, Soft Keys, Brass Stab, and the guitars below) are read-only: change one and use **Save As…**.
+  - The **preset bar** loads presets. The sixteen factory presets (Init, Deep Bass, Sub Bass, Pluck, Saw Lead,
+    Detuned Pad, Soft Keys, Brass Stab, and the guitars and kicks below) are read-only: change one and use **Save As…**.
   - **User presets** are files in `presets/` inside Beatloom's settings folder (`~/.config/beatloom` on Linux,
     `~/Library/Application Support/beatloom` on macOS, `%APPDATA%\beatloom` on Windows).
   - Loading a preset copies its sound into the channel. Editing the channel never changes the preset or other
@@ -259,6 +259,43 @@ guitar's clips on their own track, click **FX**, and build this chain (top to bo
 
 The second EQ stands in for a speaker cabinet: real amp speakers roll off steeply above about 5 kHz, and that cut
 is most of the difference between "fizzy" and "amp". Distortion before the cabinet EQ, never after.
+
+## Kick drums
+
+Oscillator slots have a sixth wave, **Kick**: a bass drum built the way the 808 and 909 build theirs. A sine starts
+several octaves above its note and drops exponentially onto it (the pitch envelope), a short noise click marks the
+attack, and a soft clipper adds harmonics. The patch's **amp envelope** sets how long it rings (attack at minimum,
+sustain 0, decay = the length of the drum). Six controls appear in the slot when its wave is Kick:
+
+| Control | Range | What it does |
+|---|---|---|
+| Tune | C0 … B8 | the drum's note (its fundamental) |
+| Key track | on / off | on: the played note moves the drum (C4 plays Tune, D4 two semitones higher); off: every hit plays Tune, like a drum machine |
+| Pitch start | +0.5 … +4 oct | how far above the note the sweep starts: more is a harder, "laser" attack |
+| Pitch time | 1 … 150 ms | how long the sweep takes to land on the note (within 5 cents) |
+| Click | 0 … 100 % | a ≤ 3 ms noise burst at the start: the beater hitting the head |
+| Drive | 0 … 100 % | soft clipping: 0 is a pure sine, higher adds 2nd and 3rd harmonics and more |
+
+With a Kick slot, the **Voice** section adds two switches:
+
+- **Self-choke** (on by default): a new hit cuts the previous one's tail within 64 samples, like a drum machine.
+  Off lets tails overlap.
+- **Hold** (off by default): off, a kick is a one-shot — the note's length doesn't matter and the amp decays to
+  silence. On, the note length holds the tone at the amp **sustain** and note-off starts the release: the kick
+  becomes an **808 bassline**. Raise Sustain (0.6–0.8) when you turn Hold on.
+
+Factory presets: **Kick 808** (F1, long boom), **Kick Punch** (C2, short and tight), **Kick 909** (A1, clicky and
+driven) and **808 Bass** (Hold on, for basslines).
+
+- **Tune it to the song.** Set Tune to the track's root: a song in F minor wants F1, in A minor A1. A kick a few
+  cents or a semitone off the bass line muddies the low end; in tune, kick and bass reinforce each other.
+- **Why Drive exists.** A pure 40–50 Hz sine is nearly inaudible on laptop speakers and earbuds, which cannot
+  reproduce it. Drive adds harmonics at 2× and 3× the note (80–150 Hz), which small speakers can play, and the ear
+  fills in the fundamental. Turn it up until the kick is audible on the smallest speaker you care about.
+- Write kick notes on C4 (the default step note) and set the pitch with Tune; or turn Key track on and write the
+  notes of your bass line, with Hold on, for an 808 bass.
+- Every hit gets a fresh click (seeded from its position since Play, its note and the channel), and exports are
+  still identical every time. Kick patches never glide: a pitch sweep plus glide is mud.
 
 ## Mixer
 

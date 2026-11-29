@@ -1,0 +1,85 @@
+{
+  "name": "Kick 909",
+  "patch": {
+    "osc": [
+      {
+        "wave": "kick",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.9
+      },
+      {
+        "wave": "saw",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.0
+      },
+      {
+        "wave": "saw",
+        "octave": 0,
+        "semitone": 0,
+        "fine": 0.0,
+        "level": 0.0
+      }
+    ],
+    "noise_level": 0.0,
+    "filter": {
+      "kind": "low_pass",
+      "cutoff_hz": 20000.0,
+      "q": 0.0,
+      "env_amount": 0.0,
+      "key_track": 0.0
+    },
+    "amp_env": {
+      "attack": 0.001,
+      "decay": 0.35,
+      "sustain": 0.0,
+      "release": 0.05
+    },
+    "filter_env": {
+      "attack": 0.001,
+      "decay": 0.3,
+      "sustain": 0.0,
+      "release": 0.25
+    },
+    "lfo": {
+      "wave": "sine",
+      "rate_hz": 5.0,
+      "depth": 0.0,
+      "target": "pitch"
+    },
+    "glide_ms": 0.0,
+    "polyphony": 4,
+    "mono": false,
+    "legato": false,
+    "velocity_sensitivity": 0.7,
+    "kick": [
+      {
+        "tune": 33,
+        "key_track": true,
+        "pitch_start_oct": 2.0,
+        "pitch_time_ms": 40.0,
+        "click": 0.6,
+        "drive": 0.55
+      },
+      {
+        "tune": 29,
+        "key_track": true,
+        "pitch_start_oct": 2.5,
+        "pitch_time_ms": 60.0,
+        "click": 0.2,
+        "drive": 0.25
+      },
+      {
+        "tune": 29,
+        "key_track": true,
+        "pitch_start_oct": 2.5,
+        "pitch_time_ms": 60.0,
+        "click": 0.2,
+        "drive": 0.25
+      }
+    ]
+  }
+}

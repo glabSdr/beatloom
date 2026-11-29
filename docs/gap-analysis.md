@@ -706,3 +706,37 @@ NEEDS-MANUAL-CHECK (string feel; numbered steps):
 - GTR-M6. In the editor, set Osc 1 to Pluck. Decay, Brightness, Pick hardness and Pick position should appear only on that slot. Sweep each while auditioning: decay changes the length, brightness the darkness of the tail, hardness the attack, position the tone colour (0.5 is hollow).
 - GTR-M7. Mono + Legato + Glide 200 ms on Electric Guitar: overlapping notes bend the string like a slide, with no zipper noise or pitch jumps.
 - GTR-M8. Open the project in a build from before this phase (for example the `local.2` test build): pluck channels show **missing** and play Init, and other channels are unaffected.
+
+## Kick drums (2026-11-29)
+
+No row tracked a tunable bass drum (the legacy bank's Kick has only TUNE/DECAY/TONE). Evidence by acceptance criterion (tests in `crates/core/tests/kick.rs` unless noted):
+
+| Criterion | Status | Test |
+|---|---|---|
+| Kick 808 at F1, and C2 / A1, ±10 cents (Goertzel, post-sweep) | IMPLEMENTED (0.00 ct; Punch +0.25 ct). TUNE is played at the root note C4, see decisions | `kick_808_plays_f1_and_punch_c2_and_909_a1_within_10_cents`, `kick_tunes_to_f1_c2_and_a1_within_10_cents_at_44k1_and_48k` |
+| Key track off → every hit at TUNE | IMPLEMENTED (bit-identical hits) | `key_track_on_offsets_tune_by_the_played_note_and_off_always_plays_tune` |
+| PITCH TIME 60 ms: first 10 ms ≥ 2× f0, at 80 ms ±10 cents | IMPLEMENTED (3.82×, +0.22 ct) | `pitch_time_60ms_starts_high_and_lands_on_tune_by_80ms`, `the_sweep_follows_the_exponential_curve_and_the_chirp_bug_would_not` |
+| No inter-sample step beyond the sine's slope (chirp bug fails) | IMPLEMENTED (with negative controls) | `no_sample_step_exceeds_the_sines_own_slope` |
+| DRIVE 0: 2f, 3f ≥ 40 dB down; DRIVE 100 %: 2f, 3f ≥ −20 dB | IMPLEMENTED (−107/−125 dB; −16/−9.7 dB) | `drive_0_is_a_pure_sine_and_drive_100_adds_2f_and_3f` |
+| CLICK 0: only the sweep; CLICK 100 %: first 3 ms ≥ 12 dB over steady state | IMPLEMENTED (+93 dB; +41 dB over the bare sweep) | `click_0_is_only_the_sweep_and_click_100_is_a_short_broadband_burst` |
+| Decay 1.5 s → ≤ −60 dBFS at about 1.5 s (±20 %) | IMPLEMENTED (1.52 s) | `decay_1500ms_falls_below_minus_60_dbfs_at_1500ms`, `factory_kicks_match_their_recipes` |
+| Same project twice → bit-identical WAVs; same note at two times → different clicks | IMPLEMENTED | `the_same_kick_project_renders_bit_identical_wavs_and_hits_differ` (golden `kick_bit_identity.json`), `the_click_is_seeded_repeat_hits_differ_and_one_seed_renders_identically`, `a_project_with_the_factory_kicks_renders_bit_identically` |
+| SELF-CHOKE on: first voice ramps out within one block | IMPLEMENTED (64 samples; bit-identical to the lone hit after) | `self_choke_on_ramps_the_ringing_voice_out_within_one_block` |
+| Pre-phase project golden bit-identical | IMPLEMENTED (no golden re-blessed) | `polysynth.rs` legacy + poly-synth goldens, `guitar.rs` and `mixer.rs` goldens, `projects_from_before_this_phase_never_select_kick` |
+| 16 kick voices, 60 s, under 4× realtime | IMPLEMENTED (9.4 s, debug build; limit 15 s) | `sixteen_kick_voices_render_60s_under_4x_realtime` |
+| 4 s decay at E1: mean < 1e-4, no NaN | IMPLEMENTED (≤ 7.8e-5 at drive 0/25/100 %) | `a_4s_decay_at_e1_has_no_dc_drift_and_no_nan` |
+| Kick slot save/load exact; old app falls back | IMPLEMENTED | `a_kick_slot_round_trips_exactly_and_old_patches_save_unchanged`, `polysynth.rs` `missing_presets_and_unknown_waves_load_as_missing_and_play_init` |
+| Kick params only on kick slots | IMPLEMENTED | `kick_controls_show_only_for_kick_slots`, app `views::synth::tests::choosing_kick_reveals_the_drum_controls_for_that_slot_and_the_drum_switches` |
+| Glide disabled for kick voices | IMPLEMENTED | `kick_patches_never_glide` |
+| HOLD (stretch): note length sustains, note-off releases; held 8 s | IMPLEMENTED | `one_shot_ignores_note_length_and_hold_sustains_until_note_off`, `the_808_bass_holds_a_bassline_note_and_releases_on_note_off` |
+| Edge cases: retrigger mid-sweep, PITCH TIME 1 ms, decay 20 ms, C0/B8, velocity 0.25, 48 kHz, two kick slots + fine, kick + sub, LFO→amp, release 0, 100 note-ons, note-off during sweep | IMPLEMENTED | `edge_settings_retrigger_extremes_layers_lfo_release_zero_velocity`, `rolls_of_100_note_ons_survive_the_pool`, `one_shot_ignores_note_length_…` (note-off during sweep), `kick_tunes_…_48k` |
+
+NEEDS-MANUAL-CHECK (kick feel; numbered steps):
+- KICK-M1. Add a poly synth, pick **Factory · Kick 808**, and fill steps 1, 5, 9, 13 at 120 BPM. On monitors or headphones: a deep boom with a clear pitch and a short knock at the start, ringing for about a beat and a half. Each hit's tail is cut cleanly by the next (self-choke), with no click.
+- KICK-M2. Play the same pattern on laptop speakers. With Drive at 25 % the kick is audible; set Drive to 0 %: it nearly disappears; 60 %: clearly audible, more aggressive. This is the README's "why Drive exists".
+- KICK-M3. Pick **Kick Punch** and **Kick 909** in turn: Punch is short and tight (no long boom); 909 is brighter, with an audible click and grit. Click 0 % on either: the attack is smooth; 100 %: a sharp tick.
+- KICK-M4. In the editor set Osc 1 to Kick: Tune, Key track, Pitch start, Pitch time, Click and Drive appear on that slot only, and the Voice section shows Self-choke and Hold. Sweep Pitch time from 1 to 150 ms while the pattern plays: from a dull thump to a laser "pew"; no zipper noise when moving Drive during a hit.
+- KICK-M5. Put a bass line in F minor next to Kick 808 (Tune F1): kick and bass sound locked. Change Tune to F#1: the low end beats and muddies. Back to F1.
+- KICK-M6. Pick **808 Bass**, write a bass line with long and short notes in the piano roll: long notes hold the tone, short notes are short, each note starts with the little pitch drop. No glide between notes even with Mono + Glide set.
+- KICK-M7. Self-choke off on Kick 808, steps on every 8th: tails overlap into a rumble. Back on: clean.
+- KICK-M8. Open a project with a kick channel in a build from before this phase (for example `local.2`): the channel shows **missing** and plays Init; other channels are unaffected.

@@ -51,6 +51,11 @@ pub const FACTORY_SOURCES: &[(&str, &str)] = &[
     ("bass-guitar", include_str!("../../presets/factory/bass-guitar.json")),
     ("electric-guitar-palm", include_str!("../../presets/factory/electric-guitar-palm.json")),
     ("bass-guitar-mute", include_str!("../../presets/factory/bass-guitar-mute.json")),
+    // Kick phase: bass drums (`kick` slots), appended like the guitars.
+    ("kick-808", include_str!("../../presets/factory/kick-808.json")),
+    ("kick-punch", include_str!("../../presets/factory/kick-punch.json")),
+    ("kick-909", include_str!("../../presets/factory/kick-909.json")),
+    ("808-bass", include_str!("../../presets/factory/808-bass.json")),
 ];
 
 /// Parse preset sources; unreadable ones are skipped and described in the error list.
@@ -168,7 +173,7 @@ mod tests {
     #[test]
     fn factory_bank_has_every_preset_and_init_is_init() {
         let names: Vec<&str> = factory().iter().map(|p| p.name.as_str()).collect();
-        for want in ["Init", "Deep Bass", "Sub Bass", "Pluck", "Saw Lead", "Detuned Pad", "Soft Keys", "Brass Stab", "Electric Guitar", "Bass Guitar", "Electric Guitar (Palm)", "Bass Guitar (Mute)"] {
+        for want in ["Init", "Deep Bass", "Sub Bass", "Pluck", "Saw Lead", "Detuned Pad", "Soft Keys", "Brass Stab", "Electric Guitar", "Bass Guitar", "Electric Guitar (Palm)", "Bass Guitar (Mute)", "Kick 808", "Kick Punch", "Kick 909", "808 Bass"] {
             assert!(names.contains(&want), "{want} in {names:?}");
         }
         assert!(factory().iter().all(|p| p.factory && p.id.starts_with(FACTORY_PREFIX)));

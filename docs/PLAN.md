@@ -154,3 +154,17 @@ crates/core/tests/guitar.rs           tuning, decay, determinism, lifecycle, ser
 ```
 
 Milestones: G1 KS core · G2 integration (wave, registry visibility, voice, engine seed, editor) · G3 presets, README "Guitar sounds", gap rows.
+
+## Kick drums
+
+```
+crates/core/src/polysynth/kick.rs     KickOsc: phase-accumulated exponential sweep, seeded click, drive, DC blocker
+crates/core/src/polysynth/mod.rs      Wave::Kick, KickSpec per slot, kick_choke / kick_hold, When::Kick / AnyKick
+crates/core/src/polysynth/dsp.rs      Kick slots in the voice (TUNE on the detune ramp, drive ramps, one-shot amp)
+crates/core/src/compile.rs            ChannelRt.no_glide / self_choke from the patch
+crates/core/src/engine.rs             self-choke fade on note-on; porta off for kick patches
+crates/core/presets/factory/          kick-808, kick-punch, kick-909, 808-bass
+crates/core/tests/kick.rs             tuning, sweep shape, slope bound, drive, click, decay, choke, hold, determinism
+```
+
+Milestones: K1 kick core + headless tests · K2 integration (registry, choke, glide off, one-shot/hold, editor test, golden) · K3 presets, README "Kick drums", gap rows.

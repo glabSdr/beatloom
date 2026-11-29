@@ -585,3 +585,73 @@ fn the_same_kick_project_renders_bit_identical_wavs_and_hits_differ() {
     }
     assert_eq!(serde_json::from_str::<String>(&std::fs::read_to_string(&path).unwrap()).unwrap(), fp);
 }
+
+// ---------------------------------------------------------------------------------------------
+// K3 — the factory kicks.
+
+fn preset(id: &str) -> SynthPatch {
+    beatloom_core::polysynth::presets::find(&format!("factory:{id}"), &[]).unwrap_or_else(|| panic!("factory:{id}")).patch.clone()
+}
+
+#[test]
+fn kick_808_plays_f1_and_punch_c2_and_909_a1_within_10_cents() {
+    for (id, hz, decay) in [("kick-808", 43.6535, 1.5), ("kick-punch", 65.4064, 0.18), ("kick-909", 55.0, 0.35)] {
+        let p = preset(id);
+        // The post-sweep portion until the drum has decayed by ~40 dB.
+        let x = voice(&p, 60, 0.1 + decay * 0.66, SR);
+        let f = peak_freq(&x[SR as usize / 10..], hz, 60.0, SR);
+        assert!(cents(f, hz).abs() <= 10.0, "{id}: {f:.3} Hz ({:+.1} ct)", cents(f, hz));
+        eprintln!("{id}: {f:.3} Hz ({:+.2} ct)", cents(f, hz));
+    }
+    // Key track on: the root C4 plays F1, C#4 plays F#1.
+    let f = peak_freq(&voice(&preset("kick-808"), 61, 1.1, SR)[4410..], freq(30.0), 60.0, SR);
+    assert!(cents(f, freq(30.0)).abs() <= 10.0, "C#4 → F#1: {f:.2} Hz");
+}
+
+#[test]
+fn factory_kicks_match_their_recipes() {
+    let k = |id: &str| (preset(id).kick[0], preset(id).amp_env.decay, preset(id).kick_hold);
+    let r = |tune, start, time, click, drive| KickSpec { tune, key_track: true, pitch_start_oct: start, pitch_time_ms: time, click, drive };
+    assert_eq!(k("kick-808"), (r(29, 2.5, 60.0, 0.2, 0.25), 1.5, false));
+    assert_eq!(k("kick-punch"), (r(36, 3.0, 25.0, 0.35, 0.4), 0.18, false));
+    assert_eq!(k("kick-909"), (r(33, 2.0, 40.0, 0.6, 0.55), 0.35, false));
+    let bass = preset("808-bass");
+    assert!(bass.kick_hold && bass.amp_env.sustain > 0.5 && bass.self_choke());
+    // The 808 decays below −60 dBFS around its 1.5 s.
+    let x = voice(&preset("kick-808"), 60, 2.5, SR);
+    let win = SR as usize / 100;
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let t = (0..x.len() / win).rposition(|k| peak(&x[k * win..(k + 1) * win]) > 1e-3).map(|k| (k + 1) as f64 / 100.0).unwrap();
+    assert!((1.2..=1.8).contains(&t), "Kick 808 at −60 dBFS after {t:.2} s");
+}
+
+#[test]
+fn the_808_bass_holds_a_bassline_note_and_releases_on_note_off() {
+    let p = preset("808-bass");
+    let x = voice_full(&p, 60, 1.0, 2.0, Some(1.0), SR, 3);
+    let s = SR as usize;
+    let rms = |r: &[f32]| (r.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / r.len() as f64).sqrt();
+    assert!(rms(&x[s / 2..s]) > 0.25, "held");
+    assert!(x[(1.4 * SR as f64) as usize..].iter().all(|v| v.abs() < 1e-3), "released");
+    let f = peak_freq(&x[s / 4..s], freq(29.0), 60.0, SR);
+    assert!(cents(f, freq(29.0)).abs() <= 10.0, "808 Bass at {f:.2} Hz");
+}
+
+#[test]
+fn a_project_with_the_factory_kicks_renders_bit_identically() {
+    use beatloom_core::render::render_project;
+    let lib = SampleLibrary::default();
+    let mut p = Project::empty();
+    p.bpm = 128.0;
+    for (i, id) in ["kick-808", "kick-punch", "kick-909", "808-bass"].into_iter().enumerate() {
+        let pr = beatloom_core::polysynth::presets::find(&format!("factory:{id}"), &[]).unwrap().clone();
+        let ch = p.add_user_channel(|cid| Channel::poly_synth(cid, pr.name.clone(), pr.patch.clone(), Some(pr.id.clone())));
+        for k in 0..4u32 {
+            p.patterns[0].notes.push(Note { channel: ch, pitch: 60 + (k % 2) as u8 * 3, start: k * 24 + i as u32 * 6, length: 12, velocity: 0.8, ..Default::default() });
+        }
+    }
+    let a = render_project(&p, None, &lib, SR);
+    assert!(a.iter().any(|v| v.abs() > 0.1) && a.iter().all(|v| v.is_finite()));
+    assert!(render_project(&p, None, &lib, SR) == a);
+    assert!(render_project(&Project::from_json(&p.to_json()).unwrap(), None, &lib, SR) == a);
+}
