@@ -721,6 +721,13 @@ impl Engine {
                 }
             }
         }
+        // Kick self-choke: the channel's sounding voices fade out (KILL_FADE samples, well inside
+        // one block) as the new hit starts.
+        if ch.self_choke {
+            for v in self.voices.iter_mut().filter(|v| v.active && v.channel == channel && v.kill == 0) {
+                v.kill = KILL_FADE;
+            }
+        }
         // Mono legato: a held voice of this channel takes the new pitch (gliding from where it
         // is) without retriggering its envelopes.
         if ch.legato {
@@ -728,7 +735,7 @@ impl Engine {
                 v.active && v.kill == 0 && v.channel == channel && matches!(v.state.env.stage, crate::envelope::Stage::Attack | crate::envelope::Stage::Decay | crate::envelope::Stage::Sustain)
             });
             if let Some(i) = held {
-                let (porta, slide, transpose) = (ch.porta || self.porta_note, ch.slide_secs, ch.transpose);
+                let (porta, slide, transpose) = ((ch.porta || self.porta_note) && !ch.no_glide, ch.slide_secs, ch.transpose);
                 let sr = self.sr;
                 let v = &mut self.voices[i];
                 let from = v.pitch as f32 + v.glide;
@@ -788,7 +795,7 @@ impl Engine {
         };
         let (pan_l, pan_r) = crate::compile::pan_gains(1.0, if pan.is_finite() { pan } else { 0.0 });
         // Porta: start at the channel's previous pitch and glide over the slide time.
-        let (mono, porta, slide) = (ch.mono, ch.porta || self.porta_note, ch.slide_secs);
+        let (mono, porta, slide) = (ch.mono, (ch.porta || self.porta_note) && !ch.no_glide, ch.slide_secs);
         let last = self.last_pitch.get(channel as usize).copied().unwrap_or(-1);
         let glide = if porta && last >= 0 { last as f32 - pitch as f32 } else { 0.0 };
         let glide_step = if glide != 0.0 { glide / (slide.max(0.0) * self.sr).max(1.0) } else { 0.0 };

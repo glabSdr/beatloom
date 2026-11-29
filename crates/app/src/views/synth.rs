@@ -255,6 +255,24 @@ mod tests {
     }
 
     #[test]
+    fn choosing_kick_reveals_the_drum_controls_for_that_slot_and_the_drum_switches() {
+        let mut p = Project::empty();
+        let id = p.add_user_channel(|id| Channel::poly_synth(id, "P", SynthPatch::init(), None));
+        let shown = |p: &Project, s: Section| visible_params(s, p.channel(id).unwrap().synth_patch().unwrap()).filter(|x| x.key.contains("kick")).count();
+        assert_eq!((shown(&p, Section::Osc1), shown(&p, Section::Voice)), (0, 0));
+        set_param(&mut p, id, param("osc1.wave").unwrap(), 5.0); // Kick
+        assert_eq!((shown(&p, Section::Osc1), shown(&p, Section::Osc2), shown(&p, Section::Voice)), (6, 0, 2));
+        set_param(&mut p, id, param("osc1.kick.tune").unwrap(), 24.0); // C2
+        set_param(&mut p, id, param("voice.kick_hold").unwrap(), 1.0);
+        let patch = p.channel(id).unwrap().synth_patch().unwrap();
+        assert_eq!((patch.kick[0].tune, patch.kick_hold), (36, true));
+        // Back to Sine: the drum controls hide, the values stay.
+        set_param(&mut p, id, param("osc1.wave").unwrap(), 0.0);
+        assert_eq!((shown(&p, Section::Osc1), shown(&p, Section::Voice)), (0, 0));
+        assert_eq!(p.channel(id).unwrap().synth_patch().unwrap().kick[0].tune, 36);
+    }
+
+    #[test]
     fn a_slider_drag_on_a_patch_parameter_is_one_undo_step() {
         let mut p = Project::empty();
         let id = p.add_user_channel(|id| Channel::poly_synth(id, "P", SynthPatch::init(), None));

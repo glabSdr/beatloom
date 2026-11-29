@@ -116,8 +116,12 @@ impl KickOsc {
     #[inline]
     pub fn next(&mut self, f_end: f64, drive: f64, sr: f64) -> f64 {
         let nyq = 0.45 * sr;
+        if f_end >= nyq {
+            // Muted (the fundamental would alias): silent, click and DC blocker included.
+            return 0.0;
+        }
         let f = self.freq(f_end).min(nyq);
-        let mut x = if f_end < nyq { super::dsp::sin_tau(self.phase) } else { 0.0 };
+        let mut x = super::dsp::sin_tau(self.phase);
         self.phase += f / sr;
         self.phase -= self.phase.floor();
         self.sweep *= self.sweep_mul;

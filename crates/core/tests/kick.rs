@@ -295,3 +295,293 @@ fn a_4s_decay_at_e1_has_no_dc_drift_and_no_nan() {
         eprintln!("E1, 4 s, drive {drive}: mean {mean:e}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// K2 — engine: self-choke, no glide, one-shot vs HOLD, rolls, edge cases, registry.
+
+use beatloom_core::compile::{compile, PlayMode};
+use beatloom_core::engine::Engine;
+use beatloom_core::model::{Channel, Note, Project};
+use beatloom_core::polysynth::{visible_params, LfoSpec, LfoTarget, Section};
+use beatloom_core::SampleLibrary;
+
+fn engine_with(patch: SynthPatch) -> Engine {
+    let mut p = Project::empty();
+    p.master_volume = 1.0;
+    p.add_user_channel(|id| Channel::poly_synth(id, "Kick", patch, None));
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
+    e.play();
+    e
+}
+
+fn run(e: &mut Engine, frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; frames * 2];
+    for c in out.chunks_mut(512 * 2) {
+        e.render(c, 2);
+    }
+    out.iter().step_by(2).copied().collect()
+}
+
+/// A long-ringing drum, so a choke is visible.
+fn ringing(choke: bool) -> SynthPatch {
+    let mut p = kick_patch(KickSpec::default(), 3.0);
+    p.kick_choke = choke;
+    p
+}
+
+#[test]
+fn self_choke_on_ramps_the_ringing_voice_out_within_one_block() {
+    let second = |first: bool, choke: bool| {
+        let mut e = engine_with(ringing(choke));
+        if first {
+            e.trigger(0, 60, 1.0, -1);
+        }
+        run(&mut e, 512 * 20);
+        e.trigger(0, 62, 1.0, -1);
+        let x = run(&mut e, 512 * 4);
+        (x, e.voice_pitches(0))
+    };
+    let (alone, _) = second(false, true);
+    let (choked, pitches) = second(true, true);
+    assert_eq!(pitches, vec![62], "the first hit is gone");
+    // The old voice fades over 64 samples; from then on only the new hit sounds.
+    assert_eq!(choked[64..], alone[64..], "choked within 64 samples (one block is 512)");
+    assert_ne!(choked[..64], alone[..64], "a ramp, not a cut");
+    assert!(max_step(&choked[..64]) <= max_step(&alone[..64]) + 0.1, "no click from the ramp");
+    // SELF-CHOKE off: polyphonic tails.
+    let (tails, pitches) = second(true, false);
+    assert_eq!(pitches.len(), 2);
+    assert_ne!(tails[64..], alone[64..]);
+}
+
+#[test]
+fn kick_patches_never_glide() {
+    let render = |glide_ms: f32| {
+        let mut p = kick_patch(KickSpec::default(), 0.5);
+        p.mono = true;
+        p.legato = true;
+        p.glide_ms = glide_ms;
+        let mut e = engine_with(p);
+        e.trigger(0, 60, 1.0, -1);
+        let a = run(&mut e, 4096);
+        e.trigger(0, 67, 1.0, -1);
+        (a, run(&mut e, SR as usize / 2))
+    };
+    assert_eq!(render(300.0), render(0.0), "glide time has no effect on a kick patch");
+}
+
+#[test]
+fn one_shot_ignores_note_length_and_hold_sustains_until_note_off() {
+    let p = kick_patch(KickSpec::default(), 0.4);
+    // One-shot: a 50 ms note and an endless one render the same full decay.
+    let short = voice_full(&p, 60, 1.0, 1.0, Some(0.05), SR, 5);
+    assert_eq!(short, voice_full(&p, 60, 1.0, 1.0, None, SR, 5));
+    // Even with sustain up, a one-shot decays to silence.
+    let mut q = p.clone();
+    q.amp_env.sustain = 0.7;
+    assert!(voice_full(&q, 60, 1.0, 2.0, None, SR, 5)[(1.5 * SR as f64) as usize..].iter().all(|v| v.abs() < 1e-4));
+    // HOLD: the tone sustains while held (8 s), stays tuned and centred, and note-off releases.
+    q.kick_hold = true;
+    q.amp_env.release = 0.15;
+    let x = voice_full(&q, 60, 1.0, 9.0, Some(8.0), SR, 5);
+    let s = SR as usize;
+    let rms = |r: &[f32]| (r.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / r.len() as f64).sqrt();
+    let (early, late) = (rms(&x[s..2 * s]), rms(&x[7 * s..8 * s]));
+    assert!(early > 0.3 && (late / early - 1.0).abs() < 0.01, "held tone {early:.3} → {late:.3}");
+    let f = peak_freq(&x[6 * s..8 * s], freq(29.0), 60.0, SR);
+    assert!(cents(f, freq(29.0)).abs() <= 10.0, "held tone at {f:.2} Hz");
+    // DC of the held part: a Hann-weighted mean (a plain mean of a sustained 44 Hz tone keeps a
+    // partial-cycle residue of ~A/(2π·f·T) ≈ 3e-4 that is not DC).
+    let w = hann(&x[s..8 * s]);
+    let mean = w.iter().sum::<f64>() / w.len() as f64;
+    assert!(mean.abs() < 1e-4, "held tone mean {mean:e}");
+    assert!(x[(8.4 * SR as f64) as usize..].iter().all(|v| v.abs() < 1e-3), "note-off releases");
+    // Note-off during the sweep (HOLD): the release takes over from wherever the level is.
+    let y = voice_full(&q, 60, 1.0, 1.0, Some(0.01), SR, 5);
+    assert!(y.iter().all(|v| v.is_finite()) && y[(0.5 * SR as f64) as usize..].iter().all(|v| v.abs() < 1e-3));
+}
+
+#[test]
+fn rolls_of_100_note_ons_survive_the_pool() {
+    for choke in [true, false] {
+        let mut e = engine_with(ringing(choke));
+        for k in 0..100 {
+            e.trigger(0, 55 + (k % 12) as u8, 1.0, -1);
+            let x = run(&mut e, 64);
+            assert!(x.iter().all(|v| v.is_finite() && v.abs() < 8.0));
+        }
+        let n = e.voice_pitches(0).len();
+        assert!(if choke { n == 1 } else { n <= 8 }, "choke {choke}: {n} voices");
+        assert!(run(&mut e, 4410).iter().all(|v| v.is_finite()));
+    }
+}
+
+#[test]
+fn edge_settings_retrigger_extremes_layers_lfo_release_zero_velocity() {
+    let ok = |x: &[f32], what: &str| assert!(x.iter().all(|v| v.is_finite() && v.abs() < 4.0), "{what}");
+    // PITCH TIME 1 ms, decay 20 ms, TUNE at C0 and B8, release 0 (clamped to 1 ms).
+    for tune in [12u8, 119] {
+        let mut p = kick_patch(KickSpec { tune, pitch_time_ms: 1.0, pitch_start_oct: 4.0, click: 1.0, drive: 1.0, ..KickSpec::default() }, 0.02);
+        p.amp_env.release = 0.0;
+        let p = p.sanitized();
+        let x = voice(&p, 60, 0.5, SR);
+        ok(&x, "extreme tune");
+        assert!(x[(0.1 * SR as f64) as usize..].iter().all(|v| v.abs() < 1e-4), "decay 20 ms is over by 100 ms, tune {tune}");
+    }
+    // B8 is reachable; above 0.45·sr (B8 + 2 oct) the slot mutes instead of aliasing.
+    let mut hi = kick_patch(KickSpec { tune: 119, click: 0.0, ..KickSpec::default() }, 0.3);
+    hi.osc[0].octave = 2;
+    assert!(voice(&hi, 60, 0.2, SR).iter().all(|v| *v == 0.0));
+    // Velocity 0.25 scales the hit (velocity sensitivity 1).
+    let p = kick_patch(KickSpec::default(), 0.3);
+    let full = voice_full(&p, 60, 1.0, 0.3, None, SR, 9);
+    let soft = voice_full(&p, 60, 0.25, 0.3, None, SR, 9);
+    for (a, b) in full.iter().zip(&soft).step_by(97) {
+        assert!((a * 0.25 - b).abs() < 1e-6);
+    }
+    // Two kick slots layered (detuned by fine) plus a sub sine; LFO on the amp.
+    let mut l = kick_patch(KickSpec::default(), 0.8);
+    l.osc[1] = OscSpec { wave: Wave::Kick, octave: 0, semitone: 0, fine: 7.0, level: 0.6 };
+    l.kick[1] = KickSpec { pitch_time_ms: 25.0, click: 0.5, ..KickSpec::default() };
+    l.osc[2] = OscSpec { wave: Wave::Sine, octave: -1, semitone: 5, fine: 0.0, level: 0.3 };
+    l.lfo = LfoSpec { wave: Wave::Triangle, rate_hz: 8.0, depth: 0.5, target: LfoTarget::Amp };
+    let x = voice(&l, 60, 1.0, SR);
+    ok(&x, "layered");
+    assert!(x.iter().any(|v| v.abs() > 0.5));
+    assert!(x[(0.95 * SR as f64) as usize..].iter().all(|v| v.abs() < 1e-3), "the one-shot ends the sub too");
+    // Retrigger mid-sweep (5 ms in), choke on: no blow-up, the new hit starts from the top.
+    let mut e = engine_with(kick_patch(KickSpec::default(), 0.5));
+    e.trigger(0, 60, 1.0, -1);
+    run(&mut e, 220);
+    e.trigger(0, 60, 1.0, -1);
+    ok(&run(&mut e, SR as usize / 2), "retrigger");
+    // 48 kHz project rate.
+    let x = voice(&kick_patch(KickSpec::default(), 0.5), 60, 0.6, 48_000);
+    ok(&x, "48 kHz");
+}
+
+#[test]
+fn kick_controls_show_only_for_kick_slots() {
+    let mut p = SynthPatch::init();
+    let keys = |p: &SynthPatch, s: Section| visible_params(s, p).map(|x| x.key).collect::<Vec<_>>();
+    assert!(!keys(&p, Section::Osc1).iter().any(|k| k.contains("kick")));
+    assert!(!keys(&p, Section::Voice).iter().any(|k| k.contains("kick")), "no drum switches without a kick");
+    p.osc[2].wave = Wave::Kick;
+    assert_eq!(keys(&p, Section::Osc3).iter().filter(|k| k.contains(".kick.")).count(), 6);
+    assert!(!keys(&p, Section::Osc1).iter().chain(&keys(&p, Section::Osc2)).any(|k| k.contains("kick")), "only the kick slot");
+    assert_eq!(keys(&p, Section::Voice).iter().filter(|k| k.contains("kick")).count(), 2, "self-choke + hold");
+    // TUNE is a note list C0..B8; the wave list offers Kick for oscillators, never for the LFO.
+    let labels = |k: &str| match beatloom_core::polysynth::param(k).unwrap().spec.kind {
+        beatloom_core::fx::ParamKind::Choice(l) => l.to_vec(),
+        _ => vec![],
+    };
+    let tune = labels("osc3.kick.tune");
+    assert_eq!((tune.len(), tune[0], tune[17], *tune.last().unwrap()), (108, "C0", "F1", "B8"));
+    assert!(labels("osc1.wave").contains(&"Kick") && !labels("lfo.wave").contains(&"Kick"));
+}
+
+#[test]
+fn sixteen_kick_voices_render_60s_under_4x_realtime() {
+    let mut p = ringing(false);
+    p.polyphony = 16;
+    p.amp_env.decay = 10.0;
+    p.kick_hold = true;
+    p.amp_env.sustain = 0.5;
+    let mut e = engine_with(p);
+    for k in 0..16 {
+        e.trigger(0, 48 + k as u8, 0.8, -1);
+    }
+    let t = std::time::Instant::now();
+    let mut buf = vec![0.0f32; 1024];
+    for _ in 0..(60 * SR as usize / 512) {
+        e.render(&mut buf, 2);
+    }
+    let el = t.elapsed().as_secs_f64();
+    assert_eq!(e.voice_pitches(0).len(), 16);
+    assert!(el < 15.0, "60 s took {el:.2} s (must be under 15 s = 4× realtime)");
+    eprintln!("60 s of 16 kick voices: {el:.2} s");
+}
+
+#[test]
+fn a_kick_slot_round_trips_exactly_and_old_patches_save_unchanged() {
+    let mut p = kick_patch(KickSpec { tune: 31, key_track: false, pitch_start_oct: 3.25, pitch_time_ms: 42.5, click: 0.333, drive: 0.777 }, 0.9);
+    p.kick_choke = false;
+    p.kick_hold = true;
+    let s = serde_json::to_string(&beatloom_core::polysynth::PatchField::new(p.clone())).unwrap();
+    assert_eq!(serde_json::from_str::<beatloom_core::polysynth::PatchField>(&s).unwrap().patch, Some(p));
+    assert!(s.contains("\"wave\":\"kick\"") && s.contains("\"kick_hold\":true") && s.contains("\"kick_choke\":false"));
+    // Patches without a kick write none of the new fields: byte-identical to before.
+    let init = serde_json::to_string(&SynthPatch::init()).unwrap();
+    assert!(!init.contains("kick"), "{init}");
+    // An app from before this phase has no "kick" wave: its strict wave enum rejects the patch,
+    // which its PatchField keeps verbatim and plays as INIT (the unknown-value policy).
+    #[derive(serde::Deserialize, Debug)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OldWave {
+        Sine,
+        Triangle,
+        Saw,
+        Square,
+        Pluck,
+    }
+    assert!(serde_json::from_str::<OldWave>("\"kick\"").is_err());
+}
+
+#[test]
+fn projects_from_before_this_phase_never_select_kick() {
+    // The legacy, poly-synth and guitar goldens are checked in polysynth.rs and guitar.rs (all
+    // recorded before this phase and unchanged). Here: a pre-phase project loads with no kick
+    // anywhere, default drum fields, and its voices are not one-shots and never choke.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let old = Project::from_json(&std::fs::read_to_string(dir.join("pre_mixer_project.json")).unwrap()).unwrap();
+    for p in old.channels.iter().filter_map(|c| c.synth_patch()) {
+        assert!(!p.has_kick() && !p.one_shot() && !p.self_choke());
+        assert_eq!(p.kick, [KickSpec::default(); 3]);
+    }
+    for pr in beatloom_core::polysynth::presets::factory().iter().take(12) {
+        assert!(!pr.patch.has_kick(), "{} never selects kick", pr.name);
+    }
+}
+
+fn kick_project() -> Project {
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    let ch = p.add_user_channel(|id| Channel::poly_synth(id, "Kick", kick_patch(KickSpec { click: 0.5, drive: 0.4, ..KickSpec::default() }, 0.4), None));
+    for k in 0..8u32 {
+        // The same pitch on every beat: every hit must still get a fresh click.
+        p.patterns[0].notes.push(Note { channel: ch, pitch: 60, start: k * 24, length: 6, velocity: 0.9, ..Default::default() });
+    }
+    p
+}
+
+fn fingerprint(audio: &[f32]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in audio {
+        for b in v.to_bits().to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    format!("{h:016x}:{}", audio.len())
+}
+
+#[test]
+fn the_same_kick_project_renders_bit_identical_wavs_and_hits_differ() {
+    use beatloom_core::render::{render_project, wav_bytes, BitDepth};
+    let lib = SampleLibrary::default();
+    let p = kick_project();
+    let a = render_project(&p, None, &lib, SR);
+    assert!(wav_bytes(&a, SR, BitDepth::TwentyFour) == wav_bytes(&render_project(&p, None, &lib, SR), SR, BitDepth::TwentyFour));
+    assert!(render_project(&Project::from_json(&p.to_json()).unwrap(), None, &lib, SR) == a, "save / load keeps the render");
+    // The same note at two times: the clicks differ (stereo frames, first 2 ms of beats 1 and 2).
+    let beat = (SR as f64 * 0.5) as usize * 2;
+    assert!(a[..176].iter().any(|v| v.abs() > 0.05));
+    assert_ne!(a[..176], a[beat..beat + 176], "a fresh click per hit");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/kick_bit_identity.json");
+    let fp = fingerprint(&a);
+    if std::env::var_os("BEATLOOM_BLESS_BITS").is_some() || !path.exists() {
+        std::fs::write(&path, format!("\"{fp}\"\n")).unwrap();
+    }
+    assert_eq!(serde_json::from_str::<String>(&std::fs::read_to_string(&path).unwrap()).unwrap(), fp);
+}

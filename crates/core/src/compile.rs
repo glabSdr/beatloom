@@ -74,6 +74,11 @@ pub struct ChannelRt {
     /// Mono legato (poly-synth): a note while another is held glides / re-pitches that voice
     /// instead of starting a new one.
     pub legato: bool,
+    /// Kick patch (poly-synth with a `Kick` slot): never glides — porta and per-note porta are
+    /// ignored (a pitch sweep plus glide is mud).
+    pub no_glide: bool,
+    /// Kick patch with SELF-CHOKE on: a new note fades this channel's sounding voices out.
+    pub self_choke: bool,
     /// Project channel id: the engine carries smoothing state across recompiles by id.
     pub id: crate::model::ChannelId,
     /// Smoothed left/right gains actually applied (heading for `gain_l` / `gain_r`). A fresh
@@ -208,6 +213,9 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                 Some(p) => (p.voices(), p.mono, c.porta || (p.mono && p.glide_ms > 0.0), if p.mono && p.glide_ms > 0.0 { p.glide_ms / 1000.0 } else { c.slide_time }, p.mono && p.legato),
                 None => (c.polyphony.max(1), c.mono, c.porta, c.slide_time, false),
             };
+            let no_glide = poly.as_ref().is_some_and(|p| p.has_kick());
+            let porta = porta && !no_glide;
+            let self_choke = poly.as_ref().is_some_and(|p| p.self_choke());
             ChannelRt {
                 instrument,
                 gain_l,
@@ -220,6 +228,8 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                 porta,
                 slide_secs,
                 legato,
+                no_glide,
+                self_choke,
                 filter: c.filter,
                 lfo: c.lfo,
                 bend: 0.0,

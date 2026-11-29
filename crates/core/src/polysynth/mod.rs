@@ -308,7 +308,12 @@ impl SynthPatch {
     pub fn sanitize(&mut self) {
         for p in registry() {
             let v = (p.get)(self);
-            (p.set)(self, p.clamp(v));
+            let c = p.clamp(v);
+            // Drum fields are written only when they change, so in-range values survive a load
+            // bit-exactly (their percent accessors would otherwise round them by an ulp).
+            if !matches!(p.when, When::Kick(_)) || c != v {
+                (p.set)(self, c);
+            }
         }
     }
 
