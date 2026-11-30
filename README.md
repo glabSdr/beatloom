@@ -38,7 +38,7 @@ Linux packages pull in WebKitGTK through the package manager: `sudo apt install 
 
 Releases are built by CI from `v*` tags; see `docs/release.md`.
 
-For hand-testing on other machines, `scripts/dev/build-local.sh` builds a Linux tar.gz and a Windows zip (cross-compiled with cargo-xwin) into `dist/`. Each build is named `<version>-local.N` and comes with `SHA256SUMS` and a test checklist. These are never releases.
+For hand-testing on other machines, `scripts/dev/build-local.sh` builds test archives for Linux x86-64 and ARM64 (the ARM64 one in an emulated container), Windows x64 and ARM64 (cross-compiled with cargo-xwin) and, given a macOS SDK, a universal macOS app into `dist/`; without the SDK, `scripts/dev/build-macos.sh` makes the macOS one on a Mac. Each build is named `<version>-local.N` and comes with `SHA256SUMS` and a test checklist. These are never releases.
 
 ## Build & run
 

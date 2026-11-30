@@ -134,7 +134,12 @@ S3 patch model, presets, project integration, legacy golden · S4 editor · S5 d
 ## Local test builds
 
 ```
-scripts/dev/build-local.sh       Linux x86-64 tar.gz + Windows x64 zip (cargo-xwin cross) → dist/, -local.N
+scripts/dev/build-local.sh       all platforms → dist/, -local.N: Linux x86-64 (native), Linux ARM64 (container),
+                                 Windows x64 + ARM64 (cargo-xwin), macOS universal (zigbuild, needs SDKROOT)
+scripts/dev/build-linux-arm64.sh Linux ARM64 inside an emulated arm64 Ubuntu container (docker + qemu binfmt)
+scripts/dev/macos-app.sh         lipo + Info.plist + ad-hoc sign (ldid on Linux, codesign on a Mac) → Beatloom.app
+scripts/dev/ldid.Dockerfile      ldid from pinned upstream source, run in a container
+scripts/dev/build-macos.sh       fallback: the macOS universal tar.gz built on a Mac
 scripts/dev/build-windows.ps1    fallback: build the Windows zip on the Windows machine itself
 scripts/dev/README-TEST.txt      template shipped inside each archive
 scripts/dev/TEST-CHECKLIST.md    template for dist/TEST-CHECKLIST.md (manual protocol, per platform)

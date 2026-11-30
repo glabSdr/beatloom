@@ -42,6 +42,14 @@ counting `#[global_allocator]` from `std` only.
 
 The PowerShell fallback needs rustup and the Visual Studio Build Tools on the Windows machine.
 
+**Local test builds, all platforms (2026-11-30): no new dependencies.** More build-machine tooling only; nothing the app links or ships:
+- the rustup targets `aarch64-pc-windows-msvc`, and for the macOS cross path `x86_64-apple-darwin` and `aarch64-apple-darwin` (added by the script);
+- docker, with a qemu-aarch64 binfmt handler (`tonistiigi/binfmt:qemu-v9.2.2 --install arm64`), for the Linux ARM64 container; inside it, Ubuntu 24.04's GTK/WebKitGTK/ALSA/libxdo/libssl dev packages and rustup;
+- zig 0.14.1 (official tarball from ziglang.org, sha256-checked against its `index.json`, in `~/.local/opt`) and `cargo-zigbuild` (`cargo install cargo-zigbuild --locked`);
+- `llvm-lipo`, `llvm-otool` and `llvm-objdump` (LLVM 18, already installed);
+- ldid, built from ProcursusTeam/ldid at a pinned commit into the local image `beatloom-ldid:procursus8` (`scripts/dev/ldid.Dockerfile`; not packaged by Debian or Ubuntu);
+- for the macOS cross path only, Apple's macOS SDK via `SDKROOT` (not downloaded, see decisions). On a Mac, `build-macos.sh` needs the Xcode Command Line Tools and rustup.
+
 **Guitar: no new dependencies.** The Karplus–Strong string (delay line, one-pole filters, comb, DC blocker, xorshift, splitmix seed) and the test helpers (Goertzel peak search, Hann window) are hand-written.
 
 **Kick: no new dependencies.** The swept-sine integrator, exponential sweep multiplier, one-pole click filter, tanh shaper, DC blocker and xorshift are hand-written; the tests reuse the hand-written Goertzel and Hann helpers.
