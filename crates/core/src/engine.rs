@@ -61,6 +61,9 @@ pub enum Command {
     SetMetronome(bool),
     /// Preview a channel note for `gate_secs` seconds (piano-roll keys, step clicks).
     NoteOn { channel: u16, pitch: u8, velocity: f32, gate_secs: f32 },
+    /// Fretboard audition: a channel note on playlist `track` (its FX chain; `compile::NO_TRACK`
+    /// = master only), starting `delay_secs` from now (sample-accurate strum stagger).
+    PlayNote { channel: u16, pitch: u8, velocity: f32, gate_secs: f32, delay_secs: f32, track: u16 },
     /// Browser audition (None stops the preview).
     Audition(Option<Arc<SampleData>>),
     AllNotesOff,
@@ -103,6 +106,10 @@ pub struct Shared {
     pub meter_peaks: Box<[AtomicU32]>,
     /// Clip latches: set by the audio thread when a strip reaches |x| ≥ 1.0, cleared only by the UI.
     pub meter_clips: Box<[AtomicBool]>,
+    /// Sounding-note snapshot of one watched channel (the fretboard's target): rack index
+    /// (`u32::MAX` = none) and a 128-bit pitch mask published once per block.
+    pub watch_channel: AtomicU32,
+    watch_notes: [AtomicU64; 2],
 }
 
 impl Default for Shared {
@@ -117,11 +124,23 @@ impl Default for Shared {
             fx_meters: (0..METER_BUSES * crate::fx::MAX_SLOTS).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
             meter_peaks: (0..METER_SLOTS).map(|_| AtomicU32::new(0)).collect(),
             meter_clips: (0..METER_SLOTS).map(|_| AtomicBool::new(false)).collect(),
+            watch_channel: AtomicU32::new(u32::MAX),
+            watch_notes: [AtomicU64::new(0), AtomicU64::new(0)],
         }
     }
 }
 
 impl Shared {
+    /// Watch the sounding notes of the channel at rack index `channel` (`None` = stop).
+    pub fn set_watch(&self, channel: Option<u16>) {
+        self.watch_channel.store(channel.map_or(u32::MAX, u32::from), Ordering::Relaxed);
+    }
+
+    /// Pitches the watched channel was sounding at the end of the last block (bit p = MIDI p).
+    pub fn sounding(&self) -> u128 {
+        (self.watch_notes[0].load(Ordering::Relaxed) as u128) | ((self.watch_notes[1].load(Ordering::Relaxed) as u128) << 64)
+    }
+
     /// Meter value of effect `slot` on `bus` (`MAX_TRACKS` = master).
     pub fn fx_meter(&self, bus: usize, slot: usize) -> f32 {
         self.fx_meters.get(bus * crate::fx::MAX_SLOTS + slot).map_or(0.0, |a| f32::from_bits(a.load(Ordering::Relaxed)))
@@ -218,6 +237,19 @@ struct Voice {
     state: VoiceState,
 }
 
+/// Strum notes waiting for their start (fixed capacity: a strum is at most a few strings).
+const MAX_PENDING: usize = 32;
+
+#[derive(Default, Clone, Copy)]
+struct PendingNote {
+    frames: u32,
+    channel: u16,
+    pitch: u8,
+    velocity: f32,
+    gate: i64,
+    track: u16,
+}
+
 #[derive(Default)]
 struct Preview {
     sampler: Option<Sampler>,
@@ -272,6 +304,9 @@ pub struct Engine {
     buses: [[f32; 2]; BUSES],
     /// Track of the event being fired (voices inherit it).
     event_track: u16,
+    /// Delayed fretboard notes (strum stagger).
+    pending: [PendingNote; MAX_PENDING],
+    n_pending: usize,
     /// Edit cursor (ticks): where Play starts and Stop returns.
     edit_cursor: Option<f64>,
     /// Smoothed track-fader (left, right) and master gains; ramp length in frames.
@@ -344,6 +379,8 @@ impl Engine {
             monitor: None,
             buses: [[0.0; 2]; BUSES],
             event_track: crate::compile::NO_TRACK,
+            pending: [PendingNote::default(); MAX_PENDING],
+            n_pending: 0,
             edit_cursor: None,
             track_ramp: [[Ramp::at(1.0); 2]; MAX_TRACKS],
             master_ramp: Ramp::at(1.0),
@@ -671,10 +708,22 @@ impl Engine {
                 let gate = (gate_secs.max(0.0) * self.sr) as i64;
                 self.trigger(channel, pitch, velocity, if gate_secs > 0.0 { gate } else { -1 });
             }
+            Command::PlayNote { channel, pitch, velocity, gate_secs, delay_secs, track } => {
+                let gate = if gate_secs > 0.0 { (gate_secs * self.sr) as i64 } else { -1 };
+                let frames = if delay_secs.is_finite() { (delay_secs.clamp(0.0, 1.0) * self.sr) as u32 } else { 0 };
+                let n = PendingNote { frames, channel, pitch, velocity, gate, track };
+                if frames == 0 || self.n_pending == MAX_PENDING {
+                    self.play_pending(n);
+                } else {
+                    self.pending[self.n_pending] = n;
+                    self.n_pending += 1;
+                }
+            }
             Command::Audition(s) => self.audition(s),
             Command::AllNotesOff => {
                 self.release_all(true);
                 self.preview.active = false;
+                self.n_pending = 0;
             }
             Command::Record { count_in_bars } => self.record(count_in_bars),
             Command::SetCursor(t) => self.set_cursor(t),
@@ -682,6 +731,28 @@ impl Engine {
                 if let Some((old, _)) = std::mem::replace(&mut self.monitor, m) {
                     self.dispose(Garbage::Monitor(old));
                 }
+            }
+        }
+    }
+
+    fn play_pending(&mut self, n: PendingNote) {
+        self.event_track = n.track;
+        self.trigger(n.channel, n.pitch, n.velocity, n.gate);
+        self.event_track = crate::compile::NO_TRACK;
+    }
+
+    /// Start the delayed notes that are due (in arrival order).
+    fn tick_pending(&mut self) {
+        let mut i = 0;
+        while i < self.n_pending {
+            if self.pending[i].frames == 0 {
+                let n = self.pending[i];
+                self.pending.copy_within(i + 1..self.n_pending, i);
+                self.n_pending -= 1;
+                self.play_pending(n);
+            } else {
+                self.pending[i].frames -= 1;
+                i += 1;
             }
         }
     }
@@ -873,9 +944,23 @@ impl Engine {
         }
         self.publish_meters();
         self.publish_mixer_meters();
+        self.publish_watch();
         self.shared.set_playhead(self.tick);
         self.shared.playing.store(self.playing, Ordering::Relaxed);
         self.shared.active_voices.store(self.active_voices(), Ordering::Relaxed);
+    }
+
+    /// Publish the watched channel's sounding pitches (fretboard highlight) once per block.
+    fn publish_watch(&self) {
+        let w = self.shared.watch_channel.load(Ordering::Relaxed);
+        let mut mask = 0u128;
+        if w != u32::MAX {
+            for v in self.voices.iter().filter(|v| v.active && v.kill == 0 && v.channel as u32 == w) {
+                mask |= 1u128 << (v.pitch & 127);
+            }
+        }
+        self.shared.watch_notes[0].store(mask as u64, Ordering::Relaxed);
+        self.shared.watch_notes[1].store((mask >> 64) as u64, Ordering::Relaxed);
     }
 
     /// Publish effect meters (gain reduction …) once per block.
@@ -946,6 +1031,9 @@ impl Engine {
     #[inline]
     fn next_frame(&mut self, tpsample: f64) -> [f32; 2] {
         self.clock = self.clock.wrapping_add(1);
+        if self.n_pending > 0 {
+            self.tick_pending();
+        }
         if self.countin_left > 0 {
             // Count-in: metronome only, the song waits at the playhead.
             let per_beat = (PPQ as f64 * samples_per_tick(self.song.bpm, self.sr as f64)).max(1.0);

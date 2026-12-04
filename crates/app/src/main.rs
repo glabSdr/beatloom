@@ -180,6 +180,7 @@ fn App() -> Element {
                 }
                 views::channel_settings::ChannelSettings {}
             }
+            if ui.read().fretboard_open { views::fretboard::Fretboard {} }
             if ui.read().mixer_open { views::mixer::Mixer {} }
             views::statusbar::StatusBar {}
             DragGhost {}

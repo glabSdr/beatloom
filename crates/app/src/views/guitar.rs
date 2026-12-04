@@ -59,7 +59,7 @@ pub fn StringControls(channel: ChannelId) -> Element {
         return rsx! {};
     };
     rsx! {
-        div { class: "grid gap-1", style: "grid-template-columns: 5.5rem 1fr 3.5rem; align-items: center;",
+        div { class: "grid gap-1", style: "grid-template-columns: 4.5rem minmax(0, 1fr) 3rem; align-items: center;",
             for (idx, param) in registry().enumerate() {
                 {
                     let v = (param.get)(&patch);

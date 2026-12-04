@@ -65,6 +65,10 @@ pub fn dispatch(s: Studio, a: Action) -> bool {
             let open = ui.peek().mixer_open;
             ui.write().mixer_open = !open;
         }
+        Action::ToggleFretboard => {
+            let open = ui.peek().fretboard_open;
+            ui.write().fretboard_open = !open;
+        }
         Action::ZoomIn | Action::ZoomOut | Action::ZoomReset | Action::ZoomFit | Action::Home | Action::End | Action::PageBack | Action::PageForward => {
             return nav_key(s, a);
         }

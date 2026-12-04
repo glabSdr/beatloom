@@ -10,6 +10,7 @@ pub mod compile;
 pub mod cursor;
 pub mod engine;
 pub mod envelope;
+pub mod fretboard;
 pub mod fx;
 pub mod instrument;
 pub mod items;

@@ -38,6 +38,7 @@ pub enum KeyName {
     ArrowRight,
     F1,
     F9,
+    F10,
     Other,
 }
 
@@ -72,6 +73,8 @@ pub enum Action {
     Help,
     /// Show / hide the mixer panel (F9, FL Studio convention).
     ToggleMixer,
+    /// Show / hide the fretboard panel (F10; no other F10 binding, no native menu to steal it).
+    ToggleFretboard,
     // Editor scope (playlist, piano roll)
     Copy,
     Cut,
@@ -116,6 +119,7 @@ pub fn route(editor: Editor, focus: Focus, k: &KeyPress) -> Option<Action> {
         KeyName::Escape => Some(Escape),
         KeyName::F1 => Some(Help),
         KeyName::F9 => Some(ToggleMixer),
+        KeyName::F10 => Some(ToggleFretboard),
         _ if c && k.ch("s") => Some(if s { SaveAs } else { Save }),
         _ if c && k.ch("z") => Some(if s { Redo } else { Undo }),
         _ if c && k.ch("y") => Some(Redo),
@@ -185,6 +189,7 @@ pub fn key_press(e: &dioxus::prelude::KeyboardEvent) -> KeyPress {
         Key::ArrowRight => KeyName::ArrowRight,
         Key::F1 => KeyName::F1,
         Key::F9 => KeyName::F9,
+        Key::F10 => KeyName::F10,
         _ => KeyName::Other,
     };
     KeyPress { key, ctrl: m.ctrl() || m.meta(), shift: m.shift(), alt: m.alt() }
@@ -208,6 +213,7 @@ mod tests {
             "Left" => KeyName::ArrowLeft,
             "Right" => KeyName::ArrowRight,
             "F9" => KeyName::F9,
+            "F10" => KeyName::F10,
             c => KeyName::Char(c.to_string()),
         };
         KeyPress { key, ctrl, shift, alt: false }
@@ -273,6 +279,10 @@ mod tests {
             (Playlist, "F9", false, false, Some(ToggleMixer)),
             (PianoRoll, "F9", false, false, Some(ToggleMixer)),
             (Rack, "Right", false, false, None),
+            // F10 toggles the fretboard from every editor.
+            (Rack, "F10", false, false, Some(ToggleFretboard)),
+            (Playlist, "F10", false, false, Some(ToggleFretboard)),
+            (PianoRoll, "F10", false, false, Some(ToggleFretboard)),
         ];
         for (ed, key, ctrl, shift, want) in rows {
             assert_eq!(route(*ed, o, &k(key, *ctrl, *shift)), *want, "{ed:?} {key} ctrl={ctrl} shift={shift}");

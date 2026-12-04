@@ -433,3 +433,157 @@ fn sixteen_voices_for_sixty_seconds_render_faster_than_4x_realtime() {
     eprintln!("16 string-model voices × 60 s: {secs:.2} s ({:.1}× realtime)", 60.0 / secs);
     assert!(secs < 15.0, "{secs:.2} s ≥ 15 s (4× realtime)");
 }
+
+// ---------------------------------------------------------------------------------------------
+// GS3 — the fretboard driving the channel: pitch per position, strum, flood, routing, highlight.
+
+use beatloom_core::engine::Command;
+use beatloom_core::fretboard::{note_at, row_of_string, Strum};
+
+/// Goertzel amplitude at `f` Hz of `x` (Hann-windowed inside).
+fn goertzel(x: &[f64], f: f64) -> f64 {
+    let w = std::f64::consts::TAU * f / SR as f64;
+    let c = 2.0 * w.cos();
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for &v in x {
+        let s = v + c * s1 - s2;
+        s2 = s1;
+        s1 = s;
+    }
+    (s1 * s1 + s2 * s2 - c * s1 * s2).max(0.0).sqrt()
+}
+
+/// The strongest frequency within ±60 cents of `f0` (0.25-cent steps).
+fn peak_freq(x: &[f32], f0: f64) -> f64 {
+    let n = x.len() as f64;
+    let w: Vec<f64> = x.iter().enumerate().map(|(i, &v)| v as f64 * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n).cos())).collect();
+    (-240..=240).map(|k| f0 * (k as f64 / 4.0 / 1200.0).exp2()).map(|f| (f, goertzel(&w, f))).fold((f0, -1.0), |b, c| if c.1 > b.1 { c } else { b }).0
+}
+
+fn cents(f: f64, want: f64) -> f64 {
+    1200.0 * (f / want).log2()
+}
+
+/// Play the fretboard position through the channel (engine command path) and measure its pitch.
+fn fretboard_pitch(tuning: Tuning, string: usize, fret: u8) -> f64 {
+    let (mut e, mut ctrl) = Engine::new(SR);
+    let mut p = Project::empty();
+    p.master_volume = 1.0;
+    p.add_user_channel(|id| Channel::string_model(id, "Gtr", StringPatch { tuning, ..StringPatch::default() }));
+    e.set_song(Box::new(compile(&p, PlayMode::Pattern(1), &SampleLibrary::default())));
+    let pitch = note_at(tuning, row_of_string(string), fret).unwrap();
+    ctrl.send(Command::PlayNote { channel: 0, pitch, velocity: 1.0, gate_secs: 3.0, delay_secs: 0.0, track: beatloom_core::compile::NO_TRACK });
+    let x = run(&mut e, (2.5 * SR as f64) as usize);
+    let want = note_hz(pitch as f64);
+    peak_freq(&x[(0.1 * SR as f64) as usize..], want)
+}
+
+#[test]
+fn fretboard_positions_render_the_right_pitch_within_10_cents() {
+    for (tuning, string, fret, hz, name) in [
+        (Tuning::Standard, 6, 5, 110.0, "E2 string fret 5 = A2"),
+        (Tuning::Standard, 6, 0, 82.41, "E2 open"),
+        (Tuning::DropD, 6, 0, 73.42, "Drop D string 6 open = D2"),
+        (Tuning::Bass4, 4, 0, 41.2, "Bass 4 lowest string open = E1"),
+        (Tuning::Standard, 1, 24, 1318.51, "high E fret 24 = E6"),
+    ] {
+        let f = fretboard_pitch(tuning, string, fret);
+        eprintln!("{name}: {f:.3} Hz ({:+.2} ct)", cents(f, hz));
+        assert!(cents(f, hz).abs() <= 10.0, "{name}: {f:.2} Hz vs {hz}");
+    }
+}
+
+#[test]
+fn a_strum_across_six_rows_starts_six_voices_staggered_and_the_pool_survives() {
+    let (mut e, mut ctrl) = Engine::new(SR);
+    let mut p = Project::empty();
+    p.add_user_channel(|id| Channel::string_model(id, "Gtr", StringPatch::default()));
+    e.set_song(Box::new(compile(&p, PlayMode::Pattern(1), &SampleLibrary::default())));
+    let t = Tuning::Standard;
+    let mut s = Strum::default();
+    // Mouse down on row 0 (plays it), one 30 ms flick to the bottom row.
+    s.begin(0.4, 0.05, 0.0, 6);
+    let mut notes = vec![(0usize, beatloom_core::fretboard::fret_at(0.05), 0.0f32)];
+    notes.extend(s.moved(5.8, 0.05, 0.030, 6).into_iter().map(|h| (h.row, h.fret, h.delay_secs)));
+    assert_eq!(notes.len(), 6);
+    for (row, fret, delay) in &notes {
+        ctrl.send(Command::PlayNote { channel: 0, pitch: note_at(t, *row, *fret).unwrap(), velocity: 0.8, gate_secs: 1.0, delay_secs: *delay, track: beatloom_core::compile::NO_TRACK });
+    }
+    run(&mut e, 512);
+    assert!(e.voice_pitches(0).len() < 6, "the later strings wait for their stagger");
+    run(&mut e, (0.04 * SR as f64) as usize);
+    let mut sounding = e.voice_pitches(0);
+    sounding.sort();
+    assert_eq!(sounding, vec![41, 46, 51, 56, 60, 65], "6 note-ons, one per string (fret 1)");
+    run(&mut e, SR as usize * 9);
+    assert_eq!(e.active_voices(), 0);
+}
+
+#[test]
+fn a_delayed_note_starts_on_its_sample() {
+    let (mut e, mut ctrl) = Engine::new(SR);
+    let mut p = Project::empty();
+    p.add_user_channel(|id| Channel::string_model(id, "Gtr", StringPatch::default()));
+    e.set_song(Box::new(compile(&p, PlayMode::Pattern(1), &SampleLibrary::default())));
+    ctrl.send(Command::PlayNote { channel: 0, pitch: 52, velocity: 1.0, gate_secs: 0.5, delay_secs: 0.01, track: beatloom_core::compile::NO_TRACK });
+    let x = run(&mut e, 2048);
+    let first = x.iter().position(|v| *v != 0.0).unwrap();
+    assert!((441..=443).contains(&first), "first sample at {first} (10 ms = 441)");
+}
+
+#[test]
+fn a_hundred_rapid_clicks_never_deadlock_or_leak() {
+    let (mut e, mut ctrl) = Engine::new(SR);
+    let mut p = Project::empty();
+    p.add_user_channel(|id| Channel::string_model(id, "Gtr", StringPatch { decay: 8.0, ..StringPatch::default() }));
+    e.set_song(Box::new(compile(&p, PlayMode::Pattern(1), &SampleLibrary::default())));
+    for k in 0..100u32 {
+        assert!(ctrl.send(Command::PlayNote { channel: 0, pitch: 40 + (k % 30) as u8, velocity: 1.0, gate_secs: 1.5, delay_secs: (k % 4) as f32 * 0.003, track: beatloom_core::compile::NO_TRACK }));
+        if k % 10 == 0 {
+            run(&mut e, 256);
+        }
+    }
+    run(&mut e, SR as usize);
+    assert!(e.voice_pitches(0).len() <= 6, "the pool keeps the polyphony");
+    run(&mut e, SR as usize * 6);
+    assert_eq!(e.active_voices(), 0, "no leaked voices");
+    assert_eq!(ctrl.shared.dropped_commands.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn an_audition_on_a_track_goes_through_that_tracks_fx_chain() {
+    use beatloom_core::fx::{lookup, EffectInstance, TrackFx};
+    let render_on = |track: u16| {
+        let (mut e, mut ctrl) = Engine::new(SR);
+        let mut p = Project::empty();
+        p.add_user_channel(|id| Channel::string_model(id, "Gtr", StringPatch::default()));
+        p.playlist.fx.insert(0, TrackFx { enabled: true, chain: vec![EffectInstance::new(lookup("distortion").unwrap())] });
+        e.set_song(Box::new(compile(&p, PlayMode::Song, &SampleLibrary::default())));
+        ctrl.send(Command::PlayNote { channel: 0, pitch: 45, velocity: 1.0, gate_secs: 0.5, delay_secs: 0.0, track });
+        run(&mut e, 8192)
+    };
+    let dry = render_on(beatloom_core::compile::NO_TRACK);
+    let wet = render_on(0);
+    assert!(dry.iter().any(|v| v.abs() > 0.01) && wet.iter().any(|v| v.abs() > 0.01));
+    assert_ne!(dry, wet, "track 0's distortion shapes the audition");
+}
+
+#[test]
+fn the_watched_channel_publishes_its_sounding_pitches() {
+    let (mut e, mut ctrl) = Engine::new(SR);
+    let mut p = Project::empty();
+    p.add_user_channel(|id| Channel::string_model(id, "Gtr", StringPatch { release_s: 0.05, ..StringPatch::default() }));
+    e.set_song(Box::new(compile(&p, PlayMode::Pattern(1), &SampleLibrary::default())));
+    ctrl.shared.set_watch(Some(0));
+    for pitch in [45u8, 52, 88] {
+        ctrl.send(Command::PlayNote { channel: 0, pitch, velocity: 1.0, gate_secs: 0.2, delay_secs: 0.0, track: beatloom_core::compile::NO_TRACK });
+    }
+    run(&mut e, 1024);
+    assert_eq!(ctrl.shared.sounding(), (1u128 << 45) | (1 << 52) | (1 << 88));
+    run(&mut e, SR as usize * 8);
+    assert_eq!(ctrl.shared.sounding(), 0, "rung out");
+    ctrl.shared.set_watch(None);
+    ctrl.send(Command::PlayNote { channel: 0, pitch: 45, velocity: 1.0, gate_secs: 0.2, delay_secs: 0.0, track: beatloom_core::compile::NO_TRACK });
+    run(&mut e, 512);
+    assert_eq!(ctrl.shared.sounding(), 0, "nothing watched");
+}

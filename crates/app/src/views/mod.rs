@@ -2,6 +2,7 @@ pub mod browser;
 pub mod channel_settings;
 pub mod export;
 pub mod file_dialogs;
+pub mod fretboard;
 pub mod fx;
 pub mod guitar;
 pub mod help;
