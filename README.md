@@ -220,6 +220,58 @@ OSC 1 + OSC 2 + OSC 3 + NOISE → mixer → filter (12 dB/oct LP / HP) → amp �
 - Projects made before the poly synth sound exactly as they did: the old presets are a separate code path,
   checked bit for bit by `tests/polysynth.rs`.
 
+## Guitar
+
+Beatloom has two ways to make a guitar. **Guitar (string model)** is a channel of its own: the additive string
+from the console guitar synth Beatloom grew out of, ported sample-for-sample. The **Pluck** wave inside the poly
+synth (next section, *Guitar sounds*) is a Karplus–Strong string. Both go through the same amp chain on a track.
+
+### The string-model channel
+
+In the channel rack, choose **+ Synth… → Guitar (string model)**. Each note is 12 harmonics with their own decay
+(the high ones die first), slightly stretched like a steel string, plus 15 ms of pick noise, a faint body
+resonance at 90 Hz and a little vibrato that fades in after 80 ms. Its controls are in the channel settings:
+
+| Control | Range | Default | What it does |
+|---|---|---|---|
+| Decay | 0.1 … 20 /s | 3.0 | how fast the string dies (higher = shorter; harmonic n dies faster still) |
+| Release | 1 ms … 10 s | 250 ms | fade after note-off, from wherever the string is |
+| Pick noise | 0 … 1 | 0.25 | the pick's click at the start of every note |
+| Body | 0 … 0.2 | 0.04 | the 90 Hz body hum (full below 200 Hz, 30 % above) |
+| Vibrato | 0 … 1 % | 0.2 % | depth of the fade-in vibrato layer |
+| Inharmonicity | 0 … 4× | 1× | stretch of the upper harmonics (0 = perfectly harmonic) |
+| Voices | 1 … 16 | 6 | notes at once; a new note past the limit fades the oldest out |
+| Tuning | Standard, Drop D, Half-step down, Bass 4, Bass 5 | Standard | the fretboard's strings for this channel |
+
+- The defaults are the console synth's values. With them, the channel's output matches the original within
+  1e-6 per sample (measured 2e-13). `tests/reference/guitar_synth.rs` is the original, kept unmodified as the
+  reference the tests compare against. Its mp3 encoder never became a dependency.
+- Each note's pick noise is seeded from where it starts, its pitch and the channel. Repeated notes differ from
+  one another, and the same project still exports identically every time.
+- The pitch is fixed when the note starts: glide, pitch bends and the channel LFO's pitch don't move this kind.
+  Velocity scales the note. The note length sets the note-off.
+- Projects with guitar channels open in older Beatloom builds. There the channel shows **missing** and plays
+  the Init sound, and its settings are kept when that build saves the project.
+
+### Fretboard
+
+Press **F10** (or **Fretboard** in the top bar) to open the neck under the editors. It plays the selected
+guitar channel. If the selected channel isn't a guitar, it plays the one you chose in the panel's list. If
+there are no guitar channels, the panel shows **Create Guitar Channel**.
+
+- **Click** a position to hear it. The note plays through the channel: its volume, pan and, in song mode, the
+  FX chain of the track its clips are on. Hovering shows the string, fret and note (`String 6 · fret 5 · A2`).
+- **Drag across the strings** to strum. Each string sounds once per drag, at the fret under the pointer. The
+  time between strings follows your hand: a flick is a fast strum, a slow drag is an arpeggio.
+- **Velocity** sets how hard the panel plays.
+- **Insert** on: a click also writes the note into the current pattern at the piano-roll cursor (snapped to the
+  piano-roll grid, one grid step long). Each insert is one undo step. **‹ ›** move the cursor one step; it does
+  not advance by itself, so clicking several strings builds a chord. Strums don't write notes.
+- Sounding notes light up in the accent colour, including notes the song is playing. A note you played on the
+  neck lights where you played it. A note from the song lights at its lowest fret.
+- The neck is drawn to scale: fret *n* sits at 1 − 2^(−n/12) of the string length, so fret 12 is halfway. It
+  has 24 frets, the high string on top (as in tab), and string thickness follows the gauge.
+
 ## Guitar sounds
 
 Oscillator slots have a fifth wave, **Pluck**: a plucked string instead of a waveform. The slot becomes a
@@ -393,6 +445,7 @@ the text instead, and no DAW shortcut fires. Space is always play / stop.
 | Ctrl+R | Record at the edit cursor / stop |
 | Ctrl+E | Export audio |
 | F9 | Show / hide the mixer |
+| F10 | Show / hide the fretboard |
 | F1 or ? | Help |
 
 **Mixer**

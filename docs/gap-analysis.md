@@ -740,3 +740,48 @@ NEEDS-MANUAL-CHECK (kick feel; numbered steps):
 - KICK-M6. Pick **808 Bass**, write a bass line with long and short notes in the piano roll: long notes hold the tone, short notes are short, each note starts with the little pitch drop. No glide between notes even with Mono + Glide set.
 - KICK-M7. Self-choke off on Kick 808, steps on every 8th: tails overlap into a rumble. Back on: clean.
 - KICK-M8. Open a project with a kick channel in a build from before this phase (for example `local.2`): the channel shows **missing** and plays Init; other channels are unaffected.
+
+
+## Guitar string model and fretboard (2026-12-04)
+
+No row tracked an additive string channel or a fretboard. Both are closed here. Evidence by acceptance criterion
+(tests in `crates/core/tests/string_model.rs` unless noted):
+
+| Criterion | Status | Test |
+|---|---|---|
+| Oracle E2…E4 open, fret 12 and 24, decay 3.0, matched seed: first 2 s within 1e-6 (f64) | IMPLEMENTED (max 2.1e-13; literal port bit-identical) | `ported_engine_matches_the_console_oracle_within_1e6`, `the_literal_closed_form_port_is_bit_identical_and_streaming_stays_within_1e12_for_60_s`, `other_decays_and_the_console_note_table_frequencies_match_too`, `oracle_extract_is_verbatim` |
+| Same project twice → bit-identical WAVs; same note at two times → different noise | IMPLEMENTED | `the_same_guitar_project_renders_bit_identical_wavs` (golden `string_model_bit_identity.json`), `the_same_note_at_two_times_gets_different_noise_bursts_in_the_engine`, `the_same_note_at_two_times_gets_different_noise_and_the_same_body` |
+| Note-off 500 ms, release 250 ms → ≤ −60 dBFS at 750 ms, no click | IMPLEMENTED (0 at 750 ms; Δ within the ramp bound) | `note_off_releases_from_the_current_level_without_a_click` |
+| Fretboard E2 fret 5 → A2 110 Hz ±10 ct; open E2 82.41; Drop D string 6 → D2 73.42; Bass 4 lowest → E1 41.2 | IMPLEMENTED (+0.50, +0.18, +0.16, +0.39 ct) | `fretboard_positions_render_the_right_pitch_within_10_cents` (also E6 fret 24) |
+| Fret x strictly monotonic, fret 12 at half scale | IMPLEMENTED | `fretboard::tests::fret_positions_follow_the_twelfth_root_law`, app `views::fretboard::tests::neck_pixels_follow_the_fret_law` |
+| Drag across six rows → 6 note-ons, pool survives; 100 rapid clicks → no deadlock, no leak | IMPLEMENTED | `a_strum_across_six_rows_starts_six_voices_staggered_and_the_pool_survives`, `fretboard::tests::a_drag_across_six_rows_sounds_each_once_with_a_speed_driven_stagger`, `a_hundred_rapid_clicks_never_deadlock_or_leak`, `a_hundred_rapid_note_ons_never_leak_voices` |
+| Insert ON + click → one note at the cursor, snapped; one undo removes it | IMPLEMENTED | `fretboard::tests::insert_snaps_to_the_grid_and_is_one_step_long`, app `views::fretboard::tests::insert_adds_one_note_at_the_cursor_and_one_undo_removes_it` |
+| Pre-phase project golden bit-identical | IMPLEMENTED (no golden re-blessed) | every existing golden (`polysynth.rs`, `guitar.rs`, `kick.rs`, `mixer.rs`, `render.rs`), `legacy_channel_kinds_serialize_exactly_as_before` |
+| 16 voices, 60 s, under 4× realtime | IMPLEMENTED (4.4 s debug-opt test profile = 13.7×; the unoptimized closed form was 3.5×) | `sixteen_voices_for_sixty_seconds_render_faster_than_4x_realtime` |
+| Old app opens a project with string-model channels: missing, still loads | IMPLEMENTED (also checked with a real build of 06256f9) | `an_old_app_loads_a_project_with_guitar_channels_and_marks_them_missing`, `an_unreadable_guitar_patch_loads_missing_plays_the_default_and_saves_verbatim` |
+| Audition through the channel and its track's FX | IMPLEMENTED | `an_audition_on_a_track_goes_through_that_tracks_fx_chain`, `fretboard::audition_track` |
+| Sounding-note highlight from the engine snapshot | IMPLEMENTED | `the_watched_channel_publishes_its_sounding_pitches`, `fretboard::tests::highlights_prefer_the_played_position_else_the_lowest_fret` |
+| Realtime rule (no allocation) with a guitar channel and delayed notes | IMPLEMENTED | `no_alloc.rs` `input_callback_and_render_never_allocate` (guitar channel added) |
+| Edge cases: fret 0/24, < 80 ms note, decay 0, steal during exhaustion, deleted target, two guitars, save/load tuning, velocity extremes, B min/max, 48 kHz | IMPLEMENTED | `a_short_note_under_80_ms_never_engages_vibrato_and_ends_cleanly`, `b_param_extremes_and_decay_floor_stay_bounded`, `polyphony_defaults_to_six_and_steals_the_oldest_with_a_ramp`, app `the_target_follows_the_rack_and_falls_back_when_deleted`, `save_load_round_trips_tuning_and_params_through_the_legacy_wire_format`, `velocity_scales_linearly_and_extremes_are_safe`, `the_noise_window_is_15_ms_at_48k_too`, `stringmodel::tests::decay_zero_clamps_to_the_minimum_and_nan_to_default` |
+| F10 binding, no conflicts | IMPLEMENTED | app `keys::tests::routing_table` |
+
+Smoke-checked in the running app (nested X server, 2026-12-04): the neck renders, F10 toggles it, Create Guitar
+Channel works, a click lights A2, a six-string strum lights all six strings, and Insert adds a note that one
+Ctrl+Z removes.
+
+NEEDS-MANUAL-CHECK (the developer is the ear; numbered steps):
+- SM-M1. Add **Guitar (string model)** and play E2, A2, D3, G3, B3 and E4 at Decay 3.0. Compare with the console
+  synth (`bass-synth -d 2 -k 3 E2 A2 D3 G3 B3 E4`): it should be the same sound. The only difference is that
+  the console renders at volume 0.8.
+- SM-M2. Open the Fretboard (F10). Fret spacing should look right (shrinking toward the body, 12 at mid-scale),
+  the inlays should be in place, the strings should get thicker toward the bottom, and the hover label should
+  read the correct note.
+- SM-M3. Strum slowly, then flick fast: a slow drag should sound like an arpeggio, a flick like a strum, with
+  every string sounding once and no dropouts.
+- SM-M4. While the song plays a guitar pattern, sounding notes light up on the neck. Clicked notes light where
+  you clicked.
+- SM-M5. Put the guitar's clips on a track with the README's crunch chain, switch to song mode, and click the
+  neck: the click sounds through the chain.
+- SM-M6. Turn Insert on, click a few positions, open the piano roll: the notes are at the cursor, one grid step
+  long. Ctrl+Z removes one per press.
+- SM-M7. On a HiDPI screen the neck is sharp, and clicks land on the fret under the pointer.

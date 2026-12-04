@@ -53,3 +53,8 @@ The PowerShell fallback needs rustup and the Visual Studio Build Tools on the Wi
 **Guitar: no new dependencies.** The Karplus–Strong string (delay line, one-pole filters, comb, DC blocker, xorshift, splitmix seed) and the test helpers (Goertzel peak search, Hann window) are hand-written.
 
 **Kick: no new dependencies.** The swept-sine integrator, exponential sweep multiplier, one-pole click filter, tanh shaper, DC blocker and xorshift are hand-written; the tests reuse the hand-written Goertzel and Hann helpers.
+
+**Guitar string model and fretboard: no new dependencies.** The console synth's DSP (partials, LCG noise, body,
+vibrato layer), the recursive phasors, the fretboard geometry and the strum tracker are hand-written.
+`mp3lame_encoder`, which the console synth used, is not in any `Cargo.toml`: the reference file is never
+compiled whole.

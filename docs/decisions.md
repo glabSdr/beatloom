@@ -352,3 +352,65 @@
 - **glibc floor.** Both Linux binaries require GLIBC_2.39 (built on Ubuntu 24.04: the host natively, the container for ARM64), so they need Ubuntu 24.04+, Debian 13+ or Fedora 40+; Debian 12 / Raspberry Pi OS bookworm and Ubuntu 22.04 cannot run them. README-TEST and checklist sections A/B say so. The release pipeline builds on `ubuntu-latest` and has the same floor; an older build image (e.g. Ubuntu 22.04 or Debian 12 in the ARM64 container via `ARM64_IMAGE`) would widen it, at the cost of older WebKitGTK.
 - **Build numbers in this pass.** `local.3` is a partial set (the x86-64 smoke-test script bug), `local.4` the first complete four-platform set, `local.5` the same with the glibc note in README-TEST and the checklist. All three sit in `dist/previous/` or `dist/`; `local.5` is the one to test.
 - **Not done here:** deb/rpm/AppImage in `dist/`, notarization, and an ARM64 launch smoke test under qemu (possible with xvfb in the container, but slow and not asked for).
+
+## Guitar string model and fretboard (2026-12-04)
+
+- **The console synth is the oracle.** `tests/reference/guitar_synth.rs` is the file as received, byte for byte
+  (sha256 `bf4e3aba…bd9a7`). It is never compiled whole, because its first line imports `mp3lame_encoder`, which
+  is banned. `crates/core/tests/oracle/synthesize_note.rs` is a sed-made copy of three slices of it (`use PI`,
+  `SAMPLE_RATE`, `synthesize_note`). The test crate `include!`s it, and `oracle_extract_is_verbatim` checks that
+  each slice is still a substring of the reference and that the reference's FNV hash is unchanged.
+- **Port: closed form, then streamed.** `SmVoice::next_closed_form` is the console's loop body evaluated per
+  sample, and it is bit-identical to the console. On its own it rendered 16 voices for 60 s in 17 s, which is
+  3.5× realtime and misses the 4× budget. `next_f64` is what plays. It produces the same partials, body and
+  vibrato LFO as rotating phasors and the same envelopes as per-sample factors, resynced to the exact closed
+  form every 1024 samples. Only the vibrato layer still calls `sin`, because its frequency moves. Measured:
+  13.7× realtime, max |Δ| 2e-13 against the console on the golden notes and 4e-13 over a 60 s note.
+- **Quirks kept on purpose**: the "vibrato" is a separate 0.05 sine detuned by depth(t), not FM; the body is
+  fixed at 90 Hz, gated ×0.3 from 200 Hz; the attack is quadratic over 3 ms; the normalizer is Σamp + 0.25 even
+  when Pick noise changes; B is 0.00015 below 100 Hz and 0.00045 from it; output is clamped to ±1 before
+  velocity. The Inharmonicity control scales B, and 1× reproduces the console exactly.
+- **Not ported**: `volume`, because channel gain owns loudness; `duration`, because note-off owns length;
+  NOTE_TABLE, because pitch comes from the project's A440 system; the CLI and the mp3 encoder.
+- **The one addition is note-off.** The voice uses the engine's gate envelope (attack 0, sustain 1, release from
+  the patch). Note-off releases linearly from the current level. That is the existing ADSR release, so there is
+  no click.
+- **Decay 0** (the console's "never decays") clamps to 0.1/s, so every voice ends. A voice ends when its bound
+  Σamp·e^(−decay·t/2)/norm drops below −100 dB: about 7.6 s at the default, about 230 s at the floor.
+- **Parameters are snapshotted at note-on.** A closed-form envelope cannot be smoothed mid-note without a step,
+  so an edit applies to the next note.
+- **Fixed pitch per note.** Glide, bends and the LFO's pitch would make `sin(2π·f(t)·t)` chirp (the bug the kick
+  phase measured), so this kind is `no_glide`, and `pitch_mod` is ignored.
+- **Seed.** The voice uses the engine's existing `excite_seed`, built from frames since Play, the pitch and the
+  channel id. Tests inject the console's `(freq·1000) as u32 ^ 0xDEADBEEF` instead.
+- **File format: a poly-synth patch with an engine marker, not a new `type`.** A new `"type": "string-model"`
+  would make every older build fail to open the whole project. Instead the channel is written as
+  `{"type": "poly-synth", "patch": {"engine": "string-model", …}}`. An older build's strict `SynthPatch` rejects
+  that patch, keeps it raw, marks the channel missing, plays Init, and saves it back verbatim. This was checked
+  by building commit 06256f9 and loading, rendering and re-saving a new project with it. `ChannelKindWire` is the
+  pre-phase enum, unchanged. `ChannelKind` converts to and from it, so every legacy kind serializes
+  byte-identically. A string-model patch this build can't read (for example an unknown tuning) loads as a
+  missing string-model channel and plays the default patch.
+- **Fretboard rows.** Rows count from the top, with the high string on top, and row n is guitar string n. The
+  brief's acceptance names "Drop D row 6" (lowest string, D2) but also "Bass 4 row 1 → E1"; under one rule E1
+  is string 4 of the bass. The test plays the lowest bass string.
+- **Strum.** Crossing a string's centre line sounds it once per drag. When one pointer event crosses several
+  strings, the crossing times are interpolated, and the notes go to the engine as `Command::PlayNote` with
+  `delay_secs` relative to the first. A fixed 32-slot queue in the engine starts each on its sample (no
+  allocation; when the queue is full a note plays at once).
+- **Audition routing.** "Through the channel's FX chain": FX chains live on playlist tracks. In song mode an
+  audition goes to the bus of the earliest clip (by bar, then track) whose pattern uses the channel. In pattern
+  mode it goes to master only, the same as pattern playback.
+- **Insert.** The position is the piano-roll note cursor (pattern ticks), snapped down to `ui.snap`, and the note
+  is one snap step long. Each insert is one `edit_step` (one undo point). With no pattern, nothing is written and
+  a toast reports it; Insert never creates a pattern. The cursor doesn't advance, so clicks stack into chords; ‹ ›
+  step it.
+- **Highlight.** The engine publishes a 128-bit mask of the watched channel's sounding pitches once per block
+  (`Shared::set_watch` / `sounding`). The panel polls it at 30 Hz. A pitch lights where it was last played on the
+  neck, otherwise at its lowest fret (on a tie, the lower string): one position per pitch, even when the tuning
+  has duplicates.
+- **Gauge.** Line width runs from 1 px (high E) to 4 px (B0), linear in the open pitch. Double inlays are at
+  12 and also at 24, as on most 24-fret necks.
+- **F10.** No other binding exists, and the window has no native menu (`with_menu(None)`), so GTK's F10 menu
+  accelerator never fires. On macOS laptops F10 may need Fn.
+- **Click gate.** A click holds the note for 2 s; the string mostly decays by itself well before that.
