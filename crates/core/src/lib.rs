@@ -24,6 +24,7 @@ pub mod resample;
 pub mod render;
 pub mod sample;
 pub mod spsc;
+pub mod stringmodel;
 pub mod synth;
 pub mod time;
 

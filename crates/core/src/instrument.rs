@@ -60,6 +60,8 @@ pub struct VoiceState {
     pub params: SynthParams,
     /// Poly-synth voice state (unused by the other instruments).
     pub ps: crate::polysynth::dsp::PolyVoice,
+    /// String-model voice state (unused by the other instruments).
+    pub sm: crate::stringmodel::dsp::SmVoice,
 }
 
 /// A sound source. Implementations must be real-time safe.
