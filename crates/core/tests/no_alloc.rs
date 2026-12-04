@@ -106,6 +106,11 @@ fn input_callback_and_render_never_allocate() {
     p.bpm = 120.0;
     let k = p.add_channel(|id| Channel::synth(id, "kick", SynthPreset::Kick));
     p.patterns[0].set_step(k, 0, Step { on: true, velocity: 1.0, ..Step::default() });
+    // A string-model (guitar) channel plays in every song too.
+    let g = p.add_channel(|id| Channel::string_model(id, "gtr", beatloom_core::stringmodel::StringPatch::default()));
+    for i in [2, 6, 7, 11] {
+        p.patterns[0].set_step(g, i, Step { on: true, velocity: 0.8, ..Step::default() });
+    }
     p.playlist.clips.push(Clip { pattern: 1, repeat: 4, ..Clip::default() });
     p.playlist.loop_region = Some(LoopRegion { start_bar: 0, end_bar: 2 });
     let mut lib = SampleLibrary::default();

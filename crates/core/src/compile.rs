@@ -185,6 +185,8 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                 ChannelKind::Layer { .. } => InstrumentSlot::Silent,
                 // A missing / unreadable patch plays INIT (documented).
                 ChannelKind::PolySynth { patch, .. } => InstrumentSlot::Poly(crate::polysynth::dsp::PolySynth::new(patch.effective())),
+                // An unreadable string-model patch plays the default patch (documented).
+                ChannelKind::StringModel { patch } => InstrumentSlot::String(crate::stringmodel::dsp::StringModel::new(patch.effective())),
                 ChannelKind::Sampler { path } => match (c.missing, lib.get(path)) {
                     (false, Some(sample)) => {
                         // Tempo sync: fit the sample to N beats at the project tempo.
@@ -209,11 +211,17 @@ fn channel_runtime(project: &Project, lib: &SampleLibrary) -> Vec<ChannelRt> {
                 ChannelKind::PolySynth { patch, .. } => Some(patch.effective().sanitized()),
                 _ => None,
             };
-            let (polyphony, mono, porta, slide_secs, legato) = match &poly {
-                Some(p) => (p.voices(), p.mono, c.porta || (p.mono && p.glide_ms > 0.0), if p.mono && p.glide_ms > 0.0 { p.glide_ms / 1000.0 } else { c.slide_time }, p.mono && p.legato),
-                None => (c.polyphony.max(1), c.mono, c.porta, c.slide_time, false),
+            let string = match &c.kind {
+                ChannelKind::StringModel { patch } => Some(patch.effective().sanitized()),
+                _ => None,
             };
-            let no_glide = poly.as_ref().is_some_and(|p| p.has_kick());
+            let (polyphony, mono, porta, slide_secs, legato) = match (&poly, &string) {
+                (Some(p), _) => (p.voices(), p.mono, c.porta || (p.mono && p.glide_ms > 0.0), if p.mono && p.glide_ms > 0.0 { p.glide_ms / 1000.0 } else { c.slide_time }, p.mono && p.legato),
+                // String-model voices: polyphonic, fixed pitch per note (no glide, no legato).
+                (None, Some(sp)) => (sp.voices(), false, false, c.slide_time, false),
+                (None, None) => (c.polyphony.max(1), c.mono, c.porta, c.slide_time, false),
+            };
+            let no_glide = poly.as_ref().is_some_and(|p| p.has_kick()) || string.is_some();
             let porta = porta && !no_glide;
             let self_choke = poly.as_ref().is_some_and(|p| p.self_choke());
             ChannelRt {
@@ -405,6 +413,8 @@ fn is_one_shot(c: &crate::model::Channel) -> bool {
         ChannelKind::Layer { .. } => false,
         // Gated by note / step length like any keyboard instrument.
         ChannelKind::PolySynth { .. } => false,
+        // The string rings on its own, but the note length still owns the note-off.
+        ChannelKind::StringModel { .. } => false,
     }
 }
 

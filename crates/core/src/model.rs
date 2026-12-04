@@ -384,12 +384,36 @@ pub enum LayerMode {
 // it would only add indirection to every patch edit.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(from = "ChannelKindWire", into = "ChannelKindWire")]
 pub enum ChannelKind {
     Sampler { path: String },
-    Synth { preset: SynthPreset, #[serde(default)] params: SynthParams },
+    Synth { preset: SynthPreset, params: SynthParams },
     /// Programmable subtractive synth (`core::polysynth`). The patch is stored inline, so the
     /// project is portable; `preset` names the preset it came from (`factory:…` / `user:…`).
+    PolySynth {
+        patch: crate::polysynth::PatchField,
+        preset: Option<String>,
+    },
+    /// The console guitar synth (`core::stringmodel`): a 12-partial additive string. On disk
+    /// it is a `"poly-synth"` channel whose patch carries `"engine": "string-model"`, so apps
+    /// from before it load the project and mark the channel missing (see `stringmodel`).
+    StringModel { patch: crate::stringmodel::StringField },
+    /// Makes no sound; passes its steps and notes to the child channels.
+    Layer {
+        children: Vec<ChannelId>,
+        mode: LayerMode,
+    },
+}
+
+/// The on-disk channel kinds: exactly the format from before string-model channels existed
+/// (a string-model channel travels as a poly-synth patch with an `engine` marker).
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[doc(hidden)]
+pub enum ChannelKindWire {
+    Sampler { path: String },
+    Synth { preset: SynthPreset, #[serde(default)] params: SynthParams },
     #[serde(rename = "poly-synth")]
     PolySynth {
         #[serde(default, skip_serializing_if = "crate::polysynth::PatchField::is_empty")]
@@ -397,13 +421,41 @@ pub enum ChannelKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preset: Option<String>,
     },
-    /// Makes no sound; passes its steps and notes to the child channels.
     Layer {
         #[serde(default)]
         children: Vec<ChannelId>,
         #[serde(default)]
         mode: LayerMode,
     },
+}
+
+impl From<ChannelKindWire> for ChannelKind {
+    fn from(w: ChannelKindWire) -> Self {
+        match w {
+            ChannelKindWire::Sampler { path } => ChannelKind::Sampler { path },
+            ChannelKindWire::Synth { preset, params } => ChannelKind::Synth { preset, params },
+            ChannelKindWire::PolySynth { patch, preset } => {
+                // A poly-synth patch this build could not read may be a string-model patch.
+                match patch.raw.as_ref().and_then(crate::stringmodel::StringField::from_json) {
+                    Some(f) => ChannelKind::StringModel { patch: f },
+                    None => ChannelKind::PolySynth { patch, preset },
+                }
+            }
+            ChannelKindWire::Layer { children, mode } => ChannelKind::Layer { children, mode },
+        }
+    }
+}
+
+impl From<ChannelKind> for ChannelKindWire {
+    fn from(k: ChannelKind) -> Self {
+        match k {
+            ChannelKind::Sampler { path } => ChannelKindWire::Sampler { path },
+            ChannelKind::Synth { preset, params } => ChannelKindWire::Synth { preset, params },
+            ChannelKind::PolySynth { patch, preset } => ChannelKindWire::PolySynth { patch, preset },
+            ChannelKind::StringModel { patch } => ChannelKindWire::PolySynth { patch: crate::polysynth::PatchField { patch: None, raw: Some(patch.to_json()) }, preset: None },
+            ChannelKind::Layer { children, mode } => ChannelKindWire::Layer { children, mode },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -560,6 +612,30 @@ impl Channel {
     /// A poly-synth channel playing `patch` (copied in: channels never share a patch).
     pub fn poly_synth(id: ChannelId, name: impl Into<String>, patch: crate::polysynth::SynthPatch, preset: Option<String>) -> Self {
         Channel { kind: ChannelKind::PolySynth { patch: crate::polysynth::PatchField::new(patch), preset }, adsr: Adsr::default(), ..Channel::sampler(id, name, "") }
+    }
+
+    /// A string-model (guitar) channel playing `patch`.
+    pub fn string_model(id: ChannelId, name: impl Into<String>, patch: crate::stringmodel::StringPatch) -> Self {
+        Channel { kind: ChannelKind::StringModel { patch: crate::stringmodel::StringField::new(patch) }, adsr: Adsr::default(), ..Channel::sampler(id, name, "") }
+    }
+
+    /// The string-model patch of this channel (`None` for other kinds or an unreadable patch).
+    pub fn string_patch(&self) -> Option<&crate::stringmodel::StringPatch> {
+        match &self.kind {
+            ChannelKind::StringModel { patch } => patch.patch.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn string_patch_mut(&mut self) -> Option<&mut crate::stringmodel::StringPatch> {
+        match &mut self.kind {
+            ChannelKind::StringModel { patch } => patch.patch.as_mut(),
+            _ => None,
+        }
+    }
+
+    pub fn is_string_model(&self) -> bool {
+        matches!(self.kind, ChannelKind::StringModel { .. })
     }
 
     /// The poly-synth patch of this channel (`None` for other kinds).

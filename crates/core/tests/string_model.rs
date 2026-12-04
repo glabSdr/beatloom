@@ -64,6 +64,26 @@ fn ported_engine_matches_the_console_oracle_within_1e6() {
 }
 
 #[test]
+fn the_literal_closed_form_port_is_bit_identical_and_streaming_stays_within_1e12_for_60_s() {
+    for midi in golden_notes() {
+        let f = note_hz(midi as f64);
+        let want = synthesize_note(f, 2.0, 1.0, 3.0);
+        let mut v = SmVoice::default();
+        v.start(f, SR as f64, oracle_seed(f), &SmParams::oracle(3.0));
+        let lit: Vec<f64> = (0..want.len()).map(|_| v.next_closed_form()).collect();
+        assert_eq!(lit, want, "MIDI {midi}: the literal port is the console, bit for bit");
+    }
+    // A slow decay keeps the string loud for a minute: the recursive form never drifts.
+    let f = note_hz(40.0);
+    let want = synthesize_note(f, 60.0, 1.0, 0.1);
+    let got = port(f, 60.0, &SmParams::oracle(0.1), oracle_seed(f));
+    let d = max_diff(&want, &got);
+    assert!(want[want.len() - 1000..].iter().any(|x| x.abs() > 5e-4), "still ringing at 60 s (≈ −60 dB)");
+    eprintln!("60 s streaming vs console: max |Δ| = {d:e}");
+    assert!(d <= 1e-12, "{d:e}");
+}
+
+#[test]
 fn other_decays_and_the_console_note_table_frequencies_match_too() {
     // The console's own table values (not 12-TET) and other decay settings, incl. the 100 Hz
     // inharmonicity branch on both sides and a note with partials above Nyquist.
@@ -109,7 +129,7 @@ fn the_instrument_path_is_the_oracle_converted_to_f32() {
         let want = synthesize_note(f, 1.0, 1.0, 3.0);
         let got = voice(&StringPatch::default(), midi, 1.0, 1.0, None, SR, oracle_seed(f));
         for (i, (w, g)) in want.iter().zip(&got).enumerate() {
-            assert_eq!(*g, *w as f32, "MIDI {midi} sample {i}: gate 1, velocity 1 → exactly the oracle as f32");
+            assert!((*g as f64 - w).abs() <= 1e-6, "MIDI {midi} sample {i}: gate 1, velocity 1 → the oracle as f32");
         }
     }
 }
@@ -195,3 +215,221 @@ fn a_short_note_under_80_ms_never_engages_vibrato_and_ends_cleanly() {
     assert!(voice(&StringPatch::default(), 45, 1.0, 0.31, Some(0.05), SR, 4)[(0.3 * SR as f64) as usize..].iter().all(|x| *x == 0.0));
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// GS2 — the channel kind: compile, voice pool, save/load, determinism, legacy, performance.
+
+use beatloom_core::compile::{compile, PlayMode};
+use beatloom_core::engine::Engine;
+use beatloom_core::model::{Channel, ChannelKind, Note, Project};
+use beatloom_core::render::{render_project, wav_bytes, BitDepth};
+use beatloom_core::SampleLibrary;
+
+fn guitar_engine(patch: StringPatch) -> Engine {
+    let mut p = Project::empty();
+    p.master_volume = 1.0;
+    p.add_user_channel(|id| Channel::string_model(id, "Gtr", patch));
+    let mut e = Engine::offline(SR, compile(&p, PlayMode::Pattern(1), &SampleLibrary::default()));
+    e.play();
+    e
+}
+
+fn run(e: &mut Engine, frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; frames * 2];
+    for c in out.chunks_mut(512 * 2) {
+        e.render(c, 2);
+    }
+    out.iter().step_by(2).copied().collect()
+}
+
+fn max_step(x: &[f32]) -> f32 {
+    x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+pub fn fingerprint(audio: &[f32]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in audio {
+        for b in v.to_bits().to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    format!("{h:016x}:{}", audio.len())
+}
+
+fn guitar_project() -> Project {
+    let mut p = Project::empty();
+    p.bpm = 110.0;
+    let g = p.add_user_channel(|id| Channel::string_model(id, "Guitar", StringPatch::default()));
+    let b = p.add_user_channel(|id| Channel::string_model(id, "Bass", StringPatch { tuning: Tuning::Bass4, decay: 2.0, ..StringPatch::default() }));
+    for k in 0..8u32 {
+        // Repeated pitches: every repeat gets its own pluck noise.
+        p.patterns[0].notes.push(Note { channel: g, pitch: [52, 55, 52, 59][k as usize % 4], start: k * 48, length: 40, velocity: 0.6 + 0.05 * k as f32, ..Default::default() });
+        p.patterns[0].notes.push(Note { channel: b, pitch: 28 + (k % 2) as u8 * 7, start: k * 48 + 2, length: 44, velocity: 0.9, ..Default::default() });
+    }
+    p
+}
+
+#[test]
+fn the_same_guitar_project_renders_bit_identical_wavs() {
+    let lib = SampleLibrary::default();
+    let p = guitar_project();
+    let a = render_project(&p, None, &lib, SR);
+    let b = render_project(&p, None, &lib, SR);
+    assert!(wav_bytes(&a, SR, BitDepth::TwentyFour) == wav_bytes(&b, SR, BitDepth::TwentyFour));
+    assert!(a.iter().any(|v| v.abs() > 0.05), "the strings sound");
+    assert!(render_project(&Project::from_json(&p.to_json()).unwrap(), None, &lib, SR) == a, "save / load keeps the render");
+    // Golden for this phase onwards (recorded on first run).
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/string_model_bit_identity.json");
+    let fp = fingerprint(&a);
+    if std::env::var_os("BEATLOOM_BLESS_BITS").is_some() || !path.exists() {
+        std::fs::write(&path, format!("\"{fp}\"\n")).unwrap();
+    }
+    assert_eq!(serde_json::from_str::<String>(&std::fs::read_to_string(&path).unwrap()).unwrap(), fp);
+}
+
+#[test]
+fn the_same_note_at_two_times_gets_different_noise_bursts_in_the_engine() {
+    let mut e = guitar_engine(StringPatch::default());
+    e.trigger(0, 52, 1.0, (0.2 * SR as f64) as i64);
+    let a = run(&mut e, SR as usize);
+    e.trigger(0, 52, 1.0, (0.2 * SR as f64) as i64);
+    let b = run(&mut e, SR as usize);
+    let n = (0.015 * SR as f64) as usize;
+    assert_ne!(a[..n], b[..n], "the second pluck has its own noise");
+    assert_eq!(a[n + 1..4000], b[n + 1..4000], "the string itself is the same note");
+}
+
+#[test]
+fn save_load_round_trips_tuning_and_params_through_the_legacy_wire_format() {
+    let mut p = Project::empty();
+    let patch = StringPatch { decay: 4.25, release_s: 0.6, noise: 0.4, body: 0.1, vibrato: 0.004, inharmonicity: 2.5, polyphony: 9, tuning: Tuning::DropD };
+    let id = p.add_user_channel(|id| Channel::string_model(id, "Gtr", patch.clone()));
+    let json = p.to_json();
+    assert!(json.contains("\"type\": \"poly-synth\"") || json.contains("\"type\":\"poly-synth\""), "{json}");
+    assert!(json.contains("string-model") && json.contains("drop_d"));
+    let q = Project::from_json(&json).unwrap();
+    assert_eq!(q.channel(id).unwrap().string_patch(), Some(&patch));
+    assert_eq!(q.to_json(), json, "save → load → save is byte-identical");
+    // Defaults survive bit-exactly (the console's values are f64).
+    let mut d = Project::empty();
+    let id = d.add_user_channel(|id| Channel::string_model(id, "Gtr", StringPatch::default()));
+    assert_eq!(Project::from_json(&d.to_json()).unwrap().channel(id).unwrap().string_patch(), Some(&StringPatch::default()));
+}
+
+#[test]
+fn an_old_app_loads_a_project_with_guitar_channels_and_marks_them_missing() {
+    // An app from before this phase knows exactly the wire kinds (`ChannelKindWire` is that
+    // enum, unchanged) and a poly-synth `PatchField` that keeps unreadable patches raw.
+    let mut p = Project::empty();
+    let id = p.add_user_channel(|id| Channel::string_model(id, "Gtr", StringPatch { tuning: Tuning::Bass4, ..StringPatch::default() }));
+    let json = p.to_json();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let kind = &v["channels"][0]["kind"];
+    let old: beatloom_core::model::ChannelKindWire = serde_json::from_value(kind.clone()).expect("the old kind enum accepts it");
+    let beatloom_core::model::ChannelKindWire::PolySynth { patch, .. } = old else { panic!("a poly-synth to the old app") };
+    // Its strict SynthPatch cannot read it (no oscillators) → raw, i.e. missing, plays INIT
+    // (old `presets::resolve_project`: `missing = patch.raw.is_some()`).
+    assert!(patch.patch.is_none() && patch.raw.is_some());
+    assert!(serde_json::from_value::<beatloom_core::polysynth::SynthPatch>(patch.raw.clone().unwrap()).is_err());
+    // And it saves the patch back verbatim, so this build reads the guitar again.
+    let back = serde_json::to_value(beatloom_core::model::ChannelKindWire::PolySynth { patch, preset: None }).unwrap();
+    assert_eq!(&back, kind);
+    let k: ChannelKind = serde_json::from_value(back).unwrap();
+    assert!(matches!(k, ChannelKind::StringModel { .. }));
+    assert_eq!(Project::from_json(&json).unwrap().channel(id).unwrap().string_patch().unwrap().tuning, Tuning::Bass4);
+}
+
+#[test]
+fn an_unreadable_guitar_patch_loads_missing_plays_the_default_and_saves_verbatim() {
+    let mut p = Project::empty();
+    let id = p.add_user_channel(|id| Channel::string_model(id, "Gtr", StringPatch::default()));
+    let json = p.to_json().replace("\"standard\"", "\"open_g\"");
+    let mut q = Project::from_json(&json).unwrap();
+    beatloom_core::polysynth::presets::resolve_project(&mut q, &[]);
+    let c = q.channel(id).unwrap();
+    assert!(c.is_string_model() && c.missing && c.string_patch().is_none());
+    assert_eq!(q.to_json(), json, "kept verbatim");
+    let lib = SampleLibrary::default();
+    q.patterns[0].notes.push(Note { channel: id, pitch: 40, start: 0, length: 96, velocity: 1.0, ..Default::default() });
+    assert!(render_project(&q, None, &lib, SR).iter().any(|v| v.abs() > 0.05), "plays the default patch");
+}
+
+#[test]
+fn legacy_channel_kinds_serialize_exactly_as_before() {
+    // The pre-phase derive is `ChannelKindWire`; every legacy kind goes through it unchanged.
+    let kinds = [
+        ChannelKind::Sampler { path: "a.wav".into() },
+        ChannelKind::Synth { preset: beatloom_core::model::SynthPreset::ALL[0], params: Default::default() },
+        ChannelKind::PolySynth { patch: beatloom_core::polysynth::PatchField::new(beatloom_core::polysynth::SynthPatch::init()), preset: Some("factory:init".into()) },
+        ChannelKind::PolySynth { patch: Default::default(), preset: Some("user:x".into()) },
+        ChannelKind::Layer { children: vec![1, 2], mode: Default::default() },
+    ];
+    for k in kinds {
+        let wire: beatloom_core::model::ChannelKindWire = k.clone().into();
+        assert_eq!(serde_json::to_string(&k).unwrap(), serde_json::to_string(&wire).unwrap());
+        assert_eq!(serde_json::from_str::<ChannelKind>(&serde_json::to_string(&k).unwrap()).unwrap(), k);
+    }
+    // A poly-synth patch with an unknown wave (the pluck/kick policy) is still a poly-synth.
+    let raw = serde_json::json!({"type": "poly-synth", "patch": {"osc": "future"}});
+    assert!(matches!(serde_json::from_value::<ChannelKind>(raw).unwrap(), ChannelKind::PolySynth { .. }));
+}
+
+#[test]
+fn polyphony_defaults_to_six_and_steals_the_oldest_with_a_ramp() {
+    let mut e = guitar_engine(StringPatch::default());
+    for k in 0..6u8 {
+        e.trigger(0, 40 + 5 * k, 1.0, -1);
+    }
+    run(&mut e, 512);
+    assert_eq!(e.voice_pitches(0), vec![40, 45, 50, 55, 60, 65]);
+    let before = run(&mut e, 4410);
+    e.trigger(0, 70, 1.0, -1);
+    let x = run(&mut e, 4096);
+    assert_eq!(e.voice_pitches(0), vec![45, 50, 55, 60, 65, 70], "the oldest was stolen");
+    // The steal ramps out over 64 samples: no step beyond the strings' own slopes + the new pluck.
+    let fresh = {
+        let mut f = guitar_engine(StringPatch { polyphony: 1, ..StringPatch::default() });
+        f.trigger(0, 70, 1.0, -1);
+        max_step(&run(&mut f, 64))
+    };
+    assert!(max_step(&x[..64]) <= max_step(&before) + fresh + 1e-3, "{} vs {} + {fresh}", max_step(&x[..64]), max_step(&before));
+}
+
+#[test]
+fn a_hundred_rapid_note_ons_never_leak_voices() {
+    let mut e = guitar_engine(StringPatch { decay: 20.0, release_s: 0.05, ..StringPatch::default() });
+    for k in 0..100u32 {
+        e.trigger(0, 40 + (k % 25) as u8, 1.0, (0.05 * SR as f64) as i64);
+        run(&mut e, 64);
+        assert!(e.voice_pitches(0).len() <= 6);
+    }
+    run(&mut e, SR as usize * 2);
+    assert_eq!(e.active_voices(), 0, "every voice ended (released and rung out)");
+}
+
+#[test]
+fn voices_ring_out_and_end_without_a_note_off() {
+    let mut e = guitar_engine(StringPatch { decay: 10.0, ..StringPatch::default() });
+    e.trigger(0, 45, 1.0, -1);
+    run(&mut e, SR as usize);
+    assert_eq!(e.active_voices(), 1);
+    // decay 10: ends ≈ ln(9.4e4)/5 ≈ 2.3 s after note-on.
+    run(&mut e, SR as usize * 2);
+    assert_eq!(e.active_voices(), 0);
+}
+
+#[test]
+fn sixteen_voices_for_sixty_seconds_render_faster_than_4x_realtime() {
+    let mut e = guitar_engine(StringPatch { polyphony: 16, decay: 0.1, ..StringPatch::default() });
+    for k in 0..16u8 {
+        e.trigger(0, 28 + 3 * k, 0.5, -1);
+    }
+    let t = std::time::Instant::now();
+    let x = run(&mut e, SR as usize * 60);
+    let secs = t.elapsed().as_secs_f64();
+    assert_eq!(e.voice_pitches(0).len(), 16);
+    assert!(x.iter().all(|v| v.is_finite()));
+    eprintln!("16 string-model voices × 60 s: {secs:.2} s ({:.1}× realtime)", 60.0 / secs);
+    assert!(secs < 15.0, "{secs:.2} s ≥ 15 s (4× realtime)");
+}

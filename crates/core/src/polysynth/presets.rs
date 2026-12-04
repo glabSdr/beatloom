@@ -147,6 +147,11 @@ pub fn assign(project: &mut Project, ch: crate::model::ChannelId, preset: &Prese
 /// * no inline patch but a preset id → the preset is copied in; unknown id → missing, INIT.
 pub fn resolve_project(project: &mut Project, user: &[Preset]) {
     for c in &mut project.channels {
+        // String-model channels: an unreadable patch (kept verbatim) → missing, plays the default.
+        if let ChannelKind::StringModel { patch } = &c.kind {
+            c.missing = patch.patch.is_none();
+            continue;
+        }
         let ChannelKind::PolySynth { patch, preset } = &mut c.kind else { continue };
         c.missing = if patch.raw.is_some() {
             true

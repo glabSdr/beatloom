@@ -89,6 +89,12 @@ pub fn ChannelSettings() -> Element {
             Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, title: "Open the patch editor",
                 onclick: move |_| { let mut ui = s.ui; ui.write().modal = crate::state::Modal::Synth(id); }, "Edit patch…" }
         },
+        ChannelKind::StringModel { .. } => rsx! {
+            Label { "Guitar (string model)" }
+            p { class: "text-xs text-muted-foreground", "12-partial plucked string: per-partial decay, pick noise, body, vibrato." }
+            if ch.missing { Badge { variant: BadgeVariant::Destructive, "missing — playing the default patch" } }
+            crate::views::guitar::StringControls { channel: id }
+        },
         ChannelKind::Sampler { path } => {
             let shown = if path.is_empty() { "— no sample —".to_string() } else { path.clone() };
             let path2 = path.clone();

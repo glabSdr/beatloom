@@ -24,6 +24,7 @@ pub fn Rack() -> Element {
     let cur = all_filters.iter().position(|f| *f == filter).unwrap_or(0);
     let presets: Vec<(String, String)> = std::iter::once(("".to_string(), "+ Synth…".to_string()))
         .chain(std::iter::once(("poly-synth".to_string(), "Poly synth (programmable)".to_string())))
+        .chain(std::iter::once(("guitar".to_string(), "Guitar (string model)".to_string())))
         .chain(SynthPreset::ALL.iter().map(|p| (p.id().to_string(), p.label().to_string())))
         .collect();
     // Drop a browser file on empty rack space → new sampler channel (pointer drag, see dnd.rs).
@@ -72,7 +73,12 @@ pub fn Rack() -> Element {
                         value: "",
                         options: presets,
                         onchange: move |v: String| {
-                            if v == "poly-synth" {
+                            if v == "guitar" {
+                                let mut id = 0;
+                                s.edit(|p| id = crate::views::guitar::create_guitar_channel(p));
+                                let mut ui = s.ui;
+                                ui.write().channel = Some(id);
+                            } else if v == "poly-synth" {
                                 let mut id = 0;
                                 s.edit(|p| {
                                     let name = p.unique_channel_name("Poly synth");
@@ -150,6 +156,7 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
         ChannelKind::Sampler { .. } => "sampler".into(),
         ChannelKind::Layer { children, .. } => format!("layer → {} channel(s)", children.len()),
         ChannelKind::PolySynth { .. } => "poly synth".into(),
+        ChannelKind::StringModel { .. } => "guitar (string model)".into(),
     };
     let beat_len = (res / 4).max(1);
     let set = move |i: u32, st: Step| s.edit(|p| if let Some(pt) = p.pattern_mut(pattern) { pt.set_step(id, i, st) });

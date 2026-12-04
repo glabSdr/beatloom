@@ -1,9 +1,12 @@
 //! The string-model voice: a streaming port of the console synth's `synthesize_note`
 //! (`tests/reference/guitar_synth.rs`, the oracle). The console renders a whole note at once in
-//! closed form in `t`; this voice evaluates the *same* formula one sample at a time, so its
+//! closed form in `t`; this voice streams the *same* formula one sample at a time, so its
 //! output equals the oracle's (with `volume = 1`, a matched seed) — the golden tests in
-//! `crates/core/tests/string_model.rs` hold it to 1e-6 per sample and in practice it is
-//! bit-identical.
+//! `crates/core/tests/string_model.rs` hold it to 1e-6 per sample (measured ≈ 1e-14).
+//! [`SmVoice::next_closed_form`] is the literal per-sample port (bit-identical to the console);
+//! [`SmVoice::next_f64`], what plays, computes the same sines and exponentials recursively and
+//! resyncs them to the closed form every [`RESYNC`] samples — the closed form alone missed the
+//! 16-voice performance budget (3.5× realtime, needed 4×).
 //!
 //! Ported verbatim, quirks included (do not "fix" them; any improvement goes behind a parameter
 //! that defaults to the original):
@@ -110,6 +113,17 @@ impl SmParams {
     }
 }
 
+/// Oscillators the streaming form advances recursively: the 12 partials, the body (index
+/// [`BODY`]) and the vibrato LFO (index [`LFO`]).
+const OSCS: usize = 14;
+const BODY: usize = 12;
+const LFO: usize = 13;
+/// Envelope slot of the vibrato layer's `exp(−decay·t)` (the LFO itself has no envelope).
+const VIB_ENV: usize = 13;
+/// The recursive oscillators and envelopes are reset to the exact closed form every this many
+/// samples, so their rounding drift stays near 1e-13 however long a note rings.
+pub const RESYNC: u64 = 1024;
+
 /// One sounding string (plain data, lives in `VoiceState`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SmVoice {
@@ -128,6 +142,12 @@ pub struct SmVoice {
     /// Sample index from which the whole voice is below [`END_FLOOR`].
     pub end: u64,
     pub vel: f32,
+    /// Streaming state: oscillator (sin, cos), per-sample rotation (sin θ, cos θ), envelope
+    /// value and per-sample envelope factor. See [`SmVoice::next_f64`].
+    osc: [[f64; 2]; OSCS],
+    rot: [[f64; 2]; OSCS],
+    env: [f64; OSCS],
+    env_step: [f64; OSCS],
 }
 
 impl SmVoice {
@@ -145,7 +165,7 @@ impl SmVoice {
         let bound = (HARMONICS.iter().map(|h| h.1).sum::<f64>() + p.body.abs() + VIBRATO_LAYER) / amp_sum;
         let t_end = (bound / END_FLOOR).ln().max(0.0) / (0.5 * p.decay);
         let end = ((t_end.max(NOISE_SECS) * sr).ceil()).min(u64::MAX as f64 / 2.0) as u64;
-        *self = SmVoice {
+        let mut v = SmVoice {
             i: 0,
             sr,
             freq,
@@ -158,12 +178,119 @@ impl SmVoice {
             noise_state: seed,
             end,
             vel: self.vel,
+            ..SmVoice::default()
         };
+        for k in 0..OSCS {
+            let th = 2.0 * PI * v.osc_hz(k) / sr;
+            v.rot[k] = [th.sin(), th.cos()];
+            v.env_step[k] = (-v.env_rate(k) / sr).exp();
+        }
+        *self = v;
     }
 
-    /// The next sample exactly as the console computes it (f64, `volume = 1`, clamped to ±1).
+    fn osc_hz(&self, k: usize) -> f64 {
+        match k {
+            BODY => BODY_HZ,
+            LFO => VIBRATO_HZ,
+            _ => self.pf[k],
+        }
+    }
+
+    /// Envelope rate (1/s) of slot `k`: `decay·mult` for the partials, `decay·0.5` for the body,
+    /// `decay` for the vibrato layer.
+    fn env_rate(&self, k: usize) -> f64 {
+        match k {
+            BODY => self.decay * 0.5,
+            VIB_ENV => self.decay,
+            _ => self.decay * HARMONICS[k].2,
+        }
+    }
+
+    /// Set every oscillator and envelope to the console's exact closed form at time `t`.
+    fn resync(&mut self, t: f64) {
+        let decay = self.decay;
+        for (k, &(_, _, decay_mult)) in HARMONICS.iter().enumerate() {
+            let partial_freq = self.pf[k];
+            self.osc[k] = [(2.0 * PI * partial_freq * t).sin(), (2.0 * PI * partial_freq * t).cos()];
+            self.env[k] = (-decay * decay_mult * t).exp();
+        }
+        let body_freq = BODY_HZ;
+        self.osc[BODY] = [(2.0 * PI * body_freq * t).sin(), (2.0 * PI * body_freq * t).cos()];
+        self.env[BODY] = (-decay * 0.5 * t).exp();
+        self.osc[LFO] = [(2.0 * PI * VIBRATO_HZ * t).sin(), (2.0 * PI * VIBRATO_HZ * t).cos()];
+        self.env[VIB_ENV] = (-decay * t).exp();
+    }
+
+    /// The next sample of the console's formula (f64, `volume = 1`, clamped to ±1), streamed:
+    /// the partials, the body and the vibrato LFO are recursive oscillators (a rotation per
+    /// sample) and the envelopes recursive exponentials (a factor per sample), reset to the
+    /// exact closed form every [`RESYNC`] samples. Only the vibrato layer — whose frequency moves
+    /// — still calls `sin`. Within 1e-12 of [`SmVoice::next_closed_form`] (tested against the
+    /// oracle for 60 s); ~25× fewer transcendental calls.
     #[inline]
     pub fn next_f64(&mut self) -> f64 {
+        let t = self.i as f64 / self.sr;
+        if self.i % RESYNC == 0 {
+            self.resync(t);
+        }
+        self.i += 1;
+        let freq = self.freq;
+
+        let attack_env = if t < ATTACK_SECS {
+            let r = t / ATTACK_SECS;
+            r * r
+        } else {
+            1.0
+        };
+
+        let mut signal = 0.0;
+        for (k, &(_, amp, _)) in HARMONICS.iter().enumerate() {
+            if self.pf[k] == 0.0 {
+                continue;
+            }
+            signal += amp * self.env[k] * self.osc[k][0];
+        }
+
+        let pluck_noise = self.noise(t);
+
+        let body_resonance = self.body * self.env[BODY] * self.osc[BODY][0] * (if freq < BODY_FULL_BELOW_HZ { 1.0 } else { 0.3 });
+
+        let vibrato_depth = if t > VIBRATO_ONSET {
+            let blend = ((t - VIBRATO_ONSET) * VIBRATO_FADE).min(1.0);
+            blend * self.vibrato * self.osc[LFO][0]
+        } else {
+            0.0
+        };
+        let vibrato_contribution = VIBRATO_LAYER * self.env[VIB_ENV] * (2.0 * PI * freq * (1.0 + vibrato_depth) * t).sin();
+
+        // Advance the oscillators and envelopes to the next sample.
+        for k in 0..OSCS {
+            let [s, c] = self.osc[k];
+            let [rs, rc] = self.rot[k];
+            self.osc[k] = [s * rc + c * rs, c * rc - s * rs];
+            self.env[k] *= self.env_step[k];
+        }
+
+        let sample = attack_env * (signal + pluck_noise + body_resonance + vibrato_contribution) / self.amp_sum;
+        sample.clamp(-1.0, 1.0)
+    }
+
+    /// Pluck noise at `t` (advances the LCG inside the 15 ms window).
+    #[inline]
+    fn noise(&mut self, t: f64) -> f64 {
+        if t < NOISE_SECS {
+            self.noise_state = self.noise_state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let raw_noise = (self.noise_state as f64 / u32::MAX as f64) * 2.0 - 1.0;
+            let noise_env = (1.0 - t / NOISE_SECS) * (1.0 - t / NOISE_SECS);
+            self.noise_amp * raw_noise * noise_env
+        } else {
+            0.0
+        }
+    }
+
+    /// The literal per-sample port of the console's loop body (closed form in `t`, ~27
+    /// transcendental calls per sample). The reference [`SmVoice::next_f64`] is checked against.
+    pub fn next_closed_form(&mut self) -> f64 {
         let t = self.i as f64 / self.sr;
         self.i += 1;
         let decay = self.decay;
@@ -187,14 +314,7 @@ impl SmVoice {
             signal += amp * partial_env * (2.0 * PI * partial_freq * t).sin();
         }
 
-        let pluck_noise = if t < NOISE_SECS {
-            self.noise_state = self.noise_state.wrapping_mul(1664525).wrapping_add(1013904223);
-            let raw_noise = (self.noise_state as f64 / u32::MAX as f64) * 2.0 - 1.0;
-            let noise_env = (1.0 - t / NOISE_SECS) * (1.0 - t / NOISE_SECS);
-            self.noise_amp * raw_noise * noise_env
-        } else {
-            0.0
-        };
+        let pluck_noise = self.noise(t);
 
         let body_freq = BODY_HZ;
         let body_resonance = self.body * (-decay * 0.5 * t).exp() * (2.0 * PI * body_freq * t).sin() * (if freq < BODY_FULL_BELOW_HZ { 1.0 } else { 0.3 });

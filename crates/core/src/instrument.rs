@@ -282,6 +282,8 @@ pub enum InstrumentSlot {
     Synth(SynthInstrument),
     /// Programmable subtractive synth (poly-synth channels).
     Poly(crate::polysynth::dsp::PolySynth),
+    /// The console guitar synth (string-model channels).
+    String(crate::stringmodel::dsp::StringModel),
     /// Missing sample or unloadable: produces nothing.
     Silent,
 }
@@ -299,6 +301,7 @@ impl Instrument for InstrumentSlot {
             InstrumentSlot::Sampler(s) => s.start(v, ctx),
             InstrumentSlot::Synth(s) => s.start(v, ctx),
             InstrumentSlot::Poly(s) => s.start(v, ctx),
+            InstrumentSlot::String(s) => s.start(v, ctx),
             InstrumentSlot::Silent => {}
         }
     }
@@ -309,6 +312,7 @@ impl Instrument for InstrumentSlot {
             InstrumentSlot::Sampler(s) => s.next(v, out),
             InstrumentSlot::Synth(s) => s.next(v, out),
             InstrumentSlot::Poly(s) => s.next(v, out),
+            InstrumentSlot::String(s) => s.next(v, out),
             InstrumentSlot::Silent => false,
         }
     }
