@@ -24,7 +24,6 @@ pub fn Rack() -> Element {
     let cur = all_filters.iter().position(|f| *f == filter).unwrap_or(0);
     let presets: Vec<(String, String)> = std::iter::once(("".to_string(), "+ Synth…".to_string()))
         .chain(std::iter::once(("poly-synth".to_string(), "Poly synth (programmable)".to_string())))
-        .chain(std::iter::once(("guitar".to_string(), "Guitar (string model)".to_string())))
         .chain(SynthPreset::ALL.iter().map(|p| (p.id().to_string(), p.label().to_string())))
         .collect();
     // Drop a browser file on empty rack space → new sampler channel (pointer drag, see dnd.rs).
@@ -73,12 +72,7 @@ pub fn Rack() -> Element {
                         value: "",
                         options: presets,
                         onchange: move |v: String| {
-                            if v == "guitar" {
-                                let mut id = 0;
-                                s.edit(|p| id = crate::views::guitar::create_guitar_channel(p));
-                                let mut ui = s.ui;
-                                ui.write().channel = Some(id);
-                            } else if v == "poly-synth" {
+                            if v == "poly-synth" {
                                 let mut id = 0;
                                 s.edit(|p| {
                                     let name = p.unique_channel_name("Poly synth");
@@ -98,6 +92,10 @@ pub fn Rack() -> Element {
                                 ui.write().channel = Some(id);
                             }
                         },
+                    }
+                    Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, title: "Add a guitar channel (string model) and open it in the piano roll with its fretboard",
+                        onclick: move |_| crate::views::guitar::add_guitar(s),
+                        "+ Guitar"
                     }
                     Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, title: "Add an empty sampler channel (assign a file from the browser)",
                         onclick: move |_| {
@@ -215,6 +213,10 @@ fn RackRow(id: ChannelId, pattern: u32) -> Element {
             if matches!(ch.kind, ChannelKind::PolySynth { .. }) {
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Edit the {ch.name} patch (oscillators, filter, envelopes, LFO, presets)",
                     onclick: move |_| { ui.write().modal = crate::state::Modal::Synth(id); }, "Edit" }
+            }
+            if ch.is_string_model() {
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Open {ch.name} in the piano roll with its fretboard",
+                    onclick: move |_| crate::views::guitar::open_neck(s, id), "Neck" }
             }
             div { class: "flex gap-1 pl-1",
                 for i in 0..len {

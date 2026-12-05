@@ -762,26 +762,28 @@ No row tracked an additive string channel or a fretboard. Both are closed here. 
 | Audition through the channel and its track's FX | IMPLEMENTED | `an_audition_on_a_track_goes_through_that_tracks_fx_chain`, `fretboard::audition_track` |
 | Sounding-note highlight from the engine snapshot | IMPLEMENTED | `the_watched_channel_publishes_its_sounding_pitches`, `fretboard::tests::highlights_prefer_the_played_position_else_the_lowest_fret` |
 | Realtime rule (no allocation) with a guitar channel and delayed notes | IMPLEMENTED | `no_alloc.rs` `input_callback_and_render_never_allocate` (guitar channel added) |
-| Edge cases: fret 0/24, < 80 ms note, decay 0, steal during exhaustion, deleted target, two guitars, save/load tuning, velocity extremes, B min/max, 48 kHz | IMPLEMENTED | `a_short_note_under_80_ms_never_engages_vibrato_and_ends_cleanly`, `b_param_extremes_and_decay_floor_stay_bounded`, `polyphony_defaults_to_six_and_steals_the_oldest_with_a_ramp`, app `the_target_follows_the_rack_and_falls_back_when_deleted`, `save_load_round_trips_tuning_and_params_through_the_legacy_wire_format`, `velocity_scales_linearly_and_extremes_are_safe`, `the_noise_window_is_15_ms_at_48k_too`, `stringmodel::tests::decay_zero_clamps_to_the_minimum_and_nan_to_default` |
-| F10 binding, no conflicts | IMPLEMENTED | app `keys::tests::routing_table` |
+| Edge cases: fret 0/24, < 80 ms note, decay 0, steal during exhaustion, deleted target, two guitars, save/load tuning, velocity extremes, B min/max, 48 kHz | IMPLEMENTED | `a_short_note_under_80_ms_never_engages_vibrato_and_ends_cleanly`, `b_param_extremes_and_decay_floor_stay_bounded`, `polyphony_defaults_to_six_and_steals_the_oldest_with_a_ramp`, `save_load_round_trips_tuning_and_params_through_the_legacy_wire_format`, `velocity_scales_linearly_and_extremes_are_safe`, `the_noise_window_is_15_ms_at_48k_too`, `stringmodel::tests::decay_zero_clamps_to_the_minimum_and_nan_to_default` |
+| Neck linked to the piano roll: sounding pitches light keys and rows; a neck note scrolls into view (2026-12-05, replaces F10) | IMPLEMENTED | app `views::piano_roll::neck_link_tests::pitch_mask_matches_the_engine_sounding_layout`, `a_pitch_played_on_the_neck_scrolls_into_view_only_when_hidden` |
 
-Smoke-checked in the running app (nested X server, 2026-12-04): the neck renders, F10 toggles it, Create Guitar
-Channel works, a click lights A2, a six-string strum lights all six strings, and Insert adds a note that one
-Ctrl+Z removes.
+Smoke-checked in the running app (nested X server, 2026-12-04): the neck renders, a click lights A2, a
+six-string strum lights all six strings, and Insert adds a note that one Ctrl+Z removes. Re-checked on
+2026-12-05 after the neck moved into the piano roll: **+ Guitar** opens the piano roll with the neck. A neck click
+on D3 scrolls the grid to D3 and lights its key and row. Clicking the C3 piano key lights C3 on the neck. An
+Insert note lands at the cursor, selected, and outlined on the neck.
 
 NEEDS-MANUAL-CHECK (the developer is the ear; numbered steps):
-- SM-M1. Add **Guitar (string model)** and play E2, A2, D3, G3, B3 and E4 at Decay 3.0. Compare with the console
+- SM-M1. Add a guitar with **+ Guitar** in the rack and play E2, A2, D3, G3, B3 and E4 at Decay 3.0. Compare with the console
   synth (`bass-synth -d 2 -k 3 E2 A2 D3 G3 B3 E4`): it should be the same sound. The only difference is that
   the console renders at volume 0.8.
-- SM-M2. Open the Fretboard (F10). Fret spacing should look right (shrinking toward the body, 12 at mid-scale),
+- SM-M2. Open the guitar in the piano roll (the neck is under the grid). Fret spacing should look right (shrinking toward the body, 12 at mid-scale),
   the inlays should be in place, the strings should get thicker toward the bottom, and the hover label should
   read the correct note.
 - SM-M3. Strum slowly, then flick fast: a slow drag should sound like an arpeggio, a flick like a strum, with
   every string sounding once and no dropouts.
-- SM-M4. While the song plays a guitar pattern, sounding notes light up on the neck. Clicked notes light where
-  you clicked.
+- SM-M4. While a guitar pattern plays, sounding notes light up on the neck and on the piano-roll keys and rows,
+  in step with the sound. Clicked notes light where you clicked.
 - SM-M5. Put the guitar's clips on a track with the README's crunch chain, switch to song mode, and click the
   neck: the click sounds through the chain.
-- SM-M6. Turn Insert on, click a few positions, open the piano roll: the notes are at the cursor, one grid step
+- SM-M6. Turn Insert on and click a few positions: the notes appear in the grid above at the cursor, one grid step
   long. Ctrl+Z removes one per press.
 - SM-M7. On a HiDPI screen the neck is sharp, and clicks land on the fret under the pointer.

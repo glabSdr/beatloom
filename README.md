@@ -228,7 +228,7 @@ synth (next section, *Guitar sounds*) is a Karplus–Strong string. Both go thro
 
 ### The string-model channel
 
-In the channel rack, choose **+ Synth… → Guitar (string model)**. Each note is 12 harmonics with their own decay
+In the channel rack, press **+ Guitar** (next to + Sampler). Each note is 12 harmonics with their own decay
 (the high ones die first), slightly stretched like a steel string, plus 15 ms of pick noise, a faint body
 resonance at 90 Hz and a little vibrato that fades in after 80 ms. Its controls are in the channel settings:
 
@@ -255,9 +255,19 @@ resonance at 90 Hz and a little vibrato that fades in after 80 ms. Its controls 
 
 ### Fretboard
 
-Press **F10** (or **Fretboard** in the top bar) to open the neck under the editors. It plays the selected
-guitar channel. If the selected channel isn't a guitar, it plays the one you chose in the panel's list. If
-there are no guitar channels, the panel shows **Create Guitar Channel**.
+The guitar is an instrument of the channel rack: **+ Guitar** adds a guitar channel and opens it in the piano
+roll. When the piano roll edits a guitar channel it gets a second block under the note grid: the guitar neck.
+**Neck** in the piano-roll toolbar hides or shows it; **Neck** on a guitar's rack row opens it again.
+
+The neck and the note grid are linked:
+
+- Every pitch sounding on the channel lights its piano key and grid row, and its position on the neck. That
+  includes neck clicks and strums, piano-key previews and pattern playback.
+- A note played on the neck scrolls the grid to its row when the row is off screen.
+- Notes selected in the grid are outlined on the neck.
+- With **Insert** on, a note written from the neck becomes the grid's selection.
+
+On the neck:
 
 - **Click** a position to hear it. The note plays through the channel: its volume, pan and, in song mode, the
   FX chain of the track its clips are on. Hovering shows the string, fret and note (`String 6 · fret 5 · A2`).
@@ -445,7 +455,6 @@ the text instead, and no DAW shortcut fires. Space is always play / stop.
 | Ctrl+R | Record at the edit cursor / stop |
 | Ctrl+E | Export audio |
 | F9 | Show / hide the mixer |
-| F10 | Show / hide the fretboard |
 | F1 or ? | Help |
 
 **Mixer**

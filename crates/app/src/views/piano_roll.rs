@@ -2,6 +2,11 @@
 //! virtual viewport (`viewport::NavState`, like the playlist): Ctrl+wheel / pinch zooms to the
 //! cursor, wheel scrolls pitches, Shift+wheel scrolls time, middle-drag pans. Notes and rows
 //! outside the view are not created.
+//!
+//! For a guitar (string-model) channel the piano roll grows a second block under the grid: the
+//! guitar neck (`fretboard::GuitarNeck`). The two are linked: pitches sounding on the channel
+//! light their keyboard key and grid row (and the neck), a pitch played on the neck scrolls into
+//! view, notes Insert writes become the selection, and selected notes are outlined on the neck.
 
 use beatloom_core::model::{ChannelId, CtrlParam, Note, MAX_NOTE_COLOR};
 use beatloom_core::time::{is_black_key, note_name, Chord, Scale, PITCH_MAX, PITCH_MIN, TICKS_PER_BAR};
@@ -78,6 +83,22 @@ fn grid_background(_px_per_tick: f64, _snap: u32, y_off: f64) -> String {
     )
 }
 
+/// Bit mask of `pitches` (bit p = MIDI p), the shape of the engine's sounding mask.
+pub fn pitch_mask(pitches: impl IntoIterator<Item = u8>) -> u128 {
+    pitches.into_iter().fold(0, |m, p| m | 1u128 << (p & 127))
+}
+
+/// Vertical scroll that brings `pitch`'s row into a view `h` px high at `scroll_y`: None when it
+/// is already fully visible, else the scroll that centres it (clamped to the content).
+pub fn reveal_scroll(scroll_y: f64, h: f64, pitch: u8) -> Option<f64> {
+    let top = (PITCH_MAX - pitch.clamp(PITCH_MIN, PITCH_MAX)) as f64 * ROW_H;
+    if top >= scroll_y && top + ROW_H <= scroll_y + h {
+        return None;
+    }
+    let max = (rows() as f64 * ROW_H - h).max(0.0);
+    Some((top + ROW_H / 2.0 - h / 2.0).clamp(0.0, max))
+}
+
 #[component]
 pub fn PianoRoll() -> Element {
     let s = studio();
@@ -130,6 +151,32 @@ pub fn PianoRoll() -> Element {
     let mut lane = use_signal(|| Lane::Velocity);
     // Index of the controller point being dragged in the lane.
     let mut lane_drag = use_signal(|| None::<usize>);
+    // Guitar channels: the pitches sounding on the channel, polled from the engine at 30 Hz
+    // (the engine publishes the watched channel's voices every block; no locks).
+    let mut sounding = use_signal(|| 0u128);
+    use_future(move || async move {
+        loop {
+            crate::asyncx::sleep(std::time::Duration::from_millis(33)).await;
+            let Some(sh) = s.audio.peek().shared() else { continue };
+            let watch = {
+                let p = s.project.peek();
+                s.selected_channel().filter(|&id| p.channel(id).is_some_and(|c| c.is_string_model())).and_then(|id| p.channels.iter().position(|c| c.id == id))
+            };
+            sh.set_watch(watch.map(|i| i as u16));
+            let m = if watch.is_some() { sh.sounding() } else { 0 };
+            if *sounding.peek() != m {
+                sounding.set(m);
+            }
+        }
+    });
+    use_drop(move || {
+        if let Some(sh) = s.audio.peek().shared() {
+            sh.set_watch(None);
+        }
+    });
+    let is_guitar = s.project.read().channel(ch_id).is_some_and(|c| c.is_string_model());
+    let neck_open = ui.read().neck_open;
+    let lit = if is_guitar { sounding() } else { 0 };
 
     let (notes, pat_bars, ch_name) = {
         let p = s.project.read();
@@ -244,6 +291,11 @@ pub fn PianoRoll() -> Element {
                 Label { "Channel" }
                 Select { class: "h-7 w-40", value: ch_id.to_string(), options: channels,
                     onchange: move |v: String| if let Ok(id) = v.parse::<ChannelId>() { ui.write().channel = Some(id); selected.set(None); } }
+                if is_guitar {
+                    Label { "Neck" }
+                    Switch { checked: neck_open, title: "Show the guitar neck under the grid (play, strum and insert notes on it)",
+                        onchange: move |v: bool| ui.write().neck_open = v }
+                }
                 Label { "Snap" }
                 Select { class: "h-7 w-20", value: snap.to_string(),
                     options: SNAPS.iter().map(|(t, l)| (t.to_string(), l.to_string())).collect::<Vec<_>>(),
@@ -413,12 +465,13 @@ pub fn PianoRoll() -> Element {
                             {
                                 let pitch = PITCH_MAX - r as u8;
                                 let black = is_black_key(pitch);
-                                let label = if pitch % 12 == 0 { note_name(pitch) } else { String::new() };
+                                let label = if pitch % 12 == 0 || lit & (1u128 << pitch) != 0 { note_name(pitch) } else { String::new() };
+                                let on = if lit & (1u128 << pitch) != 0 { " background: var(--bl-accent); color: var(--bl-bg-base);" } else { "" };
                                 rsx! {
                                     div {
                                         key: "{pitch}",
                                         class: if black { "absolute left-0 right-0 flex items-center justify-end pr-1 text-[9px] bg-black/70 text-muted-foreground border-b border-black/40 hover:bg-primary/40" } else { "absolute left-0 right-0 flex items-center justify-end pr-1 text-[9px] bg-zinc-200/90 text-zinc-700 border-b border-black/20 hover:bg-primary/60" },
-                                        style: "top: {r as f64 * ROW_H - y_off}px; height: {ROW_H}px",
+                                        style: "top: {r as f64 * ROW_H - y_off}px; height: {ROW_H}px;{on}",
                                         onmousedown: move |e: MouseEvent| if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) { s.preview_note(ch_id, pitch) },
                                         "{label}"
                                     }
@@ -564,6 +617,12 @@ pub fn PianoRoll() -> Element {
                                         }
                                     }
                                 }
+                            }
+                        }
+                        // Pitches sounding on a guitar channel (neck clicks, strums, playback).
+                        for r in row0..row1.min(rows()) {
+                            if lit & (1u128 << (PITCH_MAX - r as u8)) != 0 {
+                                div { key: "lit-{r}", class: "pointer-events-none absolute left-0 right-0", style: "top: {r as f64 * ROW_H - y_off}px; height: {ROW_H}px; background: color-mix(in srgb, var(--bl-accent) 18%, transparent);" }
                             }
                         }
                         for (gi, g) in ghosts.iter().enumerate() {
@@ -739,6 +798,47 @@ pub fn PianoRoll() -> Element {
                     }
                 }
             }
+            if is_guitar && neck_open {
+                {
+                    let marked = pitch_mask(notes.iter().filter(|(i, _)| multi.read().contains(i) || selected() == Some(*i)).map(|(_, n)| n.pitch));
+                    rsx! {
+                        super::fretboard::GuitarNeck { key: "{ch_id}", channel: ch_id, pattern: pat_id, sounding: lit, marked,
+                            on_play: move |pitch: u8| {
+                                let (y, h) = { let n = nav.peek(); (n.view.scroll_y, n.h) };
+                                if let Some(ny) = reveal_scroll(y, h, pitch) { nav.write().view.scroll_y = ny; }
+                            },
+                            on_insert: move |i: usize| { selected.set(Some(i)); multi.set(vec![i]); } }
+                    }
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod neck_link_tests {
+    use super::*;
+
+    #[test]
+    fn pitch_mask_matches_the_engine_sounding_layout() {
+        assert_eq!(pitch_mask([]), 0);
+        assert_eq!(pitch_mask([0, 64, 127]), 1 | 1u128 << 64 | 1u128 << 127);
+        assert_eq!(pitch_mask([45, 45]), 1u128 << 45, "duplicates collapse");
+    }
+
+    #[test]
+    fn a_pitch_played_on_the_neck_scrolls_into_view_only_when_hidden() {
+        let h = 20.0 * ROW_H;
+        let row = |p: u8| (PITCH_MAX - p) as f64 * ROW_H;
+        // Already visible: no scroll.
+        assert_eq!(reveal_scroll(row(60) - 5.0 * ROW_H, h, 60), None);
+        // Hidden below and above: centred.
+        for (y, p) in [(0.0, 40u8), (row(30), 90)] {
+            let ny = reveal_scroll(y, h, p).expect("scrolls");
+            assert!(row(p) >= ny && row(p) + ROW_H <= ny + h, "pitch {p} visible after scroll");
+        }
+        // Clamped at the content edges.
+        assert_eq!(reveal_scroll(row(30), h, PITCH_MAX), Some(0.0));
+        assert_eq!(reveal_scroll(0.0, h, PITCH_MIN), Some(rows() as f64 * ROW_H - h));
     }
 }

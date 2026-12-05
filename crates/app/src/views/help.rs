@@ -15,7 +15,6 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+E", "Export audio (WAV / FLAC)"),
     ("F1 or ?", "This help"),
     ("F9", "Show / hide the mixer"),
-    ("F10", "Show / hide the fretboard (click: play · drag across strings: strum)"),
     ("Mixer fader: drag / Shift+drag / wheel / double-click", "Level / fine / ±0.5 dB / back to 0 dB"),
     ("Mixer fader focused: ↑ ↓ / PageUp PageDown", "±0.5 dB / ±6 dB"),
     ("Mixer readout: click, type dB, Enter (Esc cancels)", "Set an exact level (-6, +2.5, -inf)"),

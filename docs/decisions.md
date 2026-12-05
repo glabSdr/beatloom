@@ -411,6 +411,10 @@
   has duplicates.
 - **Gauge.** Line width runs from 1 px (high E) to 4 px (B0), linear in the open pitch. Double inlays are at
   12 and also at 24, as on most 24-fret necks.
-- **F10.** No other binding exists, and the window has no native menu (`with_menu(None)`), so GTK's F10 menu
-  accelerator never fires. On macOS laptops F10 may need Fn.
+- **Neck in the piano roll (2026-12-05, replaces the F10 panel).** The neck is no longer a global panel with its
+  own channel list, F10 and a top-bar button. A guitar is added from the rack (**+ Guitar**) like the other
+  instruments, and the piano roll shows the neck under its grid whenever it edits a guitar channel, so the neck
+  always plays the channel the grid edits. The piano roll owns the 30 Hz poll of the sounding mask and shares it
+  with the neck: one source lights both. It watches only guitar channels. The UI flag `neck_open` (default on)
+  hides the neck without leaving the piano roll.
 - **Click gate.** A click holds the note for 2 s; the string mostly decays by itself well before that.

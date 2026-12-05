@@ -70,8 +70,8 @@ pub struct UiState {
     pub item_clipboard: beatloom_core::clipboard::ItemClipboard,
     /// The mixer panel is shown (F9 / top-bar "Mixer").
     pub mixer_open: bool,
-    /// The fretboard panel is shown (F10 / top-bar "Fretboard").
-    pub fretboard_open: bool,
+    /// The guitar neck is shown under the piano roll when it edits a guitar channel.
+    pub neck_open: bool,
 }
 
 impl Default for UiState {
@@ -97,7 +97,7 @@ impl Default for UiState {
             selected_items: Vec::new(),
             item_clipboard: Default::default(),
             mixer_open: false,
-            fretboard_open: false,
+            neck_open: true,
         }
     }
 }

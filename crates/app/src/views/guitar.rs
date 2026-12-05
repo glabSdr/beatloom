@@ -16,6 +16,23 @@ pub fn create_guitar_channel(p: &mut Project) -> ChannelId {
     p.add_user_channel(|id| Channel::string_model(id, name, StringPatch::default()))
 }
 
+/// Rack "+ Guitar": add a guitar channel (one undo step), select it and open the piano roll,
+/// where its fretboard sits under the note grid.
+pub fn add_guitar(s: crate::state::Studio) {
+    let mut id = 0;
+    s.edit_step("Add guitar channel", |p| id = create_guitar_channel(p));
+    open_neck(s, id);
+}
+
+/// Select `id` and show it in the piano roll with the neck open.
+pub fn open_neck(s: crate::state::Studio, id: ChannelId) {
+    let mut ui = s.ui;
+    let mut u = ui.write();
+    u.channel = Some(id);
+    u.view = crate::state::View::PianoRoll;
+    u.neck_open = true;
+}
+
 /// The channel's patch for editing. An unreadable (missing) patch is replaced by the default on
 /// the first edit, and the channel stops being missing.
 pub fn patch_mut(p: &mut Project, id: ChannelId) -> Option<&mut StringPatch> {

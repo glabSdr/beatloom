@@ -1,14 +1,17 @@
-//! Fretboard panel (F10 / top-bar "Fretboard"): a guitar neck that plays a string-model
-//! channel. Click a position to audition it through the channel (its gain, pan and the FX chain
-//! of the track it plays on); drag across the strings to strum; with Insert on, a click also
-//! writes the note into the pattern at the piano-roll cursor. The model (geometry, strum,
-//! insert, routing, highlight) is `core::fretboard`; this file draws and wires it.
+//! Guitar neck: the piano roll's extra block when it edits a string-model (guitar) channel.
+//! Click a position to audition it through the channel (its gain, pan and the FX chain of the
+//! track it plays on); drag across the strings to strum; with Insert on, a click also writes the
+//! note into the pattern at the piano-roll cursor. It is linked to the note grid both ways: the
+//! piano roll lights the rows of the pitches sounding on the channel (neck clicks, strums,
+//! playback, key previews) and scrolls to a pitch played here; the neck lights the same sounding
+//! notes and outlines the notes selected in the grid. The model (geometry, strum, insert,
+//! routing, highlight) is `core::fretboard`; this file draws and wires it.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use beatloom_core::engine::Command;
 use beatloom_core::fretboard::{self, Strum, FRETS, INLAYS};
-use beatloom_core::model::{ChannelId, PatternId, Project};
+use beatloom_core::model::{ChannelId, PatternId};
 use beatloom_core::stringmodel::{self, Tuning};
 use dioxus::prelude::*;
 
@@ -60,24 +63,15 @@ pub fn hit(x: f64, y: f64, rows: usize) -> Option<(usize, u8)> {
     Some((ry as usize, fretboard::fret_at(fx)))
 }
 
-/// The channel the panel plays: the rack selection when it is a string-model channel, else the
-/// panel's own choice while it still exists, else the first string-model channel (so deleting
-/// the target falls back), else none.
-pub fn resolve_target(p: &Project, rack: Option<ChannelId>, chosen: Option<ChannelId>) -> Option<ChannelId> {
-    let is_guitar = |id: ChannelId| p.channel(id).is_some_and(|c| c.is_string_model());
-    rack.filter(|&id| is_guitar(id)).or(chosen.filter(|&id| is_guitar(id))).or_else(|| p.channels.iter().find(|c| c.is_string_model()).map(|c| c.id))
-}
-
-/// Insert mode: one undo step writing the note (core `fretboard::insert_note`). Returns false
-/// when there is no pattern (nothing is written, no undo point).
-pub fn insert(s: Studio, pattern: PatternId, channel: ChannelId, cursor: u32, snap: u32, pitch: u8, velocity: f32) -> bool {
-    if s.project.peek().pattern(pattern).is_none() {
-        return false;
-    }
+/// Insert mode: one undo step writing the note (core `fretboard::insert_note`). Returns the new
+/// note's index in the pattern, or None when there is no pattern (nothing written, no undo point).
+pub fn insert(s: Studio, pattern: PatternId, channel: ChannelId, cursor: u32, snap: u32, pitch: u8, velocity: f32) -> Option<usize> {
+    s.project.peek().pattern(pattern)?;
+    let mut idx = None;
     s.edit_step("Fretboard insert", |p| {
-        fretboard::insert_note(p, pattern, channel, cursor, snap, pitch, velocity);
+        idx = fretboard::insert_note(p, pattern, channel, cursor, snap, pitch, velocity);
     });
-    true
+    idx
 }
 
 /// "Bar 2 · beat 3 · tick 12" style insert position (1-based bar and beat).
@@ -96,59 +90,33 @@ fn play(s: Studio, channel: ChannelId, pitch: u8, velocity: f32, delay_secs: f32
     s.audio.clone().write().send(Command::PlayNote { channel: index as u16, pitch, velocity, gate_secs: CLICK_GATE_SECS, delay_secs, track });
 }
 
+/// The neck for `channel`. `sounding` is the channel's sounding-pitch mask (bit p = MIDI p) the
+/// piano roll polls from the engine; `marked` the pitches selected in the grid. `on_play` gets
+/// every pitch the neck plays, `on_insert` the pattern index of every note Insert writes.
 #[component]
-pub fn Fretboard() -> Element {
+pub fn GuitarNeck(channel: ChannelId, pattern: PatternId, sounding: u128, marked: u128, on_play: EventHandler<u8>, on_insert: EventHandler<usize>) -> Element {
     let s = studio();
-    let mut ui = s.ui;
-    let mut chosen = use_signal(|| None::<ChannelId>);
+    let ui = s.ui;
     let mut velocity = use_signal(|| 0.8f32);
     let mut insert_mode = use_signal(|| false);
     let mut hover = use_signal(|| None::<(usize, u8)>);
     let mut strum = use_signal(Strum::default);
     let mut played = use_signal(Vec::<(usize, u8)>::new);
-    let mut sounding = use_signal(|| 0u128);
     let epoch = use_hook(Instant::now);
 
-    let target = {
-        let p = s.project.read();
-        resolve_target(&p, ui.read().channel, *chosen.read())
-    };
-    // Sounding-note highlight: the engine publishes the watched channel's pitches every block;
-    // the panel polls them at 30 Hz while it is open.
-    use_future(move || async move {
-        loop {
-            crate::asyncx::sleep(Duration::from_millis(33)).await;
-            let Some(sh) = s.audio.peek().shared() else { continue };
-            let t = {
-                let p = s.project.peek();
-                resolve_target(&p, s.ui.peek().channel, *chosen.peek()).and_then(|id| p.channels.iter().position(|c| c.id == id))
-            };
-            sh.set_watch(t.map(|i| i as u16));
-            let m = sh.sounding();
-            if *sounding.peek() != m {
-                sounding.set(m);
-            }
-        }
-    });
-    use_drop(move || {
-        if let Some(sh) = s.audio.peek().shared() {
-            sh.set_watch(None);
-        }
-    });
-
-    let guitars: Vec<(String, String)> = s.project.read().channels.iter().filter(|c| c.is_string_model()).map(|c| (c.id.to_string(), c.name.clone())).collect();
-    let tuning = target.and_then(|id| s.project.read().channel(id).map(|c| c.string_patch().map_or(Tuning::Standard, |p| p.tuning))).unwrap_or_default();
+    let tuning = s.project.read().channel(channel).and_then(|c| c.string_patch().map(|p| p.tuning)).unwrap_or_default();
     let open = fretboard::rows(tuning);
     let rows = open.len();
     let height = TOP * 2.0 + rows as f64 * ROW_H + NUMBERS_H;
-    let lit = fretboard::highlights(tuning, *sounding.read(), &played.read());
+    let lit = fretboard::highlights(tuning, sounding, &played.read());
+    let marks: Vec<(usize, u8)> = fretboard::highlights(tuning, marked & !sounding, &played.read());
     let hover_text = hover.read().and_then(|(r, f)| fretboard::note_at(tuning, r, f).map(|n| format!("String {} · fret {f} · {}", r + 1, fretboard::note_name(n))));
     let (snap, cursor) = (ui.read().snap.max(1), *s.note_cursor.read());
 
     let mut sound = move |row: usize, fret: u8, delay: f32| {
-        let Some(ch) = target else { return };
         let Some(pitch) = fretboard::note_at(tuning, row, fret) else { return };
-        play(s, ch, pitch, *velocity.peek(), delay);
+        play(s, channel, pitch, *velocity.peek(), delay);
+        on_play.call(pitch);
         let mut pl = played.write();
         pl.retain(|&(r, f)| fretboard::note_at(tuning, r, f) != Some(pitch));
         pl.push((row, fret));
@@ -158,120 +126,104 @@ pub fn Fretboard() -> Element {
     };
 
     rsx! {
-        section { class: "flex flex-col border-t bg-card", "aria-label": "Fretboard",
-            div { class: "flex items-center gap-2 border-b px-3 py-1",
-                span { class: "bl-label", "Fretboard" }
-                if guitars.is_empty() {
-                    Button { variant: ButtonVariant::Secondary, size: ButtonSize::Xs, title: "Add a string-model guitar channel to play",
-                        onclick: move |_| {
-                            let mut id = 0;
-                            s.edit_step("Create guitar channel", |p| id = crate::views::guitar::create_guitar_channel(p));
-                            ui.write().channel = Some(id);
-                            chosen.set(Some(id));
-                        },
-                        "Create Guitar Channel" }
-                } else {
-                    Select { class: "h-7 w-40 text-xs", value: target.map(|t| t.to_string()).unwrap_or_default(), options: guitars,
-                        title: "The guitar channel the fretboard plays",
-                        onchange: move |v: String| if let Ok(id) = v.parse::<ChannelId>() { chosen.set(Some(id)); ui.write().channel = Some(id); } }
-                    span { class: "bl-label", "Tuning" }
-                    Select { class: "h-7 w-36 text-xs", value: (tuning as usize).to_string(),
-                        options: Tuning::LABELS.iter().enumerate().map(|(i, l)| (i.to_string(), l.to_string())).collect::<Vec<_>>(),
-                        title: "Stored in this channel's patch",
-                        onchange: move |v: String| if let (Ok(i), Some(ch)) = (v.parse::<f32>(), target) {
-                            s.edit_step("Guitar tuning", |p| crate::views::guitar::set_param(p, ch, stringmodel::param("string.tuning").unwrap(), i));
-                            played.write().clear();
-                        } }
-                    span { class: "bl-label", "Velocity" }
-                    div { class: "w-24", title: "Velocity {(*velocity.read() * 100.0).round()} %",
-                        Slider { min: 1.0, max: 100.0, step: 1.0, value: (*velocity.read() * 100.0).round() as f64,
-                            oninput: move |v: f64| velocity.set((v / 100.0) as f32) } }
-                    span { class: "bl-value w-8", "{(*velocity.read() * 100.0).round()}" }
-                    span { class: "bl-label", "Insert" }
-                    Switch { checked: *insert_mode.read(), title: "On: a click also writes the note into the pattern at the piano-roll cursor (snap applies, one step long)",
-                        onchange: move |v: bool| insert_mode.set(v) }
-                    if *insert_mode.read() {
-                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Cursor one snap step back", onclick: move |_| { let c = *s.note_cursor.peek(); let mut nc = s.note_cursor; nc.set(c.saturating_sub(snap) / snap * snap); }, "‹" }
-                        span { class: "bl-value", title: "Insert position (piano-roll cursor)", "{cursor_label(cursor / snap * snap)}" }
-                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Cursor one snap step forward", onclick: move |_| { let c = *s.note_cursor.peek(); let mut nc = s.note_cursor; nc.set(c / snap * snap + snap); }, "›" }
-                    }
+        section { class: "flex shrink-0 flex-col border-t bg-card", "aria-label": "Guitar neck",
+            div { class: "flex items-center gap-2 whitespace-nowrap border-b px-3 py-1",
+                span { class: "bl-label", "Neck" }
+                span { class: "bl-label", "Tuning" }
+                Select { class: "h-7 w-36 text-xs", value: (tuning as usize).to_string(),
+                    options: Tuning::LABELS.iter().enumerate().map(|(i, l)| (i.to_string(), l.to_string())).collect::<Vec<_>>(),
+                    title: "Stored in this channel's patch",
+                    onchange: move |v: String| if let Ok(i) = v.parse::<f32>() {
+                        s.edit_step("Guitar tuning", |p| crate::views::guitar::set_param(p, channel, stringmodel::param("string.tuning").unwrap(), i));
+                        played.write().clear();
+                    } }
+                span { class: "bl-label", "Velocity" }
+                div { class: "w-24", title: "Velocity {(*velocity.read() * 100.0).round()} %",
+                    Slider { min: 1.0, max: 100.0, step: 1.0, value: (*velocity.read() * 100.0).round() as f64,
+                        oninput: move |v: f64| velocity.set((v / 100.0) as f32) } }
+                span { class: "bl-value w-8", "{(*velocity.read() * 100.0).round()}" }
+                span { class: "bl-label", "Insert" }
+                Switch { checked: *insert_mode.read(), title: "On: a click also writes the note into the pattern at the piano-roll cursor (snap applies, one step long)",
+                    onchange: move |v: bool| insert_mode.set(v) }
+                if *insert_mode.read() {
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Cursor one snap step back", onclick: move |_| { let c = *s.note_cursor.peek(); let mut nc = s.note_cursor; nc.set(c.saturating_sub(snap) / snap * snap); }, "‹" }
+                    span { class: "bl-value", title: "Insert position (piano-roll cursor)", "{cursor_label(cursor / snap * snap)}" }
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Cursor one snap step forward", onclick: move |_| { let c = *s.note_cursor.peek(); let mut nc = s.note_cursor; nc.set(c / snap * snap + snap); }, "›" }
                 }
                 span { class: "grow" }
                 span { class: "bl-value text-muted-foreground", "{hover_text.clone().unwrap_or_default()}" }
-                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Xs, title: "Hide the fretboard (F10)",
-                    onclick: move |_| ui.write().fretboard_open = false, "✕" }
             }
-            if target.is_some() {
-                div { class: "overflow-x-auto px-3 py-2",
-                    div { class: "relative select-none", style: "width: {TOTAL_W}px; height: {height}px; cursor: pointer;",
-                        onmousedown: move |e: MouseEvent| {
-                            let c = e.element_coordinates();
-                            let Some((row, fret)) = hit(c.x, c.y, rows) else { return };
-                            let (ry, fx) = to_model(c.x, c.y);
-                            strum.write().begin(ry, fx, epoch.elapsed().as_secs_f64(), rows);
-                            sound(row, fret, 0.0);
-                            if *insert_mode.peek() {
-                                let (Some(ch), Some(pitch)) = (target, fretboard::note_at(tuning, row, fret)) else { return };
-                                let pat = s.current_pattern();
-                                if !insert(s, pat, ch, *s.note_cursor.peek(), snap, pitch, *velocity.peek()) {
-                                    s.notify("No pattern to insert into", true);
+            div { class: "overflow-x-auto px-3 py-2",
+                div { class: "relative select-none", style: "width: {TOTAL_W}px; height: {height}px; cursor: pointer;",
+                    onmousedown: move |e: MouseEvent| {
+                        if e.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
+                        let c = e.element_coordinates();
+                        let Some((row, fret)) = hit(c.x, c.y, rows) else { return };
+                        let (ry, fx) = to_model(c.x, c.y);
+                        strum.write().begin(ry, fx, epoch.elapsed().as_secs_f64(), rows);
+                        sound(row, fret, 0.0);
+                        if *insert_mode.peek() {
+                            let Some(pitch) = fretboard::note_at(tuning, row, fret) else { return };
+                            match insert(s, pattern, channel, *s.note_cursor.peek(), snap, pitch, *velocity.peek()) {
+                                Some(i) => on_insert.call(i),
+                                None => s.notify("No pattern to insert into", true),
+                            }
+                        }
+                    },
+                    onmousemove: move |e: MouseEvent| {
+                        let c = e.element_coordinates();
+                        let h = hit(c.x, c.y, rows);
+                        if *hover.peek() != h { hover.set(h); }
+                        if !strum.peek().active() { return; }
+                        if e.held_buttons().is_empty() { strum.write().end(); return; }
+                        let (ry, fx) = to_model(c.x, c.y);
+                        let hits = strum.write().moved(ry, fx, epoch.elapsed().as_secs_f64(), rows);
+                        for h in hits { sound(h.row, h.fret, h.delay_secs); }
+                    },
+                    onmouseup: move |_| strum.write().end(),
+                    onmouseleave: move |_| { strum.write().end(); hover.set(None); },
+                    svg { class: "pointer-events-none absolute left-0 top-0", width: "{TOTAL_W}", height: "{height}",
+                        // Neck.
+                        rect { x: "{NUT_X}", y: "{TOP}", width: "{NECK_W}", height: "{rows as f64 * ROW_H}", fill: "var(--bl-bg-raised)" }
+                        // Inlays (double at the octaves).
+                        for n in INLAYS {
+                            g { key: "i{n}",
+                                if fretboard::double_inlay(n) {
+                                    circle { cx: "{marker_x(n)}", cy: "{TOP + rows as f64 * ROW_H / 3.0}", r: "4", fill: "var(--bl-border)" }
+                                    circle { cx: "{marker_x(n)}", cy: "{TOP + rows as f64 * ROW_H * 2.0 / 3.0}", r: "4", fill: "var(--bl-border)" }
+                                } else {
+                                    circle { cx: "{marker_x(n)}", cy: "{TOP + rows as f64 * ROW_H / 2.0}", r: "4", fill: "var(--bl-border)" }
                                 }
                             }
-                        },
-                        onmousemove: move |e: MouseEvent| {
-                            let c = e.element_coordinates();
-                            let h = hit(c.x, c.y, rows);
-                            if *hover.peek() != h { hover.set(h); }
-                            if !strum.peek().active() { return; }
-                            if e.held_buttons().is_empty() { strum.write().end(); return; }
-                            let (ry, fx) = to_model(c.x, c.y);
-                            let hits = strum.write().moved(ry, fx, epoch.elapsed().as_secs_f64(), rows);
-                            for h in hits { sound(h.row, h.fret, h.delay_secs); }
-                        },
-                        onmouseup: move |_| strum.write().end(),
-                        onmouseleave: move |_| { strum.write().end(); hover.set(None); },
-                        svg { class: "pointer-events-none absolute left-0 top-0", width: "{TOTAL_W}", height: "{height}",
-                            // Neck.
-                            rect { x: "{NUT_X}", y: "{TOP}", width: "{NECK_W}", height: "{rows as f64 * ROW_H}", fill: "var(--bl-bg-raised)" }
-                            // Inlays (double at the octaves).
-                            for n in INLAYS {
-                                g { key: "i{n}",
-                                    if fretboard::double_inlay(n) {
-                                        circle { cx: "{marker_x(n)}", cy: "{TOP + rows as f64 * ROW_H / 3.0}", r: "4", fill: "var(--bl-border)" }
-                                        circle { cx: "{marker_x(n)}", cy: "{TOP + rows as f64 * ROW_H * 2.0 / 3.0}", r: "4", fill: "var(--bl-border)" }
-                                    } else {
-                                        circle { cx: "{marker_x(n)}", cy: "{TOP + rows as f64 * ROW_H / 2.0}", r: "4", fill: "var(--bl-border)" }
-                                    }
-                                }
+                        }
+                        // Fret wires, then the nut.
+                        for n in 1..=FRETS {
+                            line { key: "f{n}", x1: "{wire_x(n)}", y1: "{TOP}", x2: "{wire_x(n)}", y2: "{TOP + rows as f64 * ROW_H}", stroke: "var(--bl-border)", stroke_width: "1.5" }
+                        }
+                        rect { x: "{NUT_X - 4.0}", y: "{TOP}", width: "4", height: "{rows as f64 * ROW_H}", fill: "var(--bl-text-muted)" }
+                        // Strings (thickness by gauge) and their open-note labels.
+                        for (row, midi) in open.iter().copied().enumerate() {
+                            g { key: "s{row}",
+                            line { x1: "{LABEL_W}", y1: "{string_y(row)}", x2: "{NUT_X + NECK_W}", y2: "{string_y(row)}", stroke: "var(--bl-text-secondary)", stroke_width: "{fretboard::gauge_px(midi)}" }
+                            text { x: "4", y: "{string_y(row) + 4.0}", fill: "var(--bl-text-secondary)", font_size: "11", style: "font-variant-numeric: tabular-nums;", "{fretboard::note_name(midi)}" }
                             }
-                            // Fret wires, then the nut.
-                            for n in 1..=FRETS {
-                                line { key: "f{n}", x1: "{wire_x(n)}", y1: "{TOP}", x2: "{wire_x(n)}", y2: "{TOP + rows as f64 * ROW_H}", stroke: "var(--bl-border)", stroke_width: "1.5" }
-                            }
-                            rect { x: "{NUT_X - 4.0}", y: "{TOP}", width: "4", height: "{rows as f64 * ROW_H}", fill: "var(--bl-text-muted)" }
-                            // Strings (thickness by gauge) and their open-note labels.
-                            for (row, midi) in open.iter().copied().enumerate() {
-                                g { key: "s{row}",
-                                line { x1: "{LABEL_W}", y1: "{string_y(row)}", x2: "{NUT_X + NECK_W}", y2: "{string_y(row)}", stroke: "var(--bl-text-secondary)", stroke_width: "{fretboard::gauge_px(midi)}" }
-                                text { x: "4", y: "{string_y(row) + 4.0}", fill: "var(--bl-text-secondary)", font_size: "11", style: "font-variant-numeric: tabular-nums;", "{fretboard::note_name(midi)}" }
-                                }
-                            }
-                            // Fret numbers at the inlays.
-                            for n in INLAYS {
-                                text { key: "n{n}", x: "{marker_x(n)}", y: "{height - 4.0}", fill: "var(--bl-text-muted)", font_size: "11", text_anchor: "middle", style: "font-variant-numeric: tabular-nums;", "{n}" }
-                            }
-                            // Hover and sounding notes (accent).
-                            if let Some((r, f)) = *hover.read() {
-                                circle { cx: "{marker_x(f)}", cy: "{string_y(r)}", r: "8", fill: "none", stroke: "var(--bl-accent-dim)", stroke_width: "1.5" }
-                            }
-                            for (r, f) in lit {
-                                circle { key: "h{r}-{f}", cx: "{marker_x(f)}", cy: "{string_y(r)}", r: "7", fill: "var(--bl-accent)" }
-                            }
+                        }
+                        // Fret numbers at the inlays.
+                        for n in INLAYS {
+                            text { key: "n{n}", x: "{marker_x(n)}", y: "{height - 4.0}", fill: "var(--bl-text-muted)", font_size: "11", text_anchor: "middle", style: "font-variant-numeric: tabular-nums;", "{n}" }
+                        }
+                        // Notes selected in the grid (outlined), hover, sounding notes (accent).
+                        for (r, f) in marks {
+                            circle { key: "m{r}-{f}", cx: "{marker_x(f)}", cy: "{string_y(r)}", r: "7", fill: "none", stroke: "var(--bl-accent)", stroke_width: "2" }
+                        }
+                        if let Some((r, f)) = *hover.read() {
+                            circle { cx: "{marker_x(f)}", cy: "{string_y(r)}", r: "8", fill: "none", stroke: "var(--bl-accent-dim)", stroke_width: "1.5" }
+                        }
+                        for (r, f) in lit {
+                            circle { key: "h{r}-{f}", cx: "{marker_x(f)}", cy: "{string_y(r)}", r: "7", fill: "var(--bl-accent)" }
                         }
                     }
                 }
-            } else {
-                div { class: "px-3 py-2 text-xs text-muted-foreground", "No guitar channel yet: create one to play the neck." }
             }
         }
     }
@@ -280,7 +232,7 @@ pub fn Fretboard() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beatloom_core::model::{Channel, History};
+    use beatloom_core::model::{Channel, History, Project};
     use beatloom_core::stringmodel::StringPatch;
 
     #[test]
@@ -297,20 +249,6 @@ mod tests {
         }
         assert_eq!(hit(10.0, string_y(0), 6), None, "the label column does not play");
         assert_eq!(hit(marker_x(3), TOP + 6.0 * ROW_H + 1.0, 6), None, "below the last string");
-    }
-
-    #[test]
-    fn the_target_follows_the_rack_and_falls_back_when_deleted() {
-        let mut p = Project::empty();
-        let synth = p.add_user_channel(|id| Channel::synth(id, "S", beatloom_core::model::SynthPreset::ALL[0]));
-        assert_eq!(resolve_target(&p, Some(synth), None), None, "no guitar → none (the panel offers Create)");
-        let a = p.add_user_channel(|id| Channel::string_model(id, "A", StringPatch::default()));
-        let b = p.add_user_channel(|id| Channel::string_model(id, "B", StringPatch::default()));
-        assert_eq!(resolve_target(&p, Some(b), Some(a)), Some(b), "rack selection wins when it is a guitar");
-        assert_eq!(resolve_target(&p, Some(synth), Some(b)), Some(b), "else the panel's choice");
-        assert_eq!(resolve_target(&p, Some(synth), None), Some(a), "else the first guitar");
-        p.remove_channel(b);
-        assert_eq!(resolve_target(&p, Some(b), Some(b)), Some(a), "deleted target falls back");
     }
 
     #[test]
